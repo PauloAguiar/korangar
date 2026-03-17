@@ -588,6 +588,16 @@ impl Map {
     }
 
     #[cfg(feature = "debug")]
+    pub fn map_dimensions(&self) -> (u16, u16) {
+        (self.width, self.height)
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn tiles(&self) -> &[Tile] {
+        &self.tiles
+    }
+
+    #[cfg(feature = "debug")]
     pub fn water_plane_mut(&mut self) -> Option<&mut WaterPlane> {
         self.water_plane.as_mut()
     }
@@ -617,6 +627,46 @@ impl Map {
     #[cfg(feature = "debug")]
     pub fn get_effect_source(&self, index: u32) -> &EffectSource {
         &self.effect_sources[index as usize]
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn objects_iter(&self) -> impl Iterator<Item = (u32, &Object)> {
+        self.objects.iter().map(|(key, obj)| (key.key(), obj))
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn light_sources_iter(&self) -> impl Iterator<Item = (u32, &LightSource)> {
+        self.light_sources.iter().map(|(key, ls)| (key.key(), ls))
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn sound_sources(&self) -> &[SoundSource] {
+        &self.sound_sources
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn effect_sources(&self) -> &[EffectSource] {
+        &self.effect_sources
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn light_source_mut(&mut self, key: u32) -> Option<&mut LightSource> {
+        self.light_sources.get_mut(LightSourceKey::new(key))
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn object_mut(&mut self, key: u32) -> Option<&mut Object> {
+        self.objects.get_mut(ObjectKey::new(key))
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn sound_source_mut(&mut self, index: u32) -> Option<&mut SoundSource> {
+        self.sound_sources.get_mut(index as usize)
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn effect_source_mut(&mut self, index: u32) -> Option<&mut EffectSource> {
+        self.effect_sources.get_mut(index as usize)
     }
 
     #[cfg(feature = "debug")]

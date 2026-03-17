@@ -58,6 +58,26 @@ impl DebugCamera {
         self.camera_position += Vector3::unit_y() * self.fly_speed * delta_time;
     }
 
+    /// Copy position and view direction from another camera.
+    pub fn set_from_camera(&mut self, position: Point3<f32>, view_direction: Vector3<f32>) {
+        self.camera_position = position;
+
+        // Compute quaternion from view direction
+        let forward = view_direction.normalize();
+        let default_forward = Vector3::unit_z();
+
+        let dot = default_forward.dot(forward);
+        if dot > 0.9999 {
+            self.orientation = Quaternion::new(1.0, 0.0, 0.0, 0.0);
+        } else if dot < -0.9999 {
+            self.orientation = Quaternion::from_axis_angle(Vector3::unit_y(), Rad(std::f32::consts::PI));
+        } else {
+            let axis = default_forward.cross(forward).normalize();
+            let angle = dot.acos();
+            self.orientation = Quaternion::from_axis_angle(axis, Rad(angle));
+        }
+    }
+
     pub fn accelerate(&mut self) {
         self.fly_speed = FLY_SPEED_FAST;
     }

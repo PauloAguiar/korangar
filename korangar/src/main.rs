@@ -136,8 +136,8 @@ const ITEM_PICKUP_RANGE: AttackRange = AttackRange(1);
 const NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS: usize = 6;
 
 const INITIAL_SCREEN_SIZE: ScreenSize = ScreenSize {
-    width: 1280.0,
-    height: 720.0,
+    width: 1920.0,
+    height: 1080.0,
 };
 
 const INITIAL_SCALING_FACTOR: Scaling = Scaling::new(1.0);
@@ -330,9 +330,13 @@ struct Client {
     device: Device,
     #[cfg(feature = "debug")]
     debug_overlay: Option<DebugOverlay>,
+    #[cfg(feature = "debug")]
+    was_debug_camera_active: bool,
     window: Option<Arc<Window>>,
 
     map: Option<Box<Map>>,
+    #[cfg(feature = "debug")]
+    current_map_name: String,
     client_state: State<ClientState>,
 }
 
@@ -738,9 +742,13 @@ impl Client {
             device,
             #[cfg(feature = "debug")]
             debug_overlay: None,
+            #[cfg(feature = "debug")]
+            was_debug_camera_active: false,
             window: None,
 
             map: Some(map),
+            #[cfg(feature = "debug")]
+            current_map_name: DEFAULT_MAP.to_owned(),
             client_state,
         })
     }
@@ -1321,6 +1329,16 @@ impl Client {
                     }
                 }
                 NetworkEvent::ChangeMap { map_name, position } => {
+                    // TODO: If map_name matches the current map, skip the full
+                    // reload and just reposition the player (like the official
+                    // client does for same-map @warp).
+                    #[cfg(feature = "debug")]
+                    {
+                        self.current_map_name = map_name.clone();
+                        if let Some(overlay) = self.debug_overlay.as_mut() {
+                            overlay.on_map_changed();
+                        }
+                    }
                     self.map = None;
                     self.particle_holder.clear();
                     self.effect_holder.clear();
@@ -2765,6 +2783,7 @@ impl Client {
                 };
 
                 MapInfo {
+                    resource_name: self.current_map_name.clone(),
                     ground_file: map_data.ground_file.clone(),
                     gat_file: map_data.gat_file.clone(),
                     version: format!("{}", map_data.version),
@@ -2778,6 +2797,30 @@ impl Client {
                     light_settings,
                 }
             });
+
+            // Collect entity info before the mutable borrow on client_state for render_options
+            let entity_infos: Vec<crate::interface::debug_overlay::EntityInfo> = self
+                .client_state
+                .follow(client_state().entities())
+                .iter()
+                .map(|e| {
+                    let common = e.get_common();
+                    crate::interface::debug_overlay::EntityInfo {
+                        entity_id: common.entity_id.0,
+                        entity_type: format!("{:?}", common.entity_type),
+                        job_id: common.job_id.0 as u32,
+                        name: e.get_details().cloned().unwrap_or_default(),
+                        tile_x: common.tile_position.x,
+                        tile_y: common.tile_position.y,
+                        world_pos: [common.world_position.x, common.world_position.y, common.world_position.z],
+                        hp: common.health_points,
+                        max_hp: common.maximum_health_points,
+                        move_speed: common.movement_speed,
+                        scale: common.scale,
+                        is_dead: e.is_death_animation_over(),
+                    }
+                })
+                .collect();
 
             let render_options = self.client_state.follow_mut(client_state().render_options());
             let mut map_mut = self.map.as_mut();
@@ -2810,7 +2853,10 @@ impl Client {
                 })
                 .collect();
 
-            Some(overlay.render(
+            let mut warp_request: Option<(String, ragnarok_packets::TilePosition)> = None;
+            let current_map_name = &self.current_map_name;
+
+            let command_buffer = overlay.render(
                 &self.device,
                 &self.queue,
                 window,
@@ -2826,10 +2872,24 @@ impl Client {
                 },
                 |ctx, show_map_details| {
                     if let Some(map) = &mut map_mut {
-                        crate::interface::debug_overlay::render_map_details_window(ctx, show_map_details, map);
+                        if let Some((map_name, position)) = crate::interface::debug_overlay::render_map_details_window(
+                            ctx,
+                            show_map_details,
+                            map,
+                            &current_map_name,
+                            &entity_infos,
+                        ) {
+                            warp_request = Some((map_name, position));
+                        }
                     }
                 },
-            ))
+            );
+
+            if let Some((map_name, position)) = warp_request {
+                let _ = self.networking_system.warp_to_map(map_name, position);
+            }
+
+            Some(command_buffer)
         } else {
             None
         };
@@ -2858,7 +2918,17 @@ impl Client {
 
             #[cfg(feature = "debug")]
             if render_options.use_debug_camera {
+                if !self.was_debug_camera_active {
+                    self.debug_camera.set_from_camera(
+                        self.player_camera.camera_position(),
+                        self.player_camera.view_direction(),
+                    );
+                }
                 self.debug_camera.generate_view_projection(window_size);
+            }
+            #[cfg(feature = "debug")]
+            {
+                self.was_debug_camera_active = render_options.use_debug_camera;
             }
 
             #[cfg(feature = "debug")]

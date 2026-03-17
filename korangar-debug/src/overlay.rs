@@ -26,6 +26,7 @@ pub struct RendererInfo {
 }
 
 pub struct MapInfo {
+    pub resource_name: String,
     pub ground_file: String,
     pub gat_file: String,
     pub version: String,
@@ -775,6 +776,16 @@ impl DebugOverlay {
     /// Returns true if egui wanted pointer input as of the last frame.
     pub fn wants_pointer_input(&self) -> bool {
         self.wants_pointer
+    }
+
+    /// Clear map editor selection and cached tile texture (call on map change).
+    pub fn on_map_changed(&mut self) {
+        // Clear selection and tile texture cache, but keep the map editor open
+        let id = egui::Id::new("map_editor_state");
+        self.egui_ctx.data_mut(|d| {
+            d.remove_temp::<(String, u32)>(id.with("selected"));
+            d.remove_temp::<(u16, u16)>(id.with("tile_texture").with("dims"));
+        });
     }
 
     /// Returns true if egui wanted keyboard input as of the last frame.

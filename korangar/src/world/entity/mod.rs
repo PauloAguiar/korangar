@@ -1203,14 +1203,14 @@ pub enum Entity {
 }
 
 impl Entity {
-    fn get_common(&self) -> &Common {
+    pub fn get_common(&self) -> &Common {
         match self {
             Self::Player(player) => player.get_common(),
             Self::Npc(npc) => npc.get_common(),
         }
     }
 
-    fn get_common_mut(&mut self) -> &mut Common {
+    pub fn get_common_mut(&mut self) -> &mut Common {
         match self {
             Self::Player(player) => player.get_common_mut(),
             Self::Npc(npc) => npc.get_common_mut(),
