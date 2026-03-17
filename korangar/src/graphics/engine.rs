@@ -747,6 +747,11 @@ impl GraphicsEngine {
         self.surface.as_ref().map(|s| s.format())
     }
 
+    #[cfg(feature = "debug")]
+    pub fn get_adapter_info(&self) -> wgpu::AdapterInfo {
+        self.adapter.get_info()
+    }
+
     pub fn get_present_mode_info(&self) -> PresentModeInfo {
         self.surface.as_ref().unwrap().present_mode_info()
     }

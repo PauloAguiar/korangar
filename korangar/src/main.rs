@@ -118,7 +118,7 @@ use crate::state::theme::{InterfaceTheme, InterfaceThemeType, WorldTheme};
 use crate::state::{BufferedAction, SelectedServicePath};
 use crate::system::GameTimer;
 #[cfg(feature = "debug")]
-use crate::graphics::debug_overlay::DebugOverlay;
+use korangar_debug::overlay::{DebugOverlay, MapInfo, RendererInfo};
 #[cfg(feature = "debug")]
 use crate::world::MarkerIdentifier;
 use crate::world::*;
@@ -2721,7 +2721,54 @@ impl Client {
         {
             let frame_view = frame.texture.create_view(&TextureViewDescriptor::default());
             let size = window.inner_size();
-            Some(overlay.render(&self.device, &self.queue, window, &frame_view, [size.width, size.height]))
+            let current_fps = self.game_timer.last_frames_per_second();
+
+            let adapter_info = self.graphics_engine.get_adapter_info();
+            let surface_format = self
+                .graphics_engine
+                .get_surface_format()
+                .map_or_else(|| "N/A".to_owned(), |f| format!("{f:?}"));
+            let renderer_info = RendererInfo {
+                adapter_name: adapter_info.name,
+                backend: format!("{:?}", adapter_info.backend),
+                driver: adapter_info.driver,
+                driver_info: adapter_info.driver_info,
+                device_type: format!("{:?}", adapter_info.device_type),
+                viewport_width: size.width,
+                viewport_height: size.height,
+                surface_format,
+            };
+
+            let map_info = self.map.as_ref().map(|map| {
+                let map_data = map.get_map_data();
+                let entity_count = self.client_state.follow(client_state().entities()).len();
+                let ground_item_count = self.client_state.follow(client_state().ground_items()).len();
+                MapInfo {
+                    ground_file: map_data.ground_file.clone(),
+                    object_count: map_data.resources.objects.len(),
+                    light_source_count: map_data.resources.light_sources.len(),
+                    sound_source_count: map_data.resources.sound_sources.len(),
+                    effect_source_count: map_data.resources.effect_sources.len(),
+                    entity_count,
+                    ground_item_count,
+                }
+            });
+
+            let render_options = self.client_state.follow_mut(client_state().render_options());
+
+            Some(overlay.render(
+                &self.device,
+                &self.queue,
+                window,
+                &frame_view,
+                [size.width, size.height],
+                current_fps,
+                &renderer_info,
+                map_info.as_ref(),
+                |ui| {
+                    crate::interface::debug_overlay::render_options_section(ui, render_options);
+                },
+            ))
         } else {
             None
         };
@@ -3752,21 +3799,24 @@ impl ApplicationHandler for Client {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
+        // Always forward events to egui first (except lifecycle events).
+        // We track whether egui consumed the event but never skip forwarding
+        // to the game's input system — instead, mouse/keyboard events are
+        // conditionally ignored in the match below when egui wants them.
         #[cfg(feature = "debug")]
-        if let Some(overlay) = self.debug_overlay.as_mut()
+        let egui_consumed = if let Some(overlay) = self.debug_overlay.as_mut()
             && overlay.is_visible()
             && !matches!(
                 event,
                 WindowEvent::RedrawRequested | WindowEvent::Resized(_) | WindowEvent::CloseRequested | WindowEvent::Focused(_)
             )
         {
-            if let Some(window) = self.window.as_ref() {
-                let response = overlay.handle_event(window, &event);
-                if response.consumed {
-                    return;
-                }
-            }
-        }
+            self.window
+                .as_ref()
+                .map_or(false, |window| overlay.handle_event(window, &event).consumed)
+        } else {
+            false
+        };
 
         match event {
             WindowEvent::CloseRequested => {
@@ -3799,9 +3849,26 @@ impl ApplicationHandler for Client {
             WindowEvent::CursorLeft { .. } => self.mouse_cursor.hide(),
             WindowEvent::CursorEntered { .. } => self.mouse_cursor.show(),
             WindowEvent::CursorMoved { position, .. } => self.input_system.update_mouse_position(position),
-            WindowEvent::MouseInput { button, state, .. } => self.input_system.update_mouse_buttons(button, state),
-            WindowEvent::MouseWheel { delta, .. } => self.input_system.update_mouse_wheel(delta),
+            WindowEvent::MouseInput { button, state, .. } => {
+                #[cfg(feature = "debug")]
+                if egui_consumed {
+                    return;
+                }
+                self.input_system.update_mouse_buttons(button, state);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                #[cfg(feature = "debug")]
+                if egui_consumed {
+                    return;
+                }
+                self.input_system.update_mouse_wheel(delta);
+            }
             WindowEvent::KeyboardInput { event, .. } => {
+                #[cfg(feature = "debug")]
+                if egui_consumed {
+                    return;
+                }
+
                 if let PhysicalKey::Code(keycode) = event.physical_key {
                     self.input_system.update_keyboard(keycode, event.state);
                 }

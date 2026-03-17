@@ -3,6 +3,8 @@
 
 #[macro_use]
 pub mod logging;
+#[cfg(feature = "overlay")]
+pub mod overlay;
 #[macro_use]
 pub mod profiling;
 
