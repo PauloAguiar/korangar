@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 pub use ::egui;
@@ -62,6 +63,24 @@ pub struct ProfilerFrameData {
     pub longest_frame: Duration,
 }
 
+/// How many seconds of frame history to keep for the graph.
+const GRAPH_HISTORY_SECONDS: f64 = 10.0;
+/// A load event passed from the async loader for display in the overlay.
+pub struct LoaderEvent {
+    /// When the load started, as seconds since some epoch.
+    pub start_time_secs: f64,
+    /// Duration of the load in milliseconds.
+    pub duration_ms: f64,
+    /// Category (e.g. "Map", "Animation", "ItemSprite").
+    pub category: String,
+    /// GRF file path or resource description.
+    pub resource: String,
+    /// Whether the load succeeded.
+    pub success: bool,
+    /// Whether the load has completed.
+    pub completed: bool,
+}
+
 pub struct DebugOverlay {
     egui_ctx: egui::Context,
     egui_winit_state: egui_winit::State,
@@ -72,6 +91,12 @@ pub struct DebugOverlay {
     wants_keyboard: bool,
     overlay_time_ms: f64,
     selected_profiler_thread: usize,
+    /// Frame times in ms for the last GRAPH_HISTORY_SECONDS, used for the FPS graph.
+    frame_time_history: VecDeque<f64>,
+    /// Running total of time in the history buffer, in ms.
+    frame_time_history_total: f64,
+    /// User-adjustable graph height.
+    graph_height: f32,
 }
 
 impl DebugOverlay {
@@ -102,6 +127,9 @@ impl DebugOverlay {
             wants_keyboard: false,
             overlay_time_ms: 0.0,
             selected_profiler_thread: 0,
+            frame_time_history: VecDeque::new(),
+            frame_time_history_total: 0.0,
+            graph_height: 80.0,
         }
     }
 
@@ -129,13 +157,37 @@ impl DebugOverlay {
         renderer_info: &RendererInfo,
         map_info: Option<&MapInfo>,
         profiler_threads: &[ProfilerFrameData],
+        loader_events: &[LoaderEvent],
         mut app_sections: impl FnMut(&mut egui::Ui),
         mut app_windows: impl FnMut(&egui::Context, &mut bool),
     ) -> CommandBuffer {
         let overlay_start = Instant::now();
 
+        // Record the latest frame time only when the profiler is not paused
+        if !Profiler::get_halted() {
+            if let Some(main_thread) = profiler_threads.first() {
+                if let Some(last_frame) = main_thread.frames.last() {
+                    let ms = last_frame.total_time.as_secs_f64() * 1000.0;
+                    self.frame_time_history.push_back(ms);
+                    self.frame_time_history_total += ms;
+
+                    // Evict entries older than the time window
+                    let window_ms = GRAPH_HISTORY_SECONDS * 1000.0;
+                    while self.frame_time_history_total > window_ms {
+                        if let Some(old) = self.frame_time_history.pop_front() {
+                            self.frame_time_history_total -= old;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         let overlay_time_ms = self.overlay_time_ms;
         let selected_thread = &mut self.selected_profiler_thread;
+        let frame_time_history = &self.frame_time_history;
+        let graph_height = &mut self.graph_height;
 
         let raw_input = self.egui_winit_state.take_egui_input(window);
         let default_height = screen_size[1] as f32 * 0.85;
@@ -150,7 +202,7 @@ impl DebugOverlay {
                 .constrain(false)
                 .vscroll(true)
                 .show(ctx, |ui| {
-                    Self::render_performance_section(ui, current_fps, overlay_time_ms, profiler_threads, selected_thread);
+                    Self::render_performance_section(ui, current_fps, overlay_time_ms, profiler_threads, selected_thread, frame_time_history, graph_height, loader_events);
                     Self::render_renderer_info_section(ui, renderer_info);
                     app_sections(ui);
                     Self::render_map_section(ui, map_info, &mut show_map_details);
@@ -221,155 +273,403 @@ impl DebugOverlay {
         overlay_time_ms: f64,
         profiler_threads: &[ProfilerFrameData],
         selected_thread: &mut usize,
+        frame_time_history: &VecDeque<f64>,
+        graph_height: &mut f32,
+        loader_events: &[LoaderEvent],
     ) {
         egui::CollapsingHeader::new("Performance")
             .default_open(true)
             .show(ui, |ui| {
-                // Use the selected thread's frame data for the summary stats
-                let active = profiler_threads.get(*selected_thread);
-
-                if let Some(data) = active {
-                    let (avg_ms, min_ms, max_ms) = if data.frames.is_empty() {
-                        (0.0, 0.0, 0.0)
-                    } else {
-                        let times: Vec<f64> = data.frames.iter().map(|f| f.total_time.as_secs_f64() * 1000.0).collect();
-                        let avg = times.iter().sum::<f64>() / times.len() as f64;
-                        let min = times.iter().copied().fold(f64::INFINITY, f64::min);
-                        let max = times.iter().copied().fold(0.0f64, f64::max);
-                        (avg, min, max)
-                    };
-
-                    ui.horizontal(|ui| {
-                        ui.strong(format!("{current_fps} FPS"));
-                        ui.separator();
-                        ui.label(format!("avg {avg_ms:.1}ms  min {min_ms:.1}ms  max {max_ms:.1}ms"));
-                    });
-                } else {
-                    ui.label("No profiler data");
-                }
-
-                ui.add_space(4.0);
-
-                // Frame time graph from profiler data
-                Self::render_frame_graph(ui, profiler_threads, selected_thread);
-
-                ui.add_space(4.0);
-
-                // Profiler controls
+                // Controls bar
                 ui.horizontal(|ui| {
-                    ui.label("Thread:");
                     for (i, thread) in profiler_threads.iter().enumerate() {
                         if ui.selectable_label(*selected_thread == i, thread.thread_name).clicked() {
                             *selected_thread = i;
                         }
                     }
+                    ui.separator();
+                    let halted = Profiler::get_halted();
+                    let label = if halted { "Resume" } else { "Pause" };
+                    if ui.button(label).clicked() {
+                        Profiler::set_halted(!halted);
+                    }
                 });
 
-                ui.horizontal(|ui| {
-                    let mut halted = Profiler::get_halted();
-                    if ui.checkbox(&mut halted, "Halt profiler").changed() {
-                        Profiler::set_halted(halted);
-                    }
-                    ui.separator();
-                    ui.label(format!("Overlay: {overlay_time_ms:.2}ms"));
-                });
+                let Some(data) = profiler_threads.get(*selected_thread) else {
+                    ui.label("No profiler data");
+                    return;
+                };
+
+                let is_main_thread = *selected_thread == 0;
+
+                if is_main_thread {
+                    Self::render_main_thread_view(ui, current_fps, overlay_time_ms, data, frame_time_history, graph_height);
+                } else {
+                    Self::render_loader_thread_view(ui, loader_events);
+                }
             });
     }
 
-    fn render_frame_graph(
+    fn render_main_thread_view(
         ui: &mut egui::Ui,
-        profiler_threads: &[ProfilerFrameData],
-        selected_thread: &mut usize,
+        current_fps: usize,
+        overlay_time_ms: f64,
+        data: &ProfilerFrameData,
+        frame_time_history: &VecDeque<f64>,
+        graph_height: &mut f32,
     ) {
-        let graph_height = 100.0;
-        let (response, painter) = ui.allocate_painter(egui::vec2(ui.available_width(), graph_height), egui::Sense::hover());
+        if data.frames.is_empty() {
+            ui.label("Waiting for frames...");
+            return;
+        }
+
+        // Headline stats
+        let (avg, min, max, p99) = if frame_time_history.is_empty() {
+            (0.0, 0.0, 0.0, 0.0)
+        } else {
+            let n = frame_time_history.len() as f64;
+            let avg = frame_time_history.iter().sum::<f64>() / n;
+            let min = frame_time_history.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = frame_time_history.iter().copied().fold(0.0f64, f64::max);
+
+            let mut sorted: Vec<f64> = frame_time_history.iter().copied().collect();
+            sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+            let p99 = sorted.get(sorted.len() / 100).copied().unwrap_or(max);
+            (avg, min, max, p99)
+        };
+
+        ui.horizontal(|ui| {
+            ui.strong(format!("{current_fps} FPS"));
+            ui.separator();
+            ui.label(format!("{avg:.1}ms avg"));
+            ui.separator();
+            ui.label(format!("{min:.1} / {max:.1}ms"));
+            ui.separator();
+            ui.weak(format!("1%: {p99:.1}ms"));
+        });
+
+        ui.add_space(2.0);
+
+        // FPS line graph
+        Self::render_fps_graph(ui, frame_time_history, graph_height);
+
+        ui.add_space(4.0);
+
+        // Frame breakdown bar
+        Self::render_frame_breakdown(ui, &data.frames);
+
+        ui.add_space(2.0);
+
+        // Measurement statistics table
+        Self::render_stats_table(ui, data);
+
+        ui.add_space(2.0);
+        ui.weak(format!("Overlay: {overlay_time_ms:.2}ms"));
+    }
+
+    fn render_loader_thread_view(ui: &mut egui::Ui, events: &[LoaderEvent]) {
+        if events.is_empty() {
+            ui.label("No load events recorded");
+            return;
+        }
+
+        ui.label(format!("{} events", events.len()));
+        ui.add_space(2.0);
+
+        egui::ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
+            egui::Grid::new("loader_events_grid")
+                .num_columns(4)
+                .spacing([6.0, 2.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("Time");
+                    ui.strong("Duration");
+                    ui.strong("Type");
+                    ui.strong("Resource");
+                    ui.end_row();
+
+                    for event in events.iter().rev() {
+                        // Timestamp as mm:ss.mmm
+                        let mins = (event.start_time_secs / 60.0) as u32;
+                        let secs = (event.start_time_secs % 60.0).floor() as u32;
+                        let millis = ((event.start_time_secs % 1.0) * 1000.0) as u32;
+                        ui.label(format!("{mins:02}:{secs:02}.{millis:03}"));
+
+                        // Duration, color-coded
+                        let dur_color = if !event.success {
+                            Color32::from_rgb(255, 60, 60)
+                        } else if event.duration_ms > 500.0 {
+                            Color32::from_rgb(255, 100, 100)
+                        } else if event.duration_ms > 100.0 {
+                            Color32::from_rgb(255, 220, 60)
+                        } else {
+                            Color32::from_rgb(180, 180, 180)
+                        };
+                        let status = if event.success { "" } else { " FAIL" };
+                        ui.colored_label(dur_color, format!("{:.1}ms{status}", event.duration_ms));
+
+                        // Category
+                        ui.label(&event.category);
+
+                        // Resource name (truncated by chars, full on hover)
+                        let char_count = event.resource.chars().count();
+                        let display_name = if char_count > 30 {
+                            let suffix: String = event.resource.chars().skip(char_count - 27).collect();
+                            format!("...{suffix}")
+                        } else {
+                            event.resource.clone()
+                        };
+                        let response = ui.label(display_name);
+                        if char_count > 30 {
+                            response.on_hover_text(&event.resource);
+                        }
+
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    /// FPS line graph with a fixed time window on the x-axis.
+    /// Y-axis shows FPS (higher = better = higher on chart).
+    /// Bottom edge is draggable to resize.
+    fn render_fps_graph(ui: &mut egui::Ui, history: &VecDeque<f64>, graph_height: &mut f32) {
+        let (response, painter) = ui.allocate_painter(egui::vec2(ui.available_width(), *graph_height), egui::Sense::hover());
         let rect = response.rect;
 
         painter.rect_filled(rect, 2.0, Color32::from_black_alpha(180));
 
-        let Some(data) = profiler_threads.get(*selected_thread) else {
-            return;
-        };
-
-        if data.frames.is_empty() {
+        if history.len() < 2 {
             return;
         }
 
-        let max_frame_ms = data.longest_frame.as_secs_f64() * 1000.0;
-        if max_frame_ms <= 0.0 {
-            return;
-        }
+        // Y-axis: FPS, capped at 240 for readability
+        let max_fps = 240.0f64;
 
-        // Target lines
-        let target_lines = [
-            (16.667, "60fps", Color32::from_rgb(80, 180, 80)),
-            (33.333, "30fps", Color32::from_rgb(180, 180, 80)),
-        ];
-
-        for (target_ms, label, color) in target_lines {
-            let y_frac = 1.0 - (target_ms / max_frame_ms).min(1.0);
-            let y = rect.top() + y_frac as f32 * rect.height();
-            if y > rect.top() {
+        // Reference lines at common targets
+        for (target_fps, label, color) in [
+            (30.0, "30", Color32::from_rgb(200, 180, 60)),
+            (60.0, "60", Color32::from_rgb(80, 180, 80)),
+            (120.0, "120", Color32::from_rgb(80, 140, 180)),
+        ] {
+            let y = rect.bottom() - (target_fps / max_fps) as f32 * rect.height();
+            if y > rect.top() + 5.0 {
                 painter.line_segment(
                     [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                    egui::Stroke::new(1.0, color.gamma_multiply(0.4)),
+                    egui::Stroke::new(1.0, color.gamma_multiply(0.3)),
                 );
                 painter.text(
-                    egui::pos2(rect.right() - 2.0, y - 2.0),
-                    egui::Align2::RIGHT_BOTTOM,
+                    egui::pos2(rect.left() + 2.0, y - 1.0),
+                    egui::Align2::LEFT_BOTTOM,
                     label,
-                    egui::FontId::proportional(9.0),
-                    color.gamma_multiply(0.6),
+                    egui::FontId::proportional(8.0),
+                    color.gamma_multiply(0.5),
                 );
             }
         }
 
-        let frame_count = data.frames.len();
-        let bar_width = rect.width() / Profiler::SAVED_FRAME_COUNT as f32;
+        // Build points right-to-left using cumulative time.
+        let window_ms = GRAPH_HISTORY_SECONDS * 1000.0;
+        let pixels_per_ms = rect.width() as f64 / window_ms;
 
-        // Draw stacked bars for each frame using measurement breakdown
-        for (i, frame) in data.frames.iter().enumerate() {
-            let x = rect.left() + i as f32 * bar_width;
-            let mut y_offset = 0.0f32;
+        let mut cumulative_ms = 0.0;
+        let mut points: Vec<(egui::Pos2, f64)> = Vec::with_capacity(history.len());
 
-            for (name, duration) in &frame.frame_times {
-                let ms = duration.as_secs_f64() * 1000.0;
-                let height_frac = (ms / max_frame_ms) as f32;
-                let bar_height = height_frac * rect.height();
-
-                let bar_top = rect.bottom() - y_offset - bar_height;
-                let bar_bottom = rect.bottom() - y_offset;
-
-                let color = measurement_color(name);
-
-                painter.rect_filled(
-                    egui::Rect::from_min_max(egui::pos2(x, bar_top), egui::pos2(x + bar_width, bar_bottom)),
-                    0.0,
-                    color,
-                );
-
-                y_offset += bar_height;
+        for &ms in history.iter().rev() {
+            let x = rect.right() - (cumulative_ms * pixels_per_ms) as f32;
+            if x < rect.left() {
+                break;
             }
+            let fps = if ms > 0.0 { 1000.0 / ms } else { 0.0 };
+            let y = rect.bottom() - (fps / max_fps).min(1.0) as f32 * rect.height();
+            points.push((egui::pos2(x, y.clamp(rect.top(), rect.bottom())), ms));
+            cumulative_ms += ms;
         }
 
-        // Tooltip on hover
+        points.reverse();
+
+        // Draw line segments
+        for window in points.windows(2) {
+            let ms = window[1].1;
+            let color = if ms > 33.333 {
+                Color32::from_rgb(255, 80, 80)
+            } else if ms > 16.667 {
+                Color32::from_rgb(255, 220, 60)
+            } else {
+                Color32::from_rgb(60, 255, 130)
+            };
+            painter.line_segment([window[0].0, window[1].0], egui::Stroke::new(2.0, color));
+        }
+
+        // Hover: find closest point
         if let Some(hover_pos) = response.hover_pos() {
-            let rel_x = hover_pos.x - rect.left();
-            let index = ((rel_x / bar_width) as usize).min(frame_count.saturating_sub(1));
+            if let Some((pos, ms)) = points.iter().min_by(|a, b| {
+                (a.0.x - hover_pos.x)
+                    .abs()
+                    .partial_cmp(&(b.0.x - hover_pos.x).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }) {
+                let fps = if *ms > 0.0 { 1000.0 / ms } else { 0.0 };
+                response.clone().on_hover_text(format!("{fps:.0} fps ({ms:.2}ms)"));
 
-            if index < frame_count {
-                let frame = &data.frames[index];
-                let total_ms = frame.total_time.as_secs_f64() * 1000.0;
-
-                let mut tooltip = format!("Frame {index}: {total_ms:.2}ms total\n");
-                for (name, duration) in &frame.frame_times {
-                    let ms = duration.as_secs_f64() * 1000.0;
-                    tooltip.push_str(&format!("  {name}: {ms:.2}ms\n"));
-                }
-
-                response.clone().on_hover_text(tooltip);
+                painter.line_segment(
+                    [egui::pos2(pos.x, rect.top()), egui::pos2(pos.x, rect.bottom())],
+                    egui::Stroke::new(1.0, Color32::from_white_alpha(80)),
+                );
             }
         }
+
+        // Resize handle at bottom edge
+        let handle_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.bottom() - 3.0),
+            egui::vec2(rect.width(), 6.0),
+        );
+        let handle_response = ui.interact(handle_rect, response.id.with("resize"), egui::Sense::drag());
+        if handle_response.dragged() {
+            *graph_height = (*graph_height + handle_response.drag_delta().y).clamp(40.0, 300.0);
+        }
+        if handle_response.hovered() || handle_response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            painter.line_segment(
+                [egui::pos2(rect.left(), rect.bottom()), egui::pos2(rect.right(), rect.bottom())],
+                egui::Stroke::new(2.0, Color32::from_white_alpha(120)),
+            );
+        }
+    }
+
+    /// Horizontal stacked bar showing averaged time breakdown across all
+    /// frames. Uses averages so the bar stays stable and readable.
+    fn render_frame_breakdown(ui: &mut egui::Ui, frames: &[FrameData]) {
+        if frames.is_empty() {
+            return;
+        }
+
+        // Average each measurement across all frames
+        let mut totals: Vec<(&str, f64)> = Vec::new();
+        let mut name_sums: std::collections::HashMap<&str, (f64, usize)> = std::collections::HashMap::new();
+
+        for frame in frames {
+            for (name, duration) in &frame.frame_times {
+                let entry = name_sums.entry(name).or_insert((0.0, 0));
+                entry.0 += duration.as_secs_f64() * 1000.0;
+                entry.1 += 1;
+            }
+        }
+
+        for (name, (sum, count)) in &name_sums {
+            totals.push((name, *sum / *count as f64));
+        }
+
+        // Sort by average descending for consistent ordering
+        totals.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        let total_ms: f64 = totals.iter().map(|(_, ms)| ms).sum();
+        if total_ms <= 0.0 {
+            return;
+        }
+
+        let bar_height = 20.0;
+        let (response, painter) = ui.allocate_painter(egui::vec2(ui.available_width(), bar_height), egui::Sense::hover());
+        let rect = response.rect;
+
+        painter.rect_filled(rect, 2.0, Color32::from_black_alpha(140));
+
+        let mut x = rect.left();
+        for (name, avg_ms) in &totals {
+            let width = (*avg_ms / total_ms) as f32 * rect.width();
+
+            if width > 0.5 {
+                let color = measurement_color(name);
+                let segment = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + width, rect.bottom()));
+                painter.rect_filled(segment, 0.0, color);
+
+                if width > 30.0 {
+                    painter.text(
+                        segment.center(),
+                        egui::Align2::CENTER_CENTER,
+                        if width > 70.0 {
+                            format!("{name} {avg_ms:.1}")
+                        } else {
+                            format!("{avg_ms:.1}")
+                        },
+                        egui::FontId::proportional(9.0),
+                        Color32::WHITE,
+                    );
+                }
+            }
+            x += width;
+        }
+
+        if response.hovered() {
+            let mut tooltip = format!("Average frame: {total_ms:.2}ms\n");
+            for (name, avg_ms) in &totals {
+                let pct = avg_ms / total_ms * 100.0;
+                tooltip.push_str(&format!("  {name}: {avg_ms:.2}ms ({pct:.0}%)\n"));
+            }
+            response.on_hover_text(tooltip);
+        }
+    }
+
+    /// Statistics table with per-measurement mean — like Tracy's statistics view.
+    fn render_stats_table(ui: &mut egui::Ui, data: &ProfilerFrameData) {
+        // Aggregate stats across all frames
+        let mut stats: Vec<(&str, f64, f64, f64)> = Vec::new(); // (name, mean, min, max)
+        let frame_count = data.frames.len() as f64;
+
+        if frame_count == 0.0 {
+            return;
+        }
+
+        // Collect all measurement names and their timings
+        let mut name_totals: std::collections::HashMap<&str, Vec<f64>> = std::collections::HashMap::new();
+        for frame in &data.frames {
+            for (name, duration) in &frame.frame_times {
+                name_totals.entry(name).or_default().push(duration.as_secs_f64() * 1000.0);
+            }
+        }
+
+        for (name, times) in &name_totals {
+            let mean = times.iter().sum::<f64>() / times.len() as f64;
+            let min = times.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = times.iter().copied().fold(0.0f64, f64::max);
+            stats.push((name, mean, min, max));
+        }
+
+        // Sort by mean descending (biggest cost first)
+        stats.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        egui::CollapsingHeader::new("Measurements")
+            .default_open(false)
+            .show(ui, |ui| {
+                egui::Grid::new("stats_grid")
+                    .num_columns(4)
+                    .spacing([6.0, 2.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Name");
+                        ui.strong("Mean");
+                        ui.strong("Min");
+                        ui.strong("Max");
+                        ui.end_row();
+
+                        for (name, mean, min, max) in &stats {
+                            ui.horizontal(|ui| {
+                                let (r, g, b) = {
+                                    let c = measurement_color(name);
+                                    (c.r(), c.g(), c.b())
+                                };
+                                let color_size = egui::vec2(8.0, 8.0);
+                                let (rect, _) = ui.allocate_exact_size(color_size, egui::Sense::hover());
+                                ui.painter().rect_filled(rect, 1.0, Color32::from_rgb(r, g, b));
+                                ui.label(*name);
+                            });
+                            ui.label(format!("{mean:.2}ms"));
+                            ui.weak(format!("{min:.2}"));
+                            ui.weak(format!("{max:.2}"));
+                            ui.end_row();
+                        }
+                    });
+            });
     }
 
     fn render_renderer_info_section(ui: &mut egui::Ui, info: &RendererInfo) {

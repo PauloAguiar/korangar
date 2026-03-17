@@ -2794,6 +2794,22 @@ impl Client {
                 },
             ];
 
+            let loader_events: Vec<korangar_debug::overlay::LoaderEvent> = self
+                .async_loader
+                .load_events_snapshot()
+                .into_iter()
+                .map(|(start_time_secs, duration_ms, category, resource, success, completed)| {
+                    korangar_debug::overlay::LoaderEvent {
+                        start_time_secs,
+                        duration_ms,
+                        category,
+                        resource,
+                        success,
+                        completed,
+                    }
+                })
+                .collect();
+
             Some(overlay.render(
                 &self.device,
                 &self.queue,
@@ -2804,6 +2820,7 @@ impl Client {
                 &renderer_info,
                 map_info.as_ref(),
                 &profiler_threads,
+                &loader_events,
                 |ui| {
                     crate::interface::debug_overlay::render_options_section(ui, render_options);
                 },

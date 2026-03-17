@@ -1,6 +1,10 @@
 use std::cmp::PartialEq;
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "debug")]
+use std::time::Instant;
 
+#[cfg(feature = "debug")]
+use std::collections::VecDeque;
 use hashbrown::HashMap;
 #[cfg(feature = "debug")]
 use korangar_debug::logging::print_debug;
@@ -45,6 +49,26 @@ enum LoadStatus {
     Failed(LoadError),
 }
 
+/// A recorded load event with timing and resource details.
+#[cfg(feature = "debug")]
+pub struct LoadEvent {
+    /// Category of the load (e.g. "Map", "Animation", "ItemSprite").
+    pub category: String,
+    /// GRF file path or resource description.
+    pub resource: String,
+    /// When the load was requested.
+    pub start_time: Instant,
+    /// Duration in milliseconds (0 if still in progress).
+    pub duration_ms: f64,
+    /// Whether the load succeeded.
+    pub success: bool,
+    /// Whether the load has completed.
+    pub completed: bool,
+}
+
+#[cfg(feature = "debug")]
+const MAX_LOAD_EVENTS: usize = 500;
+
 impl PartialEq for LoadStatus {
     fn eq(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
@@ -62,6 +86,10 @@ pub struct AsyncLoader {
     library: Arc<Library>,
     pending_loads: Arc<Mutex<HashMap<LoaderId, LoadStatus>>>,
     thread_pool: ThreadPool,
+    #[cfg(feature = "debug")]
+    load_events: Arc<Mutex<VecDeque<LoadEvent>>>,
+    #[cfg(feature = "debug")]
+    program_start: Instant,
 }
 
 impl AsyncLoader {
@@ -93,7 +121,32 @@ impl AsyncLoader {
             library,
             pending_loads: Arc::new(Mutex::new(HashMap::new())),
             thread_pool,
+            #[cfg(feature = "debug")]
+            load_events: Arc::new(Mutex::new(VecDeque::new())),
+            #[cfg(feature = "debug")]
+            program_start: Instant::now(),
         }
+    }
+
+
+    /// Get a snapshot of all load events for the debug overlay.
+    /// Returns (start_time_secs, duration_ms, category, resource, success, completed).
+    #[cfg(feature = "debug")]
+    pub fn load_events_snapshot(&self) -> Vec<(f64, f64, String, String, bool, bool)> {
+        let events = self.load_events.lock().unwrap();
+        let epoch = self.program_start;
+        events
+            .iter()
+            .map(|e| {
+                let start_secs = e.start_time.duration_since(epoch).as_secs_f64();
+                let duration = if e.completed {
+                    e.duration_ms
+                } else {
+                    e.start_time.elapsed().as_secs_f64() * 1000.0
+                };
+                (start_secs, duration, e.category.clone(), e.resource.clone(), e.success, e.completed)
+            })
+            .collect()
     }
 
     #[must_use]
@@ -103,6 +156,7 @@ impl AsyncLoader {
         entity_type: EntityType,
         entity_part_files: Vec<String>,
     ) -> Option<Arc<AnimationData>> {
+        let _first_part = entity_part_files.first().cloned().unwrap_or_default();
         match self.animation_loader.get(&entity_part_files) {
             Some(animation_data) => Some(animation_data),
             None => {
@@ -110,7 +164,13 @@ impl AsyncLoader {
                 let action_loader = self.action_loader.clone();
                 let animation_loader = self.animation_loader.clone();
 
-                self.request_load(LoaderId::AnimationData(entity_id), move || {
+                self.request_load(
+                    LoaderId::AnimationData(entity_id),
+                    #[cfg(feature = "debug")]
+                    "Animation",
+                    #[cfg(feature = "debug")]
+                    &_first_part,
+                    move || {
                     #[cfg(feature = "debug")]
                     let _load_measurement = Profiler::start_measurement("animation data load");
 
@@ -135,7 +195,15 @@ impl AsyncLoader {
             None => {
                 let sprite_loader = self.sprite_loader.clone();
 
-                self.request_load(LoaderId::SkillSprite(skill_id), move || {
+                #[cfg(feature = "debug")]
+                let debug_resource = sprite_path.clone();
+                self.request_load(
+                    LoaderId::SkillSprite(skill_id),
+                    #[cfg(feature = "debug")]
+                    "SkillSprite",
+                    #[cfg(feature = "debug")]
+                    &debug_resource,
+                    move || {
                     #[cfg(feature = "debug")]
                     let _load_measurement = Profiler::start_measurement("skill sprite load");
 
@@ -160,7 +228,15 @@ impl AsyncLoader {
             None => {
                 let action_loader = self.action_loader.clone();
 
-                self.request_load(LoaderId::SkillActions(skill_id), move || {
+                #[cfg(feature = "debug")]
+                let debug_resource = actions_path.clone();
+                self.request_load(
+                    LoaderId::SkillActions(skill_id),
+                    #[cfg(feature = "debug")]
+                    "SkillActions",
+                    #[cfg(feature = "debug")]
+                    &debug_resource,
+                    move || {
                     #[cfg(feature = "debug")]
                     let _load_measurement = Profiler::start_measurement("skill actions load");
 
@@ -184,7 +260,15 @@ impl AsyncLoader {
                 let texture_loader = self.texture_loader.clone();
                 let path = path.to_string();
 
-                self.request_load(LoaderId::ItemSprite(item_id), move || {
+                #[cfg(feature = "debug")]
+                let debug_resource = path.clone();
+                self.request_load(
+                    LoaderId::ItemSprite(item_id),
+                    #[cfg(feature = "debug")]
+                    "ItemSprite",
+                    #[cfg(feature = "debug")]
+                    &debug_resource,
+                    move || {
                     #[cfg(feature = "debug")]
                     let _load_measurement = Profiler::start_measurement("item sprite load");
 
@@ -272,7 +356,15 @@ impl AsyncLoader {
         let video_loader = self.video_loader.clone();
         let library = self.library.clone();
 
-        self.request_load(LoaderId::Map(map_name.clone()), move || {
+        #[cfg(feature = "debug")]
+        let debug_resource = map_name.clone();
+        self.request_load(
+            LoaderId::Map(map_name.clone()),
+            #[cfg(feature = "debug")]
+            "Map",
+            #[cfg(feature = "debug")]
+            &debug_resource,
+            move || {
             #[cfg(feature = "debug")]
             let _load_measurement = Profiler::start_measurement("map load");
             let map = map_loader.load(map_name, &model_loader, texture_loader, video_loader.clone(), &library)?;
@@ -301,17 +393,33 @@ impl AsyncLoader {
         SkillTreeLayout { tabs }
     }
 
-    fn request_load<F>(&self, id: LoaderId, load_function: F)
-    where
+    fn request_load<F>(
+        &self,
+        id: LoaderId,
+        #[cfg(feature = "debug")] debug_category: &str,
+        #[cfg(feature = "debug")] debug_resource: &str,
+        load_function: F,
+    ) where
         F: FnOnce() -> Result<LoadableResource, LoadError> + Send + 'static,
     {
         let pending_loads = Arc::clone(&self.pending_loads);
+        #[cfg(feature = "debug")]
+        let load_events = Arc::clone(&self.load_events);
+        #[cfg(feature = "debug")]
+        let debug_category = debug_category.to_owned();
+        #[cfg(feature = "debug")]
+        let debug_resource = debug_resource.to_owned();
 
         pending_loads.lock().unwrap().insert(id.clone(), LoadStatus::Loading);
 
         self.thread_pool.spawn(move || {
             #[cfg(feature = "debug")]
             let _measurement = threads::Loader::start_frame();
+
+            // Record the start time on the loader thread, right before the
+            // actual work begins — not at request time on the main thread.
+            #[cfg(feature = "debug")]
+            let load_start = Instant::now();
 
             // Catch panics from GPU operations (e.g. device lost during
             // texture loading) to prevent rayon from aborting the process.
@@ -323,11 +431,30 @@ impl AsyncLoader {
                 return;
             }
 
-            let status = match result {
-                Ok(Ok(resource)) => LoadStatus::Completed(resource),
-                Ok(Err(err)) => LoadStatus::Failed(err),
-                Err(_panic) => LoadStatus::Failed(LoadError::UnsupportedFormat("GPU device lost during loading".to_owned())),
+            let (status, _success) = match result {
+                Ok(Ok(resource)) => (LoadStatus::Completed(resource), true),
+                Ok(Err(err)) => (LoadStatus::Failed(err), false),
+                Err(_panic) => (
+                    LoadStatus::Failed(LoadError::UnsupportedFormat("GPU device lost during loading".to_owned())),
+                    false,
+                ),
             };
+
+            // Record the completed load event with accurate timing.
+            #[cfg(feature = "debug")]
+            if let Ok(mut events) = load_events.lock() {
+                events.push_back(LoadEvent {
+                    category: debug_category,
+                    resource: debug_resource,
+                    start_time: load_start,
+                    duration_ms: load_start.elapsed().as_secs_f64() * 1000.0,
+                    success: _success,
+                    completed: true,
+                });
+                while events.len() > MAX_LOAD_EVENTS {
+                    events.pop_front();
+                }
+            }
 
             pending_loads.insert(id, status);
         });
