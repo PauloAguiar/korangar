@@ -309,6 +309,11 @@ impl InputSystem {
         }
 
         #[cfg(feature = "debug")]
+        if self.get_key(KeyCode::F12).pressed() {
+            events.push(InputEvent::ToggleDebugOverlay);
+        }
+
+        #[cfg(feature = "debug")]
         if self.get_key(KeyCode::ShiftLeft).pressed() && use_debug_camera {
             events.push(InputEvent::CameraAccelerate);
         }

@@ -1,6 +1,8 @@
 mod buffer;
 mod capabilities;
 mod color;
+#[cfg(feature = "debug")]
+pub(crate) mod debug_overlay;
 mod engine;
 #[cfg(feature = "debug")]
 mod error;

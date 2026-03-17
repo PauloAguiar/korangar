@@ -742,6 +742,11 @@ impl GraphicsEngine {
         self.adapter.get_info().backend.to_string()
     }
 
+    #[cfg(feature = "debug")]
+    pub fn get_surface_format(&self) -> Option<TextureFormat> {
+        self.surface.as_ref().map(|s| s.format())
+    }
+
     pub fn get_present_mode_info(&self) -> PresentModeInfo {
         self.surface.as_ref().unwrap().present_mode_info()
     }
@@ -809,7 +814,12 @@ impl GraphicsEngine {
     }
 
     #[cfg_attr(feature = "debug", korangar_debug::profile)]
-    pub fn render_next_frame(&mut self, frame: SurfaceTexture, mut instruction: RenderInstruction) {
+    pub fn render_next_frame(
+        &mut self,
+        frame: SurfaceTexture,
+        mut instruction: RenderInstruction,
+        #[cfg(feature = "debug")] overlay_command_buffer: Option<CommandBuffer>,
+    ) {
         assert!(instruction.point_light_with_shadows.len() <= NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS);
 
         self.sort_instructions(&mut instruction);
@@ -846,6 +856,8 @@ impl GraphicsEngine {
             forward_command_buffer,
             sdsm_command_buffer,
             post_processing_command_buffer,
+            #[cfg(feature = "debug")]
+            overlay_command_buffer,
         );
 
         // Schedule the presentation of the frame.
@@ -914,6 +926,7 @@ impl GraphicsEngine {
         forward_command_buffer: CommandBuffer,
         sdsm_command_buffer: CommandBuffer,
         post_processing_command_buffer: CommandBuffer,
+        #[cfg(feature = "debug")] overlay_command_buffer: Option<CommandBuffer>,
     ) {
         // Hold the GPU lock while polling and submitting to prevent concurrent
         // GPU access with the loader thread during texture/buffer creation.
@@ -951,7 +964,8 @@ impl GraphicsEngine {
             }
         }
 
-        self.queue.submit([
+        #[cfg_attr(not(feature = "debug"), allow(unused_mut))]
+        let mut buffers = vec![
             prepare_command_buffer,
             interface_command_buffer,
             picker_command_buffer,
@@ -961,7 +975,14 @@ impl GraphicsEngine {
             forward_command_buffer,
             sdsm_command_buffer,
             post_processing_command_buffer,
-        ]);
+        ];
+
+        #[cfg(feature = "debug")]
+        if let Some(overlay) = overlay_command_buffer {
+            buffers.push(overlay);
+        }
+
+        self.queue.submit(buffers);
     }
 
     #[cfg_attr(feature = "debug", korangar_debug::profile)]

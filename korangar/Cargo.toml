@@ -14,6 +14,9 @@ chrono = { workspace = true }
 cosmic-text = { workspace = true, features = ["std", "fontconfig"] }
 ctrlc = { workspace = true }
 ddsfile = { workspace = true }
+egui = { workspace = true, optional = true }
+egui-wgpu = { workspace = true, optional = true }
+egui-winit = { workspace = true, optional = true }
 encoding_rs = { workspace = true }
 fast-srgb8 = { workspace = true }
 flate2 = { workspace = true, features = ["zlib-rs"] }
@@ -54,7 +57,7 @@ winit = { workspace = true }
 sevenz-rust2 = { workspace = true, features = ["compress"] }
 
 [features]
-debug = ["korangar-audio/debug", "korangar-debug", "korangar-interface/debug", "korangar-networking/debug", "ragnarok-packets/debug"]
+debug = ["korangar-audio/debug", "korangar-debug", "korangar-interface/debug", "korangar-networking/debug", "ragnarok-packets/debug", "egui", "egui-wgpu", "egui-winit"]
 plain = ["korangar-debug/plain"]
 unicode = ["korangar-debug/unicode"]
 flac = ["korangar-audio/flac"]

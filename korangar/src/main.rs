@@ -87,7 +87,7 @@ use state::skills::SkillTreePathExt;
 use state::theme::{CursorThemePathExt, IndicatorThemePathExt, InterfaceThemePathExt, WorldThemePathExt};
 use state::{ChatMessage, ClientState, ClientStatePathExt, client_state, this_entity, this_player};
 #[cfg(feature = "debug")]
-use wgpu::Device;
+use wgpu::{Device, TextureViewDescriptor};
 use wgpu::util::initialize_adapter_from_env_or_default;
 use wgpu::wgt::{Dx12SwapchainKind, Dx12UseFrameLatencyWaitableObject};
 use wgpu::{
@@ -117,6 +117,8 @@ use crate::state::skills::{LearnedSkill, SkillTreeLayoutPathExt, bring_skill_to_
 use crate::state::theme::{InterfaceTheme, InterfaceThemeType, WorldTheme};
 use crate::state::{BufferedAction, SelectedServicePath};
 use crate::system::GameTimer;
+#[cfg(feature = "debug")]
+use crate::graphics::debug_overlay::DebugOverlay;
 #[cfg(feature = "debug")]
 use crate::world::MarkerIdentifier;
 use crate::world::*;
@@ -326,6 +328,8 @@ struct Client {
     queue: Queue,
     #[cfg(feature = "debug")]
     device: Device,
+    #[cfg(feature = "debug")]
+    debug_overlay: Option<DebugOverlay>,
     window: Option<Arc<Window>>,
 
     map: Option<Box<Map>>,
@@ -732,6 +736,8 @@ impl Client {
             queue,
             #[cfg(feature = "debug")]
             device,
+            #[cfg(feature = "debug")]
+            debug_overlay: None,
             window: None,
 
             map: Some(map),
@@ -2543,6 +2549,12 @@ impl Client {
                 #[cfg(feature = "debug")]
                 InputEvent::CameraDecelerate => self.debug_camera.decelerate(),
                 #[cfg(feature = "debug")]
+                InputEvent::ToggleDebugOverlay => {
+                    if let Some(overlay) = self.debug_overlay.as_mut() {
+                        overlay.toggle_visibility();
+                    }
+                }
+                #[cfg(feature = "debug")]
                 InputEvent::InspectFrame { measurement } => self.interface.open_window(FrameInspectorWindow::new(measurement)),
             }
         }
@@ -2701,6 +2713,18 @@ impl Client {
                 &self.effect_loader,
             );
         }
+
+        #[cfg(feature = "debug")]
+        let overlay_command_buffer = if let Some(overlay) = self.debug_overlay.as_mut()
+            && overlay.is_visible()
+            && let Some(window) = self.window.as_ref()
+        {
+            let frame_view = frame.texture.create_view(&TextureViewDescriptor::default());
+            let size = window.inner_size();
+            Some(overlay.render(&self.device, &self.queue, window, &frame_view, [size.width, size.height]))
+        } else {
+            None
+        };
 
         // Main map update and render loop
         if let Some(map) = self.map.as_ref() {
@@ -3520,7 +3544,12 @@ impl Client {
                 marker: self.debug_marker_renderer.get_instructions(),
             };
 
-            self.graphics_engine.render_next_frame(frame, render_instruction);
+            self.graphics_engine.render_next_frame(
+                frame,
+                render_instruction,
+                #[cfg(feature = "debug")]
+                overlay_command_buffer,
+            );
 
             #[cfg(feature = "debug")]
             render_frame_measurement.stop();
@@ -3528,7 +3557,12 @@ impl Client {
             #[cfg(feature = "debug")]
             let render_frame_measurement = Profiler::start_measurement("prepare next frame");
 
-            self.graphics_engine.render_next_frame(frame, RenderInstruction::default());
+            self.graphics_engine.render_next_frame(
+                frame,
+                RenderInstruction::default(),
+                #[cfg(feature = "debug")]
+                overlay_command_buffer,
+            );
 
             #[cfg(feature = "debug")]
             render_frame_measurement.stop();
@@ -3702,6 +3736,13 @@ impl ApplicationHandler for Client {
                     self.graphics_engine.get_present_mode_info(),
                 );
 
+            #[cfg(feature = "debug")]
+            if self.debug_overlay.is_none() {
+                if let Some(surface_format) = self.graphics_engine.get_surface_format() {
+                    self.debug_overlay = Some(DebugOverlay::new(&self.device, surface_format, window));
+                }
+            }
+
             window.set_visible(true);
         }
 
@@ -3711,6 +3752,22 @@ impl ApplicationHandler for Client {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
+        #[cfg(feature = "debug")]
+        if let Some(overlay) = self.debug_overlay.as_mut()
+            && overlay.is_visible()
+            && !matches!(
+                event,
+                WindowEvent::RedrawRequested | WindowEvent::Resized(_) | WindowEvent::CloseRequested | WindowEvent::Focused(_)
+            )
+        {
+            if let Some(window) = self.window.as_ref() {
+                let response = overlay.handle_event(window, &event);
+                if response.consumed {
+                    return;
+                }
+            }
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();

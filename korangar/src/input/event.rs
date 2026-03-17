@@ -310,6 +310,9 @@ pub enum InputEvent {
     /// Set the debug camera speed to its lower value.
     #[cfg(feature = "debug")]
     CameraDecelerate,
+    /// Toggle the egui debug overlay.
+    #[cfg(feature = "debug")]
+    ToggleDebugOverlay,
     /// Open a window to inspect a frame.
     #[cfg(feature = "debug")]
     InspectFrame { measurement: FrameMeasurement },
