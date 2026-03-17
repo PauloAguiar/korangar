@@ -118,7 +118,7 @@ use crate::state::theme::{InterfaceTheme, InterfaceThemeType, WorldTheme};
 use crate::state::{BufferedAction, SelectedServicePath};
 use crate::system::GameTimer;
 #[cfg(feature = "debug")]
-use korangar_debug::overlay::{DebugOverlay, MapInfo, RendererInfo};
+use korangar_debug::overlay::{DebugOverlay, MapInfo, ProfilerFrameData, RendererInfo};
 #[cfg(feature = "debug")]
 use crate::world::MarkerIdentifier;
 use crate::world::*;
@@ -2782,6 +2782,18 @@ impl Client {
             let render_options = self.client_state.follow_mut(client_state().render_options());
             let mut map_mut = self.map.as_mut();
 
+            use korangar_debug::profiling::get_frame_data;
+            let profiler_threads = [
+                {
+                    let (frames, longest_frame) = get_frame_data(threads::Enum::Main);
+                    ProfilerFrameData { thread_name: "Main", frames, longest_frame }
+                },
+                {
+                    let (frames, longest_frame) = get_frame_data(threads::Enum::Loader);
+                    ProfilerFrameData { thread_name: "Loader", frames, longest_frame }
+                },
+            ];
+
             Some(overlay.render(
                 &self.device,
                 &self.queue,
@@ -2791,6 +2803,7 @@ impl Client {
                 current_fps,
                 &renderer_info,
                 map_info.as_ref(),
+                &profiler_threads,
                 |ui| {
                     crate::interface::debug_overlay::render_options_section(ui, render_options);
                 },
@@ -3830,24 +3843,28 @@ impl ApplicationHandler for Client {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
-        // Always forward events to egui first (except lifecycle events).
-        // We track whether egui consumed the event but never skip forwarding
-        // to the game's input system — instead, mouse/keyboard events are
-        // conditionally ignored in the match below when egui wants them.
+        // Forward all events to egui unconditionally.
         #[cfg(feature = "debug")]
-        let egui_consumed = if let Some(overlay) = self.debug_overlay.as_mut()
+        if let Some(overlay) = self.debug_overlay.as_mut()
             && overlay.is_visible()
-            && !matches!(
-                event,
-                WindowEvent::RedrawRequested | WindowEvent::Resized(_) | WindowEvent::CloseRequested | WindowEvent::Focused(_)
-            )
         {
-            self.window
-                .as_ref()
-                .map_or(false, |window| overlay.handle_event(window, &event).consumed)
-        } else {
-            false
-        };
+            if let Some(window) = self.window.as_ref() {
+                let _ = overlay.handle_event(window, &event);
+            }
+        }
+
+        // Check cached flags from the last egui frame to decide whether
+        // to block the game's input processing.
+        #[cfg(feature = "debug")]
+        let egui_wants_pointer = self
+            .debug_overlay
+            .as_ref()
+            .is_some_and(|overlay| overlay.is_visible() && overlay.wants_pointer_input());
+        #[cfg(feature = "debug")]
+        let egui_wants_keyboard = self
+            .debug_overlay
+            .as_ref()
+            .is_some_and(|overlay| overlay.is_visible() && overlay.wants_keyboard_input());
 
         match event {
             WindowEvent::CloseRequested => {
@@ -3882,21 +3899,21 @@ impl ApplicationHandler for Client {
             WindowEvent::CursorMoved { position, .. } => self.input_system.update_mouse_position(position),
             WindowEvent::MouseInput { button, state, .. } => {
                 #[cfg(feature = "debug")]
-                if egui_consumed {
+                if egui_wants_pointer {
                     return;
                 }
                 self.input_system.update_mouse_buttons(button, state);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 #[cfg(feature = "debug")]
-                if egui_consumed {
+                if egui_wants_pointer {
                     return;
                 }
                 self.input_system.update_mouse_wheel(delta);
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 #[cfg(feature = "debug")]
-                if egui_consumed {
+                if egui_wants_keyboard {
                     return;
                 }
 

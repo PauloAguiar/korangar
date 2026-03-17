@@ -1,5 +1,4 @@
-use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub use ::egui;
 
@@ -12,7 +11,7 @@ use wgpu::{
 use winit::event::WindowEvent;
 use winit::window::Window;
 
-const FRAME_TIME_HISTORY_SIZE: usize = 240;
+use crate::profiling::{FrameData, Profiler};
 
 pub struct RendererInfo {
     pub adapter_name: String,
@@ -56,20 +55,31 @@ pub struct LightSettingsInfo {
     pub shadow_map_alpha: Option<f32>,
 }
 
+/// Pre-fetched profiler data for a single thread, ready for rendering.
+pub struct ProfilerFrameData {
+    pub thread_name: &'static str,
+    pub frames: Vec<FrameData>,
+    pub longest_frame: Duration,
+}
+
 pub struct DebugOverlay {
     egui_ctx: egui::Context,
     egui_winit_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
     visible: bool,
     pub show_map_details: bool,
-    frame_times: VecDeque<f64>,
-    overlay_times: VecDeque<f64>,
-    last_frame_instant: Instant,
+    wants_pointer: bool,
+    wants_keyboard: bool,
+    overlay_time_ms: f64,
+    selected_profiler_thread: usize,
 }
 
 impl DebugOverlay {
     pub fn new(device: &Device, surface_format: TextureFormat, window: &Window) -> Self {
         let egui_ctx = egui::Context::default();
+        let mut style = (*egui_ctx.global_style()).clone();
+        style.interaction.selectable_labels = false;
+        egui_ctx.set_global_style(style);
         let egui_winit_state = egui_winit::State::new(egui_ctx.clone(), egui_ctx.viewport_id(), window, None, None, None);
         let egui_renderer = egui_wgpu::Renderer::new(
             device,
@@ -88,9 +98,10 @@ impl DebugOverlay {
             egui_renderer,
             visible: false,
             show_map_details: false,
-            frame_times: VecDeque::with_capacity(FRAME_TIME_HISTORY_SIZE),
-            overlay_times: VecDeque::with_capacity(FRAME_TIME_HISTORY_SIZE),
-            last_frame_instant: Instant::now(),
+            wants_pointer: false,
+            wants_keyboard: false,
+            overlay_time_ms: 0.0,
+            selected_profiler_thread: 0,
         }
     }
 
@@ -98,33 +109,15 @@ impl DebugOverlay {
         self.egui_winit_state.on_window_event(window, event)
     }
 
-    fn record_frame_time(&mut self) {
-        let now = Instant::now();
-        let delta = now.duration_since(self.last_frame_instant).as_secs_f64();
-        self.last_frame_instant = now;
-
-        if self.frame_times.len() >= FRAME_TIME_HISTORY_SIZE {
-            self.frame_times.pop_front();
-        }
-        self.frame_times.push_back(delta);
-    }
-
-    fn record_overlay_time(&mut self, duration: f64) {
-        if self.overlay_times.len() >= FRAME_TIME_HISTORY_SIZE {
-            self.overlay_times.pop_front();
-        }
-        self.overlay_times.push_back(duration);
-    }
-
     /// Render the debug overlay.
+    ///
+    /// `profiler_threads` provides pre-fetched frame data for each profiler thread.
     ///
     /// `app_sections` is called inside the main Debug window for
     /// application-specific sections (e.g. render options).
     ///
     /// `app_windows` is called at the top level of the egui context for
-    /// additional windows (e.g. map details editor). The bool reference
-    /// `show_map_details` is provided so the caller can create the window
-    /// conditionally.
+    /// additional windows (e.g. map details editor).
     pub fn render(
         &mut self,
         device: &Device,
@@ -135,20 +128,14 @@ impl DebugOverlay {
         current_fps: usize,
         renderer_info: &RendererInfo,
         map_info: Option<&MapInfo>,
+        profiler_threads: &[ProfilerFrameData],
         mut app_sections: impl FnMut(&mut egui::Ui),
         mut app_windows: impl FnMut(&egui::Context, &mut bool),
     ) -> CommandBuffer {
-        self.record_frame_time();
-
         let overlay_start = Instant::now();
 
-        let frame_times = &self.frame_times;
-        let overlay_avg_ms = if self.overlay_times.is_empty() {
-            0.0
-        } else {
-            let sum: f64 = self.overlay_times.iter().sum();
-            sum / self.overlay_times.len() as f64 * 1000.0
-        };
+        let overlay_time_ms = self.overlay_time_ms;
+        let selected_thread = &mut self.selected_profiler_thread;
 
         let raw_input = self.egui_winit_state.take_egui_input(window);
         let default_height = screen_size[1] as f32 * 0.85;
@@ -163,7 +150,7 @@ impl DebugOverlay {
                 .constrain(false)
                 .vscroll(true)
                 .show(ctx, |ui| {
-                    Self::render_performance_section(ui, frame_times, current_fps, overlay_avg_ms);
+                    Self::render_performance_section(ui, current_fps, overlay_time_ms, profiler_threads, selected_thread);
                     Self::render_renderer_info_section(ui, renderer_info);
                     app_sections(ui);
                     Self::render_map_section(ui, map_info, &mut show_map_details);
@@ -173,6 +160,8 @@ impl DebugOverlay {
         });
 
         self.show_map_details = show_map_details;
+        self.wants_pointer = self.egui_ctx.egui_wants_pointer_input();
+        self.wants_keyboard = self.egui_ctx.egui_wants_keyboard_input();
 
         self.egui_winit_state.handle_platform_output(window, full_output.platform_output);
 
@@ -221,111 +210,166 @@ impl DebugOverlay {
 
         let command_buffer = encoder.finish();
 
-        let overlay_duration = overlay_start.elapsed().as_secs_f64();
-        self.record_overlay_time(overlay_duration);
+        self.overlay_time_ms = overlay_start.elapsed().as_secs_f64() * 1000.0;
 
         command_buffer
     }
 
-    fn render_performance_section(ui: &mut egui::Ui, frame_times: &VecDeque<f64>, current_fps: usize, overlay_avg_ms: f64) {
+    fn render_performance_section(
+        ui: &mut egui::Ui,
+        current_fps: usize,
+        overlay_time_ms: f64,
+        profiler_threads: &[ProfilerFrameData],
+        selected_thread: &mut usize,
+    ) {
         egui::CollapsingHeader::new("Performance")
             .default_open(true)
             .show(ui, |ui| {
-                let (avg_ms, min_ms, max_ms) = if frame_times.is_empty() {
-                    (0.0, 0.0, 0.0)
+                // Use the selected thread's frame data for the summary stats
+                let active = profiler_threads.get(*selected_thread);
+
+                if let Some(data) = active {
+                    let (avg_ms, min_ms, max_ms) = if data.frames.is_empty() {
+                        (0.0, 0.0, 0.0)
+                    } else {
+                        let times: Vec<f64> = data.frames.iter().map(|f| f.total_time.as_secs_f64() * 1000.0).collect();
+                        let avg = times.iter().sum::<f64>() / times.len() as f64;
+                        let min = times.iter().copied().fold(f64::INFINITY, f64::min);
+                        let max = times.iter().copied().fold(0.0f64, f64::max);
+                        (avg, min, max)
+                    };
+
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("{current_fps} FPS"));
+                        ui.separator();
+                        ui.label(format!("avg {avg_ms:.1}ms  min {min_ms:.1}ms  max {max_ms:.1}ms"));
+                    });
                 } else {
-                    let sum: f64 = frame_times.iter().sum();
-                    let avg = sum / frame_times.len() as f64;
-                    let min = frame_times.iter().copied().fold(f64::INFINITY, f64::min);
-                    let max = frame_times.iter().copied().fold(0.0f64, f64::max);
-                    (avg * 1000.0, min * 1000.0, max * 1000.0)
-                };
-
-                ui.horizontal(|ui| {
-                    ui.strong(format!("{current_fps} FPS"));
-                    ui.separator();
-                    ui.label(format!("avg {avg_ms:.1}ms  min {min_ms:.1}ms  max {max_ms:.1}ms"));
-                });
-
-                ui.add_space(4.0);
-
-                let graph_height = 80.0;
-                let (response, painter) =
-                    ui.allocate_painter(egui::vec2(ui.available_width(), graph_height), egui::Sense::hover());
-                let rect = response.rect;
-
-                painter.rect_filled(rect, 2.0, Color32::from_black_alpha(180));
-
-                if frame_times.len() >= 2 {
-                    let max_graph_ms = 40.0f64;
-                    let target_lines = [
-                        (16.667, "60", Color32::from_rgb(80, 180, 80)),
-                        (33.333, "30", Color32::from_rgb(180, 180, 80)),
-                    ];
-
-                    for (target_ms, label, color) in target_lines {
-                        let y_frac = 1.0 - (target_ms / max_graph_ms).min(1.0);
-                        let y = rect.top() + y_frac as f32 * rect.height();
-                        painter.line_segment(
-                            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                            egui::Stroke::new(1.0, color.gamma_multiply(0.4)),
-                        );
-                        painter.text(
-                            egui::pos2(rect.right() - 2.0, y - 2.0),
-                            egui::Align2::RIGHT_BOTTOM,
-                            label,
-                            egui::FontId::proportional(9.0),
-                            color.gamma_multiply(0.6),
-                        );
-                    }
-
-                    let bar_count = frame_times.len();
-                    let bar_width = rect.width() / FRAME_TIME_HISTORY_SIZE as f32;
-
-                    for (i, &frame_time) in frame_times.iter().enumerate() {
-                        let ms = frame_time * 1000.0;
-                        let height_frac = (ms / max_graph_ms).min(1.0) as f32;
-
-                        let x = rect.left() + i as f32 * bar_width;
-                        let bar_top = rect.bottom() - height_frac * rect.height();
-
-                        let color = if ms < 16.667 {
-                            Color32::from_rgb(100, 200, 100)
-                        } else if ms < 33.333 {
-                            Color32::from_rgb(200, 200, 60)
-                        } else {
-                            Color32::from_rgb(220, 80, 80)
-                        };
-
-                        painter.rect_filled(
-                            egui::Rect::from_min_max(egui::pos2(x, bar_top), egui::pos2(x + bar_width, rect.bottom())),
-                            0.0,
-                            color,
-                        );
-                    }
-
-                    if let Some(hover_pos) = response.hover_pos() {
-                        let rel_x = hover_pos.x - rect.left();
-                        let index = ((rel_x / bar_width) as usize).min(bar_count.saturating_sub(1));
-
-                        if index < bar_count {
-                            let ms = frame_times[index] * 1000.0;
-                            let fps = if frame_times[index] > 0.0 {
-                                1.0 / frame_times[index]
-                            } else {
-                                0.0
-                            };
-                            response.clone().on_hover_text(format!("{ms:.2}ms ({fps:.0} fps)"));
-                        }
-                    }
+                    ui.label("No profiler data");
                 }
 
                 ui.add_space(4.0);
+
+                // Frame time graph from profiler data
+                Self::render_frame_graph(ui, profiler_threads, selected_thread);
+
+                ui.add_space(4.0);
+
+                // Profiler controls
                 ui.horizontal(|ui| {
-                    ui.label("Overlay cost:");
-                    ui.strong(format!("{overlay_avg_ms:.2}ms"));
+                    ui.label("Thread:");
+                    for (i, thread) in profiler_threads.iter().enumerate() {
+                        if ui.selectable_label(*selected_thread == i, thread.thread_name).clicked() {
+                            *selected_thread = i;
+                        }
+                    }
+                });
+
+                ui.horizontal(|ui| {
+                    let mut halted = Profiler::get_halted();
+                    if ui.checkbox(&mut halted, "Halt profiler").changed() {
+                        Profiler::set_halted(halted);
+                    }
+                    ui.separator();
+                    ui.label(format!("Overlay: {overlay_time_ms:.2}ms"));
                 });
             });
+    }
+
+    fn render_frame_graph(
+        ui: &mut egui::Ui,
+        profiler_threads: &[ProfilerFrameData],
+        selected_thread: &mut usize,
+    ) {
+        let graph_height = 100.0;
+        let (response, painter) = ui.allocate_painter(egui::vec2(ui.available_width(), graph_height), egui::Sense::hover());
+        let rect = response.rect;
+
+        painter.rect_filled(rect, 2.0, Color32::from_black_alpha(180));
+
+        let Some(data) = profiler_threads.get(*selected_thread) else {
+            return;
+        };
+
+        if data.frames.is_empty() {
+            return;
+        }
+
+        let max_frame_ms = data.longest_frame.as_secs_f64() * 1000.0;
+        if max_frame_ms <= 0.0 {
+            return;
+        }
+
+        // Target lines
+        let target_lines = [
+            (16.667, "60fps", Color32::from_rgb(80, 180, 80)),
+            (33.333, "30fps", Color32::from_rgb(180, 180, 80)),
+        ];
+
+        for (target_ms, label, color) in target_lines {
+            let y_frac = 1.0 - (target_ms / max_frame_ms).min(1.0);
+            let y = rect.top() + y_frac as f32 * rect.height();
+            if y > rect.top() {
+                painter.line_segment(
+                    [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                    egui::Stroke::new(1.0, color.gamma_multiply(0.4)),
+                );
+                painter.text(
+                    egui::pos2(rect.right() - 2.0, y - 2.0),
+                    egui::Align2::RIGHT_BOTTOM,
+                    label,
+                    egui::FontId::proportional(9.0),
+                    color.gamma_multiply(0.6),
+                );
+            }
+        }
+
+        let frame_count = data.frames.len();
+        let bar_width = rect.width() / Profiler::SAVED_FRAME_COUNT as f32;
+
+        // Draw stacked bars for each frame using measurement breakdown
+        for (i, frame) in data.frames.iter().enumerate() {
+            let x = rect.left() + i as f32 * bar_width;
+            let mut y_offset = 0.0f32;
+
+            for (name, duration) in &frame.frame_times {
+                let ms = duration.as_secs_f64() * 1000.0;
+                let height_frac = (ms / max_frame_ms) as f32;
+                let bar_height = height_frac * rect.height();
+
+                let bar_top = rect.bottom() - y_offset - bar_height;
+                let bar_bottom = rect.bottom() - y_offset;
+
+                let color = measurement_color(name);
+
+                painter.rect_filled(
+                    egui::Rect::from_min_max(egui::pos2(x, bar_top), egui::pos2(x + bar_width, bar_bottom)),
+                    0.0,
+                    color,
+                );
+
+                y_offset += bar_height;
+            }
+        }
+
+        // Tooltip on hover
+        if let Some(hover_pos) = response.hover_pos() {
+            let rel_x = hover_pos.x - rect.left();
+            let index = ((rel_x / bar_width) as usize).min(frame_count.saturating_sub(1));
+
+            if index < frame_count {
+                let frame = &data.frames[index];
+                let total_ms = frame.total_time.as_secs_f64() * 1000.0;
+
+                let mut tooltip = format!("Frame {index}: {total_ms:.2}ms total\n");
+                for (name, duration) in &frame.frame_times {
+                    let ms = duration.as_secs_f64() * 1000.0;
+                    tooltip.push_str(&format!("  {name}: {ms:.2}ms\n"));
+                }
+
+                response.clone().on_hover_text(tooltip);
+            }
+        }
     }
 
     fn render_renderer_info_section(ui: &mut egui::Ui, info: &RendererInfo) {
@@ -407,7 +451,14 @@ impl DebugOverlay {
                     });
 
                 ui.add_space(4.0);
-                if ui.button(if *show_map_details { "Close Map Details" } else { "Open Map Details" }).clicked() {
+                if ui
+                    .button(if *show_map_details {
+                        "Close Map Details"
+                    } else {
+                        "Open Map Details"
+                    })
+                    .clicked()
+                {
                     *show_map_details = !*show_map_details;
                 }
             });
@@ -419,5 +470,43 @@ impl DebugOverlay {
 
     pub fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    /// Returns true if egui wanted pointer input as of the last frame.
+    pub fn wants_pointer_input(&self) -> bool {
+        self.wants_pointer
+    }
+
+    /// Returns true if egui wanted keyboard input as of the last frame.
+    pub fn wants_keyboard_input(&self) -> bool {
+        self.wants_keyboard
+    }
+}
+
+/// Generate a deterministic color for a measurement name using the golden
+/// ratio conjugate, matching the existing profiler window's color scheme.
+fn measurement_color(name: &str) -> Color32 {
+    let mut hash: u32 = 0;
+    for byte in name.bytes() {
+        hash = hash.wrapping_mul(31).wrapping_add(byte as u32);
+    }
+    let hue = (hash as f32 * 0.618_033_988) % 1.0;
+    let (r, g, b) = hsv_to_rgb(hue, 0.6, 0.85);
+    Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let i = (h * 6.0).floor() as i32;
+    let f = h * 6.0 - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    match i % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
     }
 }
