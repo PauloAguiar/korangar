@@ -44,6 +44,7 @@ fn assert_byte_reader_empty(mut byte_reader: ByteReader, file_name: &str) {
 pub struct MapLoader {
     device: Device,
     queue: Queue,
+    gpu_lock: Arc<Mutex<()>>,
     game_file_loader: Arc<GameFileLoader>,
     audio_engine: Arc<AudioEngine<GameFileLoader>>,
     bindless_support: BindlessSupport,
@@ -53,6 +54,7 @@ impl MapLoader {
     pub fn new(
         device: Device,
         queue: Queue,
+        gpu_lock: Arc<Mutex<()>>,
         game_file_loader: Arc<GameFileLoader>,
         audio_engine: Arc<AudioEngine<GameFileLoader>>,
         bindless_support: BindlessSupport,
@@ -60,6 +62,7 @@ impl MapLoader {
         Self {
             device,
             queue,
+            gpu_lock,
             game_file_loader,
             audio_engine,
             bindless_support,
@@ -303,6 +306,10 @@ impl MapLoader {
         model_vertices: Vec<ModelVertex>,
         model_indices: Vec<u32>,
     ) -> BufferAndTextures {
+        // Hold the GPU lock while creating buffers to prevent concurrent
+        // GPU access with the main render thread.
+        let _gpu_guard = self.gpu_lock.lock().unwrap();
+
         let vertex_buffer = Arc::new(create_vertex_buffer(
             &self.device,
             &self.queue,

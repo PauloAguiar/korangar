@@ -422,10 +422,13 @@ impl Client {
             std::fs::create_dir_all(IN_GAME_THEMES_PATH).unwrap();
             std::fs::create_dir_all(WORLD_THEMES_PATH).unwrap();
 
+            let gpu_lock: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
+
             let model_loader = Arc::new(ModelLoader::new(game_file_loader.clone(), capabilities.bindless_support()));
             let texture_loader = Arc::new(TextureLoader::new(
                 device.clone(),
                 queue.clone(),
+                gpu_lock.clone(),
                 &shader_compiler,
                 &capabilities,
                 game_file_loader.clone(),
@@ -439,6 +442,7 @@ impl Client {
             let map_loader = Arc::new(MapLoader::new(
                 device.clone(),
                 queue.clone(),
+                gpu_lock.clone(),
                 game_file_loader.clone(),
                 audio_engine.clone(),
                 capabilities.bindless_support(),
@@ -794,7 +798,9 @@ impl Client {
         self.middle_interface_renderer.update_scaling(scaling);
         self.top_interface_renderer.update_scaling(scaling);
 
-        let frame = self.graphics_engine.wait_for_next_frame();
+        let Some(frame) = self.graphics_engine.wait_for_next_frame() else {
+            return;
+        };
 
         #[cfg(feature = "debug")]
         let timer_measurement = Profiler::start_measurement("update timers");

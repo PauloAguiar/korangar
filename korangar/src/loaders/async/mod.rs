@@ -313,7 +313,9 @@ impl AsyncLoader {
             #[cfg(feature = "debug")]
             let _measurement = threads::Loader::start_frame();
 
-            let result = load_function();
+            // Catch panics from GPU operations (e.g. device lost during
+            // texture loading) to prevent rayon from aborting the process.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load_function));
 
             let mut pending_loads = pending_loads.lock().unwrap();
 
@@ -322,8 +324,9 @@ impl AsyncLoader {
             }
 
             let status = match result {
-                Ok(resource) => LoadStatus::Completed(resource),
-                Err(err) => LoadStatus::Failed(err),
+                Ok(Ok(resource)) => LoadStatus::Completed(resource),
+                Ok(Err(err)) => LoadStatus::Failed(err),
+                Err(_panic) => LoadStatus::Failed(LoadError::UnsupportedFormat("GPU device lost during loading".to_owned())),
             };
 
             pending_loads.insert(id, status);

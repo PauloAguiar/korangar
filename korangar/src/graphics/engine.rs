@@ -755,7 +755,7 @@ impl GraphicsEngine {
     }
 
     #[cfg_attr(feature = "debug", korangar_debug::profile)]
-    pub fn wait_for_next_frame(&mut self) -> SurfaceTexture {
+    pub fn wait_for_next_frame(&mut self) -> Option<SurfaceTexture> {
         // Before we wait for the next frame, we verify that the surface is still valid.
         if let Some(surface) = self.surface.as_mut()
             && surface.is_invalid()
@@ -915,14 +915,42 @@ impl GraphicsEngine {
         sdsm_command_buffer: CommandBuffer,
         post_processing_command_buffer: CommandBuffer,
     ) {
+        // Hold the GPU lock while polling and submitting to prevent concurrent
+        // GPU access with the loader thread during texture/buffer creation.
+        let _gpu_guard = self.texture_loader.gpu_lock().lock().unwrap();
+
         // We have gathered all data for the next frame and can now wait until the GPU
         // is ready to accept the command buffers for the next frame. This is the
         // best time to resolve async operations like reading the piker value that need
         // to be synced with the GPU.
-        let _ = self.device.poll(PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(10)),
-        });
+        let poll_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.device.poll(PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(10)),
+            })
+        }));
+
+        match poll_result {
+            Ok(Ok(_)) => {}
+            Ok(Err(_error)) => {
+                #[cfg(feature = "debug")]
+                korangar_debug::logging::print_debug!(
+                    "[{}] device poll failed: {}",
+                    korangar_debug::logging::Colorize::yellow(&"warning"),
+                    _error,
+                );
+                return;
+            }
+            Err(_panic) => {
+                #[cfg(feature = "debug")]
+                korangar_debug::logging::print_debug!(
+                    "[{}] device poll panicked (device likely lost)",
+                    korangar_debug::logging::Colorize::yellow(&"warning"),
+                );
+                return;
+            }
+        }
+
         self.queue.submit([
             prepare_command_buffer,
             interface_command_buffer,

@@ -2,7 +2,6 @@ use std::io::{Cursor, Read};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use block_compression::{BC7Settings, CompressionVariant, GpuBlockCompressor};
 use hashbrown::HashMap;
@@ -43,6 +42,7 @@ pub enum ImageType {
 pub struct TextureLoader {
     device: Device,
     queue: Queue,
+    gpu_lock: Arc<Mutex<()>>,
     game_file_loader: Arc<GameFileLoader>,
     mip_map_render_context: MipMapRenderPassContext,
     lanczos3_drawer: Lanczos3Drawer,
@@ -57,6 +57,7 @@ impl TextureLoader {
     pub fn new(
         device: Device,
         queue: Queue,
+        gpu_lock: Arc<Mutex<()>>,
         shader_compiler: &ShaderCompiler,
         capabilities: &Capabilities,
         game_file_loader: Arc<GameFileLoader>,
@@ -68,6 +69,7 @@ impl TextureLoader {
         Self {
             device,
             queue,
+            gpu_lock,
             game_file_loader,
             mip_map_render_context,
             lanczos3_drawer,
@@ -387,10 +389,11 @@ impl TextureLoader {
         }
 
         self.queue.submit([compression_encoder.finish()]);
-        let _ = self.device.poll(PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(10)),
-        });
+        // Use non-blocking poll to avoid racing with the main thread's
+        // blocking device.poll(Wait) which can cause device loss on DX12.
+        while let Ok(PollStatus::Poll) = self.device.poll(PollType::Poll) {
+            std::thread::yield_now();
+        }
 
         self.download_blocks_data(output_buffer, compressed_data);
     }
@@ -412,10 +415,11 @@ impl TextureLoader {
         download_encoder.copy_buffer_to_buffer(&block_buffer, 0, &staging_buffer, 0, size);
 
         self.queue.submit([download_encoder.finish()]);
-        let _ = self.device.poll(PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(10)),
-        });
+        // Use non-blocking poll to avoid racing with the main thread's
+        // blocking device.poll(Wait) which can cause device loss on DX12.
+        while let Ok(PollStatus::Poll) = self.device.poll(PollType::Poll) {
+            std::thread::yield_now();
+        }
 
         {
             let buffer_slice = staging_buffer.slice(..);
@@ -453,7 +457,16 @@ impl TextureLoader {
         staging_buffer.unmap();
     }
 
+    pub fn gpu_lock(&self) -> &Arc<Mutex<()>> {
+        &self.gpu_lock
+    }
+
     pub fn load(&self, path: &str, image_type: ImageType) -> Result<Arc<Texture>, LoadError> {
+        // Hold the GPU lock for the entire texture load to prevent concurrent
+        // GPU access between the loader thread and the main render thread,
+        // which can cause device loss on DX12.
+        let _gpu_guard = self.gpu_lock.lock().unwrap();
+
         let texture = match image_type {
             ImageType::Color => {
                 let path = fix_broken_texture_file_endings(path);

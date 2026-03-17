@@ -99,13 +99,18 @@ impl Surface {
     }
 
     #[cfg_attr(feature = "debug", korangar_debug::profile)]
-    pub fn acquire(&mut self) -> SurfaceTexture {
+    pub fn acquire(&mut self) -> Option<SurfaceTexture> {
         let frame = match self.surface.get_current_texture() {
             Ok(frame) => frame,
             // On timeout, we will just try again.
-            Err(wgpu::SurfaceError::Timeout) => self.surface
-                .get_current_texture()
-                .expect("Failed to acquire next surface texture!"),
+            Err(wgpu::SurfaceError::Timeout) => match self.surface.get_current_texture() {
+                Ok(frame) => frame,
+                Err(_error) => {
+                    #[cfg(feature = "debug")]
+                    print_debug!("[{}] failed to acquire surface texture after timeout retry: {}", "warning".yellow(), _error);
+                    return None;
+                }
+            },
             Err(
                 wgpu::SurfaceError::Lost
                 | wgpu::SurfaceError::Other
@@ -115,9 +120,14 @@ impl Surface {
                 | wgpu::SurfaceError::Outdated
             ) => {
                 self.surface.configure(&self.device, &self.config);
-                self.surface
-                    .get_current_texture()
-                    .expect("Failed to acquire next surface texture!")
+                match self.surface.get_current_texture() {
+                    Ok(frame) => frame,
+                    Err(_error) => {
+                        #[cfg(feature = "debug")]
+                        print_debug!("[{}] failed to acquire surface texture after reconfigure: {}", "warning".yellow(), _error);
+                        return None;
+                    }
+                }
             }
         };
 
@@ -125,7 +135,7 @@ impl Surface {
             self.invalid = true;
         }
 
-        frame
+        Some(frame)
     }
 
     pub fn invalidate(&mut self) {
