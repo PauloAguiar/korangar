@@ -34,4 +34,24 @@ impl Lighting {
 
         (light_direction, self.diffuse_color)
     }
+
+    #[cfg(feature = "debug")]
+    pub fn ambient_color_mut(&mut self) -> &mut Color {
+        &mut self.ambient_color
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn diffuse_color_mut(&mut self) -> &mut Color {
+        &mut self.diffuse_color
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn light_latitude_mut(&mut self) -> &mut f32 {
+        &mut self.light_latitude
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn light_longitude_mut(&mut self) -> &mut f32 {
+        &mut self.light_longitude
+    }
 }

@@ -27,12 +27,33 @@ pub struct RendererInfo {
 
 pub struct MapInfo {
     pub ground_file: String,
+    pub gat_file: String,
+    pub version: String,
     pub object_count: usize,
     pub light_source_count: usize,
     pub sound_source_count: usize,
     pub effect_source_count: usize,
     pub entity_count: usize,
     pub ground_item_count: usize,
+    pub water_settings: Option<WaterSettingsInfo>,
+    pub light_settings: LightSettingsInfo,
+}
+
+pub struct WaterSettingsInfo {
+    pub water_level: Option<f32>,
+    pub water_type: Option<i32>,
+    pub wave_height: Option<f32>,
+    pub wave_speed: Option<f32>,
+    pub wave_pitch: Option<f32>,
+    pub texture_cycling_interval: Option<u32>,
+}
+
+pub struct LightSettingsInfo {
+    pub light_longitude: Option<i32>,
+    pub light_latitude: Option<i32>,
+    pub diffuse_color: Option<[f32; 3]>,
+    pub ambient_color: Option<[f32; 3]>,
+    pub shadow_map_alpha: Option<f32>,
 }
 
 pub struct DebugOverlay {
@@ -40,6 +61,7 @@ pub struct DebugOverlay {
     egui_winit_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
     visible: bool,
+    pub show_map_details: bool,
     frame_times: VecDeque<f64>,
     overlay_times: VecDeque<f64>,
     last_frame_instant: Instant,
@@ -65,6 +87,7 @@ impl DebugOverlay {
             egui_winit_state,
             egui_renderer,
             visible: false,
+            show_map_details: false,
             frame_times: VecDeque::with_capacity(FRAME_TIME_HISTORY_SIZE),
             overlay_times: VecDeque::with_capacity(FRAME_TIME_HISTORY_SIZE),
             last_frame_instant: Instant::now(),
@@ -95,9 +118,13 @@ impl DebugOverlay {
 
     /// Render the debug overlay.
     ///
-    /// The `app_sections` closure is called inside the egui window after the
-    /// built-in sections (Performance, Renderer, Map). Use it to add
-    /// application-specific UI sections.
+    /// `app_sections` is called inside the main Debug window for
+    /// application-specific sections (e.g. render options).
+    ///
+    /// `app_windows` is called at the top level of the egui context for
+    /// additional windows (e.g. map details editor). The bool reference
+    /// `show_map_details` is provided so the caller can create the window
+    /// conditionally.
     pub fn render(
         &mut self,
         device: &Device,
@@ -109,6 +136,7 @@ impl DebugOverlay {
         renderer_info: &RendererInfo,
         map_info: Option<&MapInfo>,
         mut app_sections: impl FnMut(&mut egui::Ui),
+        mut app_windows: impl FnMut(&egui::Context, &mut bool),
     ) -> CommandBuffer {
         self.record_frame_time();
 
@@ -124,6 +152,7 @@ impl DebugOverlay {
 
         let raw_input = self.egui_winit_state.take_egui_input(window);
         let default_height = screen_size[1] as f32 * 0.85;
+        let mut show_map_details = self.show_map_details;
 
         #[expect(deprecated)]
         let full_output = self.egui_ctx.run(raw_input, |ctx| {
@@ -137,9 +166,13 @@ impl DebugOverlay {
                     Self::render_performance_section(ui, frame_times, current_fps, overlay_avg_ms);
                     Self::render_renderer_info_section(ui, renderer_info);
                     app_sections(ui);
-                    Self::render_map_section(ui, map_info);
+                    Self::render_map_section(ui, map_info, &mut show_map_details);
                 });
+
+            app_windows(ctx, &mut show_map_details);
         });
+
+        self.show_map_details = show_map_details;
 
         self.egui_winit_state.handle_platform_output(window, full_output.platform_output);
 
@@ -336,7 +369,7 @@ impl DebugOverlay {
             });
     }
 
-    fn render_map_section(ui: &mut egui::Ui, map_info: Option<&MapInfo>) {
+    fn render_map_section(ui: &mut egui::Ui, map_info: Option<&MapInfo>, show_map_details: &mut bool) {
         egui::CollapsingHeader::new("Map")
             .default_open(false)
             .show(ui, |ui| {
@@ -352,40 +385,31 @@ impl DebugOverlay {
                         ui.label("Ground file");
                         ui.strong(&info.ground_file);
                         ui.end_row();
+
+                        ui.label("GAT file");
+                        ui.strong(&info.gat_file);
+                        ui.end_row();
+
+                        ui.label("Version");
+                        ui.strong(&info.version);
+                        ui.end_row();
+
+                        ui.label("Resources");
+                        ui.strong(format!(
+                            "{} obj, {} lights, {} snd, {} fx",
+                            info.object_count, info.light_source_count, info.sound_source_count, info.effect_source_count
+                        ));
+                        ui.end_row();
+
+                        ui.label("Entities");
+                        ui.strong(format!("{} entities, {} items", info.entity_count, info.ground_item_count));
+                        ui.end_row();
                     });
 
-                egui::CollapsingHeader::new("Resources")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        egui::Grid::new("map_resources_grid")
-                            .num_columns(2)
-                            .spacing([8.0, 4.0])
-                            .show(ui, |ui| {
-                                ui.label("Objects");
-                                ui.strong(info.object_count.to_string());
-                                ui.end_row();
-
-                                ui.label("Light sources");
-                                ui.strong(info.light_source_count.to_string());
-                                ui.end_row();
-
-                                ui.label("Sound sources");
-                                ui.strong(info.sound_source_count.to_string());
-                                ui.end_row();
-
-                                ui.label("Effect sources");
-                                ui.strong(info.effect_source_count.to_string());
-                                ui.end_row();
-
-                                ui.label("Entities");
-                                ui.strong(info.entity_count.to_string());
-                                ui.end_row();
-
-                                ui.label("Ground items");
-                                ui.strong(info.ground_item_count.to_string());
-                                ui.end_row();
-                            });
-                    });
+                ui.add_space(4.0);
+                if ui.button(if *show_map_details { "Close Map Details" } else { "Open Map Details" }).clicked() {
+                    *show_map_details = !*show_map_details;
+                }
             });
     }
 

@@ -94,6 +94,36 @@ impl WaterPlane {
             index_buffer,
         }
     }
+
+    #[cfg(feature = "debug")]
+    pub fn water_opacity_mut(&mut self) -> &mut f32 {
+        &mut self.water_opacity
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn wave_height_mut(&mut self) -> &mut f32 {
+        &mut self.wave_height
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn wave_speed_mut(&mut self) -> &mut f32 {
+        &mut self.wave_speed.0
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn wave_pitch_mut(&mut self) -> &mut f32 {
+        &mut self.wave_pitch.0
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn texture_cycling_interval_mut(&mut self) -> &mut u32 {
+        &mut self.texture_cycling_interval
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn texture_repeat_mut(&mut self) -> &mut f32 {
+        &mut self.texture_repeat
+    }
 }
 
 #[derive(RustState)]
@@ -555,6 +585,16 @@ impl Map {
     #[cfg(feature = "debug")]
     pub fn get_map_data(&self) -> &MapData {
         &self.map_data
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn water_plane_mut(&mut self) -> Option<&mut WaterPlane> {
+        self.water_plane.as_mut()
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn lighting_mut(&mut self) -> &mut Lighting {
+        &mut self.lighting
     }
 
     #[cfg(feature = "debug")]

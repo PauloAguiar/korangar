@@ -2134,9 +2134,6 @@ dependencies = [
  "cosmic-text",
  "ctrlc",
  "ddsfile",
- "egui",
- "egui-wgpu",
- "egui-winit",
  "encoding_rs",
  "fast-srgb8",
  "flate2",
@@ -2227,6 +2224,11 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "debug-macros",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]

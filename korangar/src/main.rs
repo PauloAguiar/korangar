@@ -2740,21 +2740,47 @@ impl Client {
             };
 
             let map_info = self.map.as_ref().map(|map| {
+                use korangar_debug::overlay::{LightSettingsInfo, WaterSettingsInfo};
+
                 let map_data = map.get_map_data();
                 let entity_count = self.client_state.follow(client_state().entities()).len();
                 let ground_item_count = self.client_state.follow(client_state().ground_items()).len();
+
+                let water_settings = map_data.water_settings.as_ref().map(|ws| WaterSettingsInfo {
+                    water_level: ws.water_level,
+                    water_type: ws.water_type,
+                    wave_height: ws.wave_height,
+                    wave_speed: ws.wave_speed,
+                    wave_pitch: ws.wave_pitch,
+                    texture_cycling_interval: ws.texture_cycling_interval,
+                });
+
+                let ls = &map_data.light_settings;
+                let light_settings = LightSettingsInfo {
+                    light_longitude: ls.light_longitude,
+                    light_latitude: ls.light_latitude,
+                    diffuse_color: ls.diffuse_color.as_ref().map(|c| [c.red, c.green, c.blue]),
+                    ambient_color: ls.ambient_color.as_ref().map(|c| [c.red, c.green, c.blue]),
+                    shadow_map_alpha: ls.shadow_map_alpha,
+                };
+
                 MapInfo {
                     ground_file: map_data.ground_file.clone(),
+                    gat_file: map_data.gat_file.clone(),
+                    version: format!("{}", map_data.version),
                     object_count: map_data.resources.objects.len(),
                     light_source_count: map_data.resources.light_sources.len(),
                     sound_source_count: map_data.resources.sound_sources.len(),
                     effect_source_count: map_data.resources.effect_sources.len(),
                     entity_count,
                     ground_item_count,
+                    water_settings,
+                    light_settings,
                 }
             });
 
             let render_options = self.client_state.follow_mut(client_state().render_options());
+            let mut map_mut = self.map.as_mut();
 
             Some(overlay.render(
                 &self.device,
@@ -2767,6 +2793,11 @@ impl Client {
                 map_info.as_ref(),
                 |ui| {
                     crate::interface::debug_overlay::render_options_section(ui, render_options);
+                },
+                |ctx, show_map_details| {
+                    if let Some(map) = &mut map_mut {
+                        crate::interface::debug_overlay::render_map_details_window(ctx, show_map_details, map);
+                    }
                 },
             ))
         } else {
