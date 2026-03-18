@@ -351,6 +351,8 @@ type PacketApplicator = Box<dyn FnOnce(&mut PacketHistory) + Send>;
 #[derive(Clone)]
 pub struct PacketHistoryCallback {
     sender: std::sync::mpsc::Sender<PacketApplicator>,
+    #[cfg(feature = "debug")]
+    egui_sender: std::sync::mpsc::Sender<korangar_debug::overlay::PacketEntry>,
 }
 
 #[derive(RustState, StateElement)]
@@ -364,7 +366,9 @@ pub struct PacketHistory {
 }
 
 impl PacketHistory {
-    pub fn new() -> (PacketHistory, PacketHistoryCallback) {
+    pub fn new(
+        #[cfg(feature = "debug")] egui_sender: std::sync::mpsc::Sender<korangar_debug::overlay::PacketEntry>,
+    ) -> (PacketHistory, PacketHistoryCallback) {
         let (sender, receiver) = std::sync::mpsc::channel();
 
         let packet_history = PacketHistory {
@@ -374,7 +378,11 @@ impl PacketHistory {
             show_outgoing: true,
             show_pings: false,
         };
-        let packet_history_callback = PacketHistoryCallback { sender };
+        let packet_history_callback = PacketHistoryCallback {
+            sender,
+            #[cfg(feature = "debug")]
+            egui_sender,
+        };
 
         (packet_history, packet_history_callback)
     }
@@ -423,6 +431,19 @@ impl PacketCallback for PacketHistoryCallback {
     where
         Packet: ragnarok_packets::Packet,
     {
+        #[cfg(feature = "debug")]
+        {
+            let name = std::any::type_name::<Packet>();
+            let short_name = name.rsplit("::").next().unwrap_or(name);
+            let _ = self.egui_sender.send(korangar_debug::overlay::PacketEntry {
+                name: short_name.to_owned(),
+                direction: korangar_debug::overlay::PacketDirection::Incoming,
+                is_ping: Packet::IS_PING,
+                debug_content: format!("{packet:#?}"),
+                header: Packet::HEADER.0,
+            });
+        }
+
         let packet: Packet = packet.clone();
 
         // NOTE: Since this is just for debugging purposes we don't care if sending the
@@ -450,6 +471,19 @@ impl PacketCallback for PacketHistoryCallback {
     where
         Packet: ragnarok_packets::Packet,
     {
+        #[cfg(feature = "debug")]
+        {
+            let name = std::any::type_name::<Packet>();
+            let short_name = name.rsplit("::").next().unwrap_or(name);
+            let _ = self.egui_sender.send(korangar_debug::overlay::PacketEntry {
+                name: short_name.to_owned(),
+                direction: korangar_debug::overlay::PacketDirection::Outgoing,
+                is_ping: Packet::IS_PING,
+                debug_content: format!("{packet:#?}"),
+                header: Packet::HEADER.0,
+            });
+        }
+
         let packet: Packet = packet.clone();
 
         // NOTE: Since this is just for debugging purposes we don't care if sending the
@@ -474,6 +508,22 @@ impl PacketCallback for PacketHistoryCallback {
     }
 
     fn unknown_packet(&self, bytes: Vec<u8>) {
+        #[cfg(feature = "debug")]
+        {
+            let header = if bytes.len() >= 2 {
+                u16::from_le_bytes([bytes[0], bytes[1]])
+            } else {
+                0
+            };
+            let _ = self.egui_sender.send(korangar_debug::overlay::PacketEntry {
+                name: "Unknown".to_owned(),
+                direction: korangar_debug::overlay::PacketDirection::Incoming,
+                is_ping: false,
+                debug_content: format!("{} bytes: {:02X?}", bytes.len(), &bytes[..bytes.len().min(64)]),
+                header,
+            });
+        }
+
         let packet = UnknownPacket { bytes };
 
         // NOTE: Since this is just for debugging purposes we don't care if sending the
@@ -498,6 +548,22 @@ impl PacketCallback for PacketHistoryCallback {
     }
 
     fn failed_packet(&self, bytes: Vec<u8>, error: Box<ConversionError>) {
+        #[cfg(feature = "debug")]
+        {
+            let header = if bytes.len() >= 2 {
+                u16::from_le_bytes([bytes[0], bytes[1]])
+            } else {
+                0
+            };
+            let _ = self.egui_sender.send(korangar_debug::overlay::PacketEntry {
+                name: "Error".to_owned(),
+                direction: korangar_debug::overlay::PacketDirection::Incoming,
+                is_ping: false,
+                debug_content: format!("Error: {error:?}\n{} bytes: {:02X?}", bytes.len(), &bytes[..bytes.len().min(64)]),
+                header,
+            });
+        }
+
         let packet = ErrorPacket { bytes, error };
 
         // NOTE: Since this is just for debugging purposes we don't care if sending the

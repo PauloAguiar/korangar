@@ -113,6 +113,41 @@ pub enum AudioCommand {
     SetMainVolume(f32),
 }
 
+/// A captured packet entry for the egui packet inspector.
+pub struct PacketEntry {
+    /// Packet type name (e.g. "LoginServerLoginSuccessPacket").
+    pub name: String,
+    /// Whether this is an incoming or outgoing packet.
+    pub direction: PacketDirection,
+    /// Whether this is a ping/keepalive packet.
+    pub is_ping: bool,
+    /// Debug representation of the packet contents.
+    pub debug_content: String,
+    /// Header bytes (first 2 bytes).
+    pub header: u16,
+}
+
+/// Direction of a captured packet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PacketDirection {
+    Incoming,
+    Outgoing,
+}
+
+/// Per-cache statistics for the debug overlay.
+pub struct CacheEntry {
+    pub name: String,
+    pub count: u32,
+    pub max_count: u32,
+    pub size: String,
+    pub max_size: String,
+}
+
+/// All cache statistics.
+pub struct CacheInfo {
+    pub caches: Vec<CacheEntry>,
+}
+
 /// Pre-fetched profiler data for a single thread, ready for rendering.
 pub struct ProfilerFrameData {
     pub thread_name: &'static str,
@@ -122,6 +157,8 @@ pub struct ProfilerFrameData {
 
 /// How many seconds of frame history to keep for the graph.
 const GRAPH_HISTORY_SECONDS: f64 = 10.0;
+/// Minimum interval between refreshing cached audio/cache/loader data.
+const DATA_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 /// A load event passed from the async loader for display in the overlay.
 pub struct LoaderEvent {
     /// When the load started, as seconds since some epoch.
@@ -179,10 +216,38 @@ pub struct DebugOverlay {
     pub audio_commands: Vec<AudioCommand>,
     /// Frame selected for inspection (click on FPS graph).
     pub inspected_frame: Option<FrameMeasurement>,
+    /// Cached audio info (refreshed at DATA_REFRESH_INTERVAL).
+    cached_audio_info: Option<AudioInfo>,
+    /// Cached cache info (refreshed at DATA_REFRESH_INTERVAL).
+    cached_cache_info: Option<CacheInfo>,
+    /// Cached loader events (refreshed at DATA_REFRESH_INTERVAL).
+    cached_loader_events: Vec<LoaderEvent>,
+    /// Cached profiler thread data (refreshed at DATA_REFRESH_INTERVAL).
+    cached_profiler_threads: Vec<ProfilerFrameData>,
+    /// Last time cached data was refreshed.
+    last_data_refresh: Instant,
+    /// Packet inspector: captured packets.
+    packet_entries: Vec<PacketEntry>,
+    /// Packet inspector: receiver for new packets.
+    packet_receiver: std::sync::mpsc::Receiver<PacketEntry>,
+    /// Packet inspector: whether the window is open.
+    packet_window_open: bool,
+    /// Packet inspector: whether we are actively capturing.
+    packet_capturing: bool,
+    /// Packet inspector: show incoming packets.
+    packet_show_incoming: bool,
+    /// Packet inspector: show outgoing packets.
+    packet_show_outgoing: bool,
+    /// Packet inspector: show ping packets.
+    packet_show_pings: bool,
+    /// Packet inspector: text filter.
+    packet_filter: String,
+    /// Packet inspector: whether auto-scroll is enabled.
+    packet_auto_scroll: bool,
 }
 
 impl DebugOverlay {
-    pub fn new(device: &Device, surface_format: TextureFormat, window: &Window) -> Self {
+    pub fn new(device: &Device, surface_format: TextureFormat, window: &Window, packet_receiver: std::sync::mpsc::Receiver<PacketEntry>) -> Self {
         let egui_ctx = egui::Context::default();
         let mut style = (*egui_ctx.global_style()).clone();
         style.interaction.selectable_labels = false;
@@ -223,6 +288,20 @@ impl DebugOverlay {
             audio_main_volume: 1.0,
             audio_commands: Vec::new(),
             inspected_frame: None,
+            cached_audio_info: None,
+            cached_cache_info: None,
+            cached_loader_events: Vec::new(),
+            cached_profiler_threads: Vec::new(),
+            last_data_refresh: Instant::now(),
+            packet_entries: Vec::new(),
+            packet_receiver,
+            packet_window_open: false,
+            packet_capturing: false,
+            packet_show_incoming: true,
+            packet_show_outgoing: true,
+            packet_show_pings: false,
+            packet_filter: String::new(),
+            packet_auto_scroll: true,
         }
     }
 
@@ -239,6 +318,24 @@ impl DebugOverlay {
     ///
     /// `app_windows` is called at the top level of the egui context for
     /// additional windows (e.g. map details editor).
+    /// Update cached audio, cache, loader, and profiler data if the refresh
+    /// interval has elapsed. Call this before `render()`.
+    pub fn refresh_cached_data(
+        &mut self,
+        audio_info_fn: impl FnOnce() -> Option<AudioInfo>,
+        cache_info_fn: impl FnOnce() -> Option<CacheInfo>,
+        loader_events_fn: impl FnOnce() -> Vec<LoaderEvent>,
+        profiler_threads_fn: impl FnOnce() -> Vec<ProfilerFrameData>,
+    ) {
+        if self.last_data_refresh.elapsed() >= DATA_REFRESH_INTERVAL {
+            self.cached_audio_info = audio_info_fn();
+            self.cached_cache_info = cache_info_fn();
+            self.cached_loader_events = loader_events_fn();
+            self.cached_profiler_threads = profiler_threads_fn();
+            self.last_data_refresh = Instant::now();
+        }
+    }
+
     pub fn render(
         &mut self,
         device: &Device,
@@ -249,9 +346,7 @@ impl DebugOverlay {
         current_fps: usize,
         renderer_info: &RendererInfo,
         map_info: Option<&MapInfo>,
-        profiler_threads: &[ProfilerFrameData],
-        loader_events: &[LoaderEvent],
-        audio_info: Option<&AudioInfo>,
+        latest_frame_time_ms: Option<f64>,
         current_frame_measurement: Option<FrameMeasurement>,
         mut app_sections: impl FnMut(&mut egui::Ui),
         mut app_windows: impl FnMut(&egui::Context, &mut bool),
@@ -260,29 +355,36 @@ impl DebugOverlay {
 
         // Record the latest frame time only when the profiler is not paused
         if !Profiler::get_halted() {
-            if let Some(main_thread) = profiler_threads.first() {
-                if let Some(last_frame) = main_thread.frames.last() {
-                    let ms = last_frame.total_time.as_secs_f64() * 1000.0;
-                    self.frame_time_history.push_back(ms);
-                    self.frame_time_history_total += ms;
+            if let Some(ms) = latest_frame_time_ms {
+                self.frame_time_history.push_back(ms);
+                self.frame_time_history_total += ms;
 
-                    // Store the frame measurement for click-to-inspect
-                    if let Some(measurement) = current_frame_measurement {
-                        self.frame_measurement_history.push_back(measurement);
-                    }
+                // Store the frame measurement for click-to-inspect
+                if let Some(measurement) = current_frame_measurement {
+                    self.frame_measurement_history.push_back(measurement);
+                }
 
-                    // Evict entries older than the time window
-                    let window_ms = GRAPH_HISTORY_SECONDS * 1000.0;
-                    while self.frame_time_history_total > window_ms {
-                        if let Some(old) = self.frame_time_history.pop_front() {
-                            self.frame_time_history_total -= old;
-                            self.frame_measurement_history.pop_front();
-                        } else {
-                            break;
-                        }
+                // Evict entries older than the time window
+                let window_ms = GRAPH_HISTORY_SECONDS * 1000.0;
+                while self.frame_time_history_total > window_ms {
+                    if let Some(old) = self.frame_time_history.pop_front() {
+                        self.frame_time_history_total -= old;
+                        self.frame_measurement_history.pop_front();
+                    } else {
+                        break;
                     }
                 }
             }
+        }
+
+        // Drain incoming packets from the channel.
+        if self.packet_capturing {
+            while let Ok(entry) = self.packet_receiver.try_recv() {
+                self.packet_entries.push(entry);
+            }
+        } else {
+            // Discard packets when not capturing.
+            while self.packet_receiver.try_recv().is_ok() {}
         }
 
         let overlay_time_ms = self.overlay_time_ms;
@@ -301,6 +403,18 @@ impl DebugOverlay {
         let audio_sfx_volume = &mut self.audio_sfx_volume;
         let audio_spatial_volume = &mut self.audio_spatial_volume;
         let audio_main_volume = &mut self.audio_main_volume;
+        let cached_audio_info = &self.cached_audio_info;
+        let cached_cache_info = &self.cached_cache_info;
+        let cached_loader_events = &self.cached_loader_events;
+        let cached_profiler_threads = &self.cached_profiler_threads;
+        let packet_entries = &mut self.packet_entries;
+        let packet_window_open = &mut self.packet_window_open;
+        let packet_capturing = &mut self.packet_capturing;
+        let packet_show_incoming = &mut self.packet_show_incoming;
+        let packet_show_outgoing = &mut self.packet_show_outgoing;
+        let packet_show_pings = &mut self.packet_show_pings;
+        let packet_filter = &mut self.packet_filter;
+        let packet_auto_scroll = &mut self.packet_auto_scroll;
 
         let raw_input = self.egui_winit_state.take_egui_input(window);
         let default_height = screen_size[1] as f32 * 0.85;
@@ -317,14 +431,33 @@ impl DebugOverlay {
                 .constrain(false)
                 .vscroll(true)
                 .show(ctx, |ui| {
-                    Self::render_performance_section(ui, current_fps, overlay_time_ms, &overlay_timing, profiler_threads, selected_thread, frame_time_history, graph_height, loader_events, inspected_frame, frame_measurement_history, show_frame_time_bars, frame_time_y_scale);
+                    Self::render_map_section(ui, map_info, &mut show_map_details);
+                    Self::render_performance_section(ui, current_fps, overlay_time_ms, &overlay_timing, cached_profiler_threads, selected_thread, frame_time_history, graph_height, cached_loader_events, inspected_frame, frame_measurement_history, show_frame_time_bars, frame_time_y_scale);
                     Self::render_renderer_info_section(ui, renderer_info);
                     app_sections(ui);
-                    Self::render_audio_section(ui, audio_info, audio_commands, audio_muted, audio_bgm_volume, audio_sfx_volume, audio_spatial_volume, audio_main_volume);
-                    Self::render_map_section(ui, map_info, &mut show_map_details);
+                    Self::render_audio_section(ui, cached_audio_info.as_ref(), audio_commands, audio_muted, audio_bgm_volume, audio_sfx_volume, audio_spatial_volume, audio_main_volume);
+                    Self::render_cache_section(ui, cached_cache_info.as_ref());
+
+                    ui.separator();
+                    if ui.button("Packet Inspector").clicked() {
+                        *packet_window_open = !*packet_window_open;
+                    }
                 });
 
             app_windows(ctx, &mut show_map_details);
+
+            // Packet inspector window
+            if *packet_window_open {
+                egui::Window::new("Packet Inspector")
+                    .open(packet_window_open)
+                    .default_width(500.0)
+                    .default_height(400.0)
+                    .resizable(true)
+                    .constrain(false)
+                    .show(ctx, |ui| {
+                        Self::render_packet_window(ui, packet_entries, packet_capturing, packet_show_incoming, packet_show_outgoing, packet_show_pings, packet_filter, packet_auto_scroll);
+                    });
+            }
 
             // Frame inspector window
             if let Some(frame) = inspected_frame.as_ref() {
@@ -1426,9 +1559,159 @@ impl DebugOverlay {
             });
     }
 
+    fn render_cache_section(ui: &mut egui::Ui, cache_info: Option<&CacheInfo>) {
+        egui::CollapsingHeader::new("Caches")
+            .id_salt("cache_section")
+            .default_open(false)
+            .show(ui, |ui| {
+                let Some(info) = cache_info else {
+                    ui.label("Cache info unavailable");
+                    return;
+                };
+
+                // Summary bar showing total usage
+                let total_count: u32 = info.caches.iter().map(|c| c.count).sum();
+                let total_max: u32 = info.caches.iter().map(|c| c.max_count).sum();
+                ui.label(format!("{total_count} / {total_max} total entries"));
+                ui.add_space(4.0);
+
+                egui::Grid::new("cache_grid")
+                    .num_columns(4)
+                    .spacing([6.0, 3.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Cache");
+                        ui.strong("Items");
+                        ui.strong("Size");
+                        ui.strong("Usage");
+                        ui.end_row();
+
+                        for cache in &info.caches {
+                            ui.label(&cache.name);
+
+                            ui.label(format!("{} / {}", cache.count, cache.max_count));
+
+                            ui.label(format!("{} / {}", cache.size, cache.max_size));
+
+                            // Usage bar
+                            let pct = if cache.max_count > 0 {
+                                cache.count as f32 / cache.max_count as f32
+                            } else {
+                                0.0
+                            };
+                            let bar_width = 60.0;
+                            let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(bar_width, 12.0), egui::Sense::hover());
+                            let painter = ui.painter();
+                            painter.rect_filled(bar_rect, 2.0, egui::Color32::from_rgb(40, 40, 50));
+                            let fill_width = bar_rect.width() * pct;
+                            let fill_color = if pct > 0.9 {
+                                egui::Color32::from_rgb(220, 60, 60)
+                            } else if pct > 0.7 {
+                                egui::Color32::from_rgb(220, 180, 60)
+                            } else {
+                                egui::Color32::from_rgb(60, 180, 100)
+                            };
+                            painter.rect_filled(
+                                egui::Rect::from_min_size(bar_rect.min, egui::vec2(fill_width, bar_rect.height())),
+                                2.0,
+                                fill_color,
+                            );
+                            painter.text(
+                                bar_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                format!("{:.0}%", pct * 100.0),
+                                egui::FontId::proportional(8.0),
+                                egui::Color32::WHITE,
+                            );
+
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+
+    fn render_packet_window(
+        ui: &mut egui::Ui,
+        entries: &mut Vec<PacketEntry>,
+        capturing: &mut bool,
+        show_incoming: &mut bool,
+        show_outgoing: &mut bool,
+        show_pings: &mut bool,
+        filter: &mut String,
+        auto_scroll: &mut bool,
+    ) {
+        // Controls bar
+        ui.horizontal(|ui| {
+            let capture_label = if *capturing { "Stop" } else { "Start" };
+            if ui.button(capture_label).clicked() {
+                *capturing = !*capturing;
+            }
+            if ui.button("Clear").clicked() {
+                entries.clear();
+            }
+            ui.separator();
+            ui.toggle_value(show_incoming, "In");
+            ui.toggle_value(show_outgoing, "Out");
+            ui.toggle_value(show_pings, "Ping");
+            ui.separator();
+            ui.toggle_value(auto_scroll, "Auto-scroll");
+        });
+
+        ui.horizontal(|ui| {
+            ui.label("Filter:");
+            ui.add(egui::TextEdit::singleline(filter).desired_width(200.0));
+            ui.label(format!("{} packets", entries.len()));
+        });
+
+        ui.separator();
+
+        let filter_lower = filter.to_lowercase();
+
+        egui::ScrollArea::vertical()
+            .stick_to_bottom(*auto_scroll)
+            .show(ui, |ui| {
+                for (idx, entry) in entries.iter().enumerate() {
+                    // Direction filter
+                    match entry.direction {
+                        PacketDirection::Incoming if !*show_incoming => continue,
+                        PacketDirection::Outgoing if !*show_outgoing => continue,
+                        _ => {}
+                    }
+                    // Ping filter
+                    if entry.is_ping && !*show_pings {
+                        continue;
+                    }
+                    // Text filter
+                    if !filter_lower.is_empty() && !entry.name.to_lowercase().contains(&filter_lower) {
+                        continue;
+                    }
+
+                    let dir_label = match entry.direction {
+                        PacketDirection::Incoming => "IN ",
+                        PacketDirection::Outgoing => "OUT",
+                    };
+                    let dir_color = match entry.direction {
+                        PacketDirection::Incoming => Color32::from_rgb(100, 180, 255),
+                        PacketDirection::Outgoing => Color32::from_rgb(255, 180, 100),
+                    };
+
+                    let header_text = format!("[{dir_label}] 0x{:04X} {}", entry.header, entry.name);
+
+                    egui::CollapsingHeader::new(egui::RichText::new(&header_text).color(dir_color).monospace().size(11.0))
+                        .id_salt(idx)
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(
+                                egui::RichText::new(&entry.debug_content).monospace().size(10.0),
+                            ));
+                        });
+                }
+            });
+    }
+
     fn render_map_section(ui: &mut egui::Ui, map_info: Option<&MapInfo>, show_map_details: &mut bool) {
         egui::CollapsingHeader::new("Map")
-            .default_open(false)
+            .default_open(true)
             .show(ui, |ui| {
                 let Some(info) = map_info else {
                     ui.label("No map loaded");

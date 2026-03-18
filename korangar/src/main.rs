@@ -331,6 +331,8 @@ struct Client {
     #[cfg(feature = "debug")]
     debug_overlay: Option<DebugOverlay>,
     #[cfg(feature = "debug")]
+    packet_receiver: Option<std::sync::mpsc::Receiver<korangar_debug::overlay::PacketEntry>>,
+    #[cfg(feature = "debug")]
     was_debug_camera_active: bool,
     window: Option<Arc<Window>>,
 
@@ -581,7 +583,9 @@ impl Client {
             let (networking_system, network_event_buffer) = NetworkingSystem::spawn();
 
             #[cfg(feature = "debug")]
-            let (packet_history, packet_history_callback) = PacketHistory::new();
+            let (egui_packet_sender, egui_packet_receiver) = std::sync::mpsc::channel();
+            #[cfg(feature = "debug")]
+            let (packet_history, packet_history_callback) = PacketHistory::new(egui_packet_sender);
             #[cfg(feature = "debug")]
             let (networking_system, network_event_buffer) = NetworkingSystem::spawn_with_callback(packet_history_callback);
         });
@@ -742,6 +746,8 @@ impl Client {
             device,
             #[cfg(feature = "debug")]
             debug_overlay: None,
+            #[cfg(feature = "debug")]
+            packet_receiver: Some(egui_packet_receiver),
             #[cfg(feature = "debug")]
             was_debug_camera_active: false,
             window: None,
@@ -2825,61 +2831,27 @@ impl Client {
             let render_options = self.client_state.follow_mut(client_state().render_options());
             let mut map_mut = self.map.as_mut();
 
-            use korangar_debug::profiling::get_frame_data;
-            let profiler_threads = [
-                {
-                    let (frames, longest_frame) = get_frame_data(threads::Enum::Main);
-                    ProfilerFrameData { thread_name: "Main", frames, longest_frame }
-                },
-                {
-                    let (frames, longest_frame) = get_frame_data(threads::Enum::Loader);
-                    ProfilerFrameData { thread_name: "Loader", frames, longest_frame }
-                },
-            ];
-
-            let loader_events: Vec<korangar_debug::overlay::LoaderEvent> = self
-                .async_loader
-                .load_events_snapshot()
-                .into_iter()
-                .map(|(start_time_secs, duration_ms, category, resource, success, completed)| {
-                    korangar_debug::overlay::LoaderEvent {
-                        start_time_secs,
-                        duration_ms,
-                        category,
-                        resource,
-                        success,
-                        completed,
-                    }
-                })
-                .collect();
-
             let mut warp_request: Option<(String, ragnarok_packets::TilePosition)> = None;
             let current_map_name = &self.current_map_name;
 
-            // Get the latest frame measurement for our history
-            let current_frame_measurement = if !korangar_debug::profiling::Profiler::get_halted() {
+            // Get the latest frame time cheaply (only the last frame's total)
+            let (latest_frame_time_ms, current_frame_measurement) = if !korangar_debug::profiling::Profiler::get_halted() {
                 let num_frames = korangar_debug::profiling::get_number_of_saved_frames(threads::Enum::Main);
                 if num_frames > 0 {
-                    Some(korangar_debug::profiling::get_frame_by_index(threads::Enum::Main, num_frames - 1))
+                    let frame = korangar_debug::profiling::get_frame_by_index(threads::Enum::Main, num_frames - 1);
+                    let ms = frame.root_measurement().total_time_taken().as_secs_f64() * 1000.0;
+                    (Some(ms), Some(frame))
                 } else {
-                    None
+                    (None, None)
                 }
             } else {
-                None
+                (None, None)
             };
 
-            let command_buffer = overlay.render(
-                &self.device,
-                &self.queue,
-                window,
-                &frame_view,
-                [size.width, size.height],
-                current_fps,
-                &renderer_info,
-                map_info.as_ref(),
-                &profiler_threads,
-                &loader_events,
-                {
+            // Refresh cached data at a throttled rate (4x/sec) to avoid
+            // expensive collection every frame.
+            overlay.refresh_cached_data(
+                || {
                     let dbg = self.audio_engine.debug_info();
                     Some(korangar_debug::overlay::AudioInfo {
                         device_name: dbg.device_name,
@@ -2902,7 +2874,70 @@ impl Client {
                         recent_sfx: dbg.recent_sfx,
                         is_muted: false,
                     })
-                }.as_ref(),
+                },
+                || {
+                    fn fmt_cache(name: &str, s: korangar_container::CacheStatistics) -> korangar_debug::overlay::CacheEntry {
+                        korangar_debug::overlay::CacheEntry {
+                            name: name.to_owned(),
+                            count: s.count,
+                            max_count: s.max_count,
+                            size: format!("{}", s.size),
+                            max_size: format!("{}", s.max_size),
+                        }
+                    }
+                    Some(korangar_debug::overlay::CacheInfo {
+                        caches: vec![
+                            fmt_cache("Texture", self.texture_loader.cache_statistics()),
+                            fmt_cache("Sprite", self.sprite_loader.cache_statistics()),
+                            fmt_cache("Font", self.font_loader.cache_statistics()),
+                            fmt_cache("Sound", self.audio_engine.cache_statistics()),
+                            fmt_cache("Action", self.action_loader.cache_statistics()),
+                            fmt_cache("Animation", self.animation_loader.cache_statistics()),
+                            fmt_cache("Effect", self.effect_loader.cache_statistics()),
+                        ],
+                    })
+                },
+                || {
+                    self.async_loader
+                        .load_events_snapshot()
+                        .into_iter()
+                        .map(|(start_time_secs, duration_ms, category, resource, success, completed)| {
+                            korangar_debug::overlay::LoaderEvent {
+                                start_time_secs,
+                                duration_ms,
+                                category,
+                                resource,
+                                success,
+                                completed,
+                            }
+                        })
+                        .collect()
+                },
+                || {
+                    use korangar_debug::profiling::get_frame_data;
+                    vec![
+                        {
+                            let (frames, longest_frame) = get_frame_data(threads::Enum::Main);
+                            ProfilerFrameData { thread_name: "Main", frames, longest_frame }
+                        },
+                        {
+                            let (frames, longest_frame) = get_frame_data(threads::Enum::Loader);
+                            ProfilerFrameData { thread_name: "Loader", frames, longest_frame }
+                        },
+                    ]
+                },
+            );
+
+            let command_buffer = overlay.render(
+                &self.device,
+                &self.queue,
+                window,
+                &frame_view,
+                [size.width, size.height],
+                current_fps,
+                &renderer_info,
+                map_info.as_ref(),
+                latest_frame_time_ms,
                 current_frame_measurement,
                 |ui| {
                     crate::interface::debug_overlay::render_options_section(ui, render_options);
@@ -3972,7 +4007,9 @@ impl ApplicationHandler for Client {
             #[cfg(feature = "debug")]
             if self.debug_overlay.is_none() {
                 if let Some(surface_format) = self.graphics_engine.get_surface_format() {
-                    self.debug_overlay = Some(DebugOverlay::new(&self.device, surface_format, window));
+                    if let Some(receiver) = self.packet_receiver.take() {
+                        self.debug_overlay = Some(DebugOverlay::new(&self.device, surface_format, window, receiver));
+                    }
                 }
             }
 
@@ -3980,7 +4017,14 @@ impl ApplicationHandler for Client {
         }
 
         if *self.client_state.follow(client_state().audio_settings().mute_on_focus_loss()) {
-            self.audio_engine.mute(false);
+            #[cfg(feature = "debug")]
+            let overlay_muted = self.debug_overlay.as_ref().is_some_and(|o| o.audio_muted);
+            #[cfg(not(feature = "debug"))]
+            let overlay_muted = false;
+
+            if !overlay_muted {
+                self.audio_engine.mute(false);
+            }
         }
     }
 
@@ -4033,7 +4077,18 @@ impl ApplicationHandler for Client {
                 }
 
                 if *self.client_state.follow(client_state().audio_settings().mute_on_focus_loss()) {
-                    self.audio_engine.mute(!focused);
+                    if !focused {
+                        self.audio_engine.mute(true);
+                    } else {
+                        #[cfg(feature = "debug")]
+                        let overlay_muted = self.debug_overlay.as_ref().is_some_and(|o| o.audio_muted);
+                        #[cfg(not(feature = "debug"))]
+                        let overlay_muted = false;
+
+                        if !overlay_muted {
+                            self.audio_engine.mute(false);
+                        }
+                    }
                 }
             }
             WindowEvent::CursorLeft { .. } => self.mouse_cursor.hide(),
@@ -4095,3 +4150,5 @@ impl ApplicationHandler for Client {
         }
     }
 }
+
+
