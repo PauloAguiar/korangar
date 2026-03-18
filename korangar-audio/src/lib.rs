@@ -118,11 +118,62 @@ enum AsyncLoadResult {
 /// The audio engine of Korangar. Provides a simple interface to play background
 /// music, short sounds (sound effects) and spatial, ambient sound (sounds on
 /// the map).
+/// Info about a currently playing audio track.
+#[cfg(feature = "debug")]
+pub struct AudioTrackInfo {
+    /// Track name / file path.
+    pub name: String,
+    /// Playback state (Playing, Stopping, Stopped).
+    pub state: String,
+}
+
+/// Debug information about the audio engine's current state.
+#[cfg(feature = "debug")]
+pub struct AudioDebugInfo {
+    /// Audio output device name.
+    pub device_name: String,
+    /// Audio sample rate in Hz.
+    pub sample_rate: u32,
+    /// Number of output channels.
+    pub channels: u16,
+    /// Currently playing background music, if any.
+    pub background_music: Option<AudioTrackInfo>,
+    /// Queued background music track name, if any.
+    pub queued_music: Option<String>,
+    /// Number of active spatial ambient tracks.
+    pub active_ambient_count: usize,
+    /// Number of cycling (repeating) ambient sounds.
+    pub cycling_ambient_count: usize,
+    /// Total registered ambient sound sources.
+    pub total_ambient_count: usize,
+    /// Number of sound effects queued for playback.
+    pub queued_sfx_count: usize,
+    /// Number of sound effects currently loading.
+    pub loading_sfx_count: usize,
+    /// Total number of loaded sound effect paths.
+    pub loaded_sfx_count: usize,
+    /// Cache statistics.
+    pub cache: CacheStatistics,
+    /// Active ambient sounds (key, file path, is_cycling).
+    pub active_ambients: Vec<(u32, String, bool)>,
+    /// Queued sound effects (file path, type description).
+    pub queued_sfx_details: Vec<(String, String)>,
+    /// Recently played sound effects (seconds ago, file path, type).
+    pub recent_sfx: Vec<(f32, String, String)>,
+}
+
+/// The audio engine.
 pub struct AudioEngine<F> {
     engine_context: Mutex<EngineContext<F>>,
 }
 
 struct EngineContext<F> {
+    #[cfg_attr(not(feature = "debug"), allow(dead_code))]
+    device_name: String,
+    #[cfg_attr(not(feature = "debug"), allow(dead_code))]
+    sample_rate: u32,
+    #[cfg_attr(not(feature = "debug"), allow(dead_code))]
+    channels: u16,
     active_spatial_tracks: HashMap<AmbientKey, SpatialTrackHandle>,
     ambient_sound: SimpleSlab<AmbientKey, AmbientSoundConfig>,
     spatial_sound_effect_track: TrackHandle,
@@ -136,6 +187,8 @@ struct EngineContext<F> {
     game_file_loader: Arc<F>,
     last_listener_update: Instant,
     loading_sound_effect: HashSet<SoundEffectKey>,
+    #[cfg(feature = "debug")]
+    recent_sfx: std::collections::VecDeque<(Instant, String, String)>, // (time, path, type)
     lookup: HashMap<String, SoundEffectKey>,
     manager: AudioManager,
     object_kdtree: KDTree<AmbientKey, Sphere>,
@@ -151,6 +204,17 @@ struct EngineContext<F> {
 impl<F: FileLoader> AudioEngine<F> {
     /// Crates a new audio engine.
     pub fn new(game_file_loader: Arc<F>) -> AudioEngine<F> {
+        // Get device info before creating the audio manager
+        let (device_name, sample_rate, channels) = backend::cpal::default_device_and_config()
+            .map(|(device, config)| {
+                use cpal::traits::DeviceTrait;
+                let name = device.description()
+                    .map(|d| format!("{d}"))
+                    .unwrap_or_else(|_| "Unknown".to_owned());
+                (name, config.sample_rate, config.channels)
+            })
+            .unwrap_or_else(|_| ("Unavailable".to_owned(), 0, 0));
+
         let mut manager = AudioManager::<CpalBackend>::new(AudioManagerSettings::default()).expect("can't initialize audio kira");
         let background_music_track = manager
             .add_sub_track(TrackBuilder::default())
@@ -174,6 +238,9 @@ impl<F: FileLoader> AudioEngine<F> {
         let object_kdtree = KDTree::empty();
 
         let engine_context = Mutex::new(EngineContext {
+            device_name,
+            sample_rate,
+            channels,
             active_spatial_tracks: HashMap::default(),
             ambient_sound: SimpleSlab::default(),
             spatial_sound_effect_track,
@@ -197,6 +264,8 @@ impl<F: FileLoader> AudioEngine<F> {
             scratchpad: Vec::default(),
             sound_effect_paths: GenerationalSlab::default(),
             sound_effect_track,
+            #[cfg(feature = "debug")]
+            recent_sfx: std::collections::VecDeque::new(),
         });
         AudioEngine { engine_context }
     }
@@ -205,6 +274,90 @@ impl<F: FileLoader> AudioEngine<F> {
     pub fn cache_statistics(&self) -> CacheStatistics {
         let context = self.engine_context.lock().unwrap();
         context.cache.statistics()
+    }
+
+    /// Returns debug information about the audio engine's current state.
+    #[cfg(feature = "debug")]
+    pub fn debug_info(&self) -> AudioDebugInfo {
+        let context = self.engine_context.lock().unwrap();
+
+        let background_music = context.current_background_music_track.as_ref().map(|t| {
+            let state = t.handle.state();
+            AudioTrackInfo {
+                name: t.track_name.clone(),
+                state: format!("{state:?}"),
+            }
+        });
+
+        let queued_music = context.queued_background_music_track.clone();
+
+        let active_ambient_count = context.active_spatial_tracks.len();
+        let cycling_ambient_count = context.cycling_ambient.len();
+        let total_ambient_count: usize = context.ambient_sound.iter().count();
+
+        let queued_sfx_count = context.queued_sound_effect.len();
+        let loading_sfx_count = context.loading_sound_effect.len();
+        let loaded_sfx_count = context.sound_effect_paths.iter().count();
+
+        // Collect active ambient details
+        use korangar_container::SimpleKey;
+        let active_ambients: Vec<(u32, String, bool)> = context
+            .active_spatial_tracks
+            .keys()
+            .map(|key| {
+                let is_cycling = context.cycling_ambient.contains_key(key);
+                let path = context
+                    .ambient_sound
+                    .get(*key)
+                    .and_then(|config| context.sound_effect_paths.get(config.sound_effect_key))
+                    .cloned()
+                    .unwrap_or_else(|| "unknown".to_owned());
+                (key.key(), path, is_cycling)
+            })
+            .collect();
+
+        // Collect queued SFX details
+        let queued_sfx_details: Vec<(String, String)> = context
+            .queued_sound_effect
+            .iter()
+            .map(|q| {
+                let path = context
+                    .sound_effect_paths
+                    .get(q.sound_effect_key)
+                    .cloned()
+                    .unwrap_or_else(|| "unknown".to_owned());
+                let sfx_type = match &q.sound_type {
+                    QueuedSoundEffectType::Sound => "Sound",
+                    QueuedSoundEffectType::SpatialSound { .. } => "Spatial",
+                    QueuedSoundEffectType::AmbientSound { .. } => "Ambient",
+                };
+                (path, sfx_type.to_owned())
+            })
+            .collect();
+
+        AudioDebugInfo {
+            device_name: context.device_name.clone(),
+            sample_rate: context.sample_rate,
+            channels: context.channels,
+            background_music,
+            queued_music,
+            active_ambient_count,
+            cycling_ambient_count,
+            total_ambient_count,
+            queued_sfx_count,
+            loading_sfx_count,
+            loaded_sfx_count,
+            cache: context.cache.statistics(),
+            active_ambients,
+            queued_sfx_details,
+            recent_sfx: {
+                let now = Instant::now();
+                context.recent_sfx.iter().map(|(time, path, sfx_type)| {
+                    let secs_ago = now.duration_since(*time).as_secs_f32();
+                    (secs_ago, path.clone(), sfx_type.clone())
+                }).collect()
+            },
+        }
     }
 
     /// Mutes or unmutes the audio.
@@ -398,6 +551,9 @@ impl<F: FileLoader> EngineContext<F> {
     }
 
     fn play_sound_effect(&mut self, sound_effect_key: SoundEffectKey) {
+        #[cfg(feature = "debug")]
+        self.record_sfx_play(sound_effect_key, "Sound");
+
         match self
             .cache
             .get(&sound_effect_key)
@@ -424,6 +580,8 @@ impl<F: FileLoader> EngineContext<F> {
     }
 
     fn play_spatial_sound_effect(&mut self, sound_effect_key: SoundEffectKey, position: Point3<f32>, range: f32) {
+        #[cfg(feature = "debug")]
+        self.record_sfx_play(sound_effect_key, "Spatial");
         match self
             .cache
             .get(&sound_effect_key)
@@ -769,10 +927,24 @@ impl<F: FileLoader> EngineContext<F> {
         }
     }
 
+    #[cfg(feature = "debug")]
+    fn record_sfx_play(&mut self, sound_effect_key: SoundEffectKey, sfx_type: &str) {
+        let path = self.sound_effect_paths.get(sound_effect_key).cloned().unwrap_or_else(|| "unknown".to_owned());
+        self.recent_sfx.push_back((Instant::now(), path, sfx_type.to_owned()));
+        // Keep last 5 seconds
+        let cutoff = Instant::now() - Duration::from_secs(5);
+        while self.recent_sfx.front().is_some_and(|(t, _, _)| *t < cutoff) {
+            self.recent_sfx.pop_front();
+        }
+    }
+
     fn change_background_music_track(&mut self, track_name: &str) {
         let Some(path) = find_file_path(track_name) else {
             #[cfg(feature = "debug")]
-            print_debug!("[{}] can't find background music track: {:?}", "error".red(), track_name);
+            {
+                let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_else(|_| "?".to_owned());
+                print_debug!("[{}] can't find background music track: {:?} (cwd: {})", "error".red(), track_name, cwd);
+            }
             return;
         };
 

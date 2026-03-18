@@ -78,7 +78,7 @@ pub(crate) trait Sound: Send {
 }
 
 /// The playback state of a sound.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PlaybackState {
     /// The sound is playing normally.
     Playing,

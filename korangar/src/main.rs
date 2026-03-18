@@ -2879,6 +2879,30 @@ impl Client {
                 map_info.as_ref(),
                 &profiler_threads,
                 &loader_events,
+                {
+                    let dbg = self.audio_engine.debug_info();
+                    Some(korangar_debug::overlay::AudioInfo {
+                        device_name: dbg.device_name,
+                        sample_rate: dbg.sample_rate,
+                        channels: dbg.channels,
+                        background_music: dbg.background_music.map(|t| (t.name, t.state)),
+                        queued_music: dbg.queued_music,
+                        active_ambient_count: dbg.active_ambient_count,
+                        cycling_ambient_count: dbg.cycling_ambient_count,
+                        total_ambient_count: dbg.total_ambient_count,
+                        queued_sfx_count: dbg.queued_sfx_count,
+                        loading_sfx_count: dbg.loading_sfx_count,
+                        loaded_sfx_count: dbg.loaded_sfx_count,
+                        cache_count: dbg.cache.count,
+                        cache_max_count: dbg.cache.max_count,
+                        cache_size: format!("{}", dbg.cache.size),
+                        cache_max_size: format!("{}", dbg.cache.max_size),
+                        active_ambients: dbg.active_ambients,
+                        queued_sfx_details: dbg.queued_sfx_details,
+                        recent_sfx: dbg.recent_sfx,
+                        is_muted: false,
+                    })
+                }.as_ref(),
                 current_frame_measurement,
                 |ui| {
                     crate::interface::debug_overlay::render_options_section(ui, render_options);
@@ -2900,6 +2924,18 @@ impl Client {
 
             if let Some((map_name, position)) = warp_request {
                 let _ = self.networking_system.warp_to_map(map_name, position);
+            }
+
+            // Process audio commands from the debug overlay
+            for cmd in overlay.audio_commands.drain(..) {
+                use korangar_debug::overlay::AudioCommand;
+                match cmd {
+                    AudioCommand::SetMute(muted) => self.audio_engine.mute(muted),
+                    AudioCommand::SetBgmVolume(v) => self.audio_engine.set_background_music_volume(v),
+                    AudioCommand::SetSfxVolume(v) => self.audio_engine.set_sound_effect_volume(v),
+                    AudioCommand::SetSpatialVolume(v) => self.audio_engine.set_spatial_sound_effect_volume(v),
+                    AudioCommand::SetMainVolume(v) => self.audio_engine.set_main_volume(v),
+                }
             }
 
             Some(command_buffer)
@@ -2932,9 +2968,15 @@ impl Client {
             #[cfg(feature = "debug")]
             if render_options.use_debug_camera {
                 if !self.was_debug_camera_active {
+                    let currently_playing = self.client_state.try_follow(this_player()).is_some();
+                    let source_camera: &(dyn Camera + Send + Sync) = if currently_playing {
+                        &self.player_camera
+                    } else {
+                        &self.start_camera
+                    };
                     self.debug_camera.set_from_camera(
-                        self.player_camera.camera_position(),
-                        self.player_camera.view_direction(),
+                        source_camera.camera_position(),
+                        source_camera.view_direction(),
                     );
                 }
                 self.debug_camera.generate_view_projection(window_size);

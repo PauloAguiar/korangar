@@ -57,6 +57,62 @@ pub struct LightSettingsInfo {
     pub shadow_map_alpha: Option<f32>,
 }
 
+/// Audio debug information passed from the audio engine.
+pub struct AudioInfo {
+    /// Output device name.
+    pub device_name: String,
+    /// Sample rate in Hz.
+    pub sample_rate: u32,
+    /// Number of output channels.
+    pub channels: u16,
+    /// Background music track name and state.
+    pub background_music: Option<(String, String)>,
+    /// Queued music track name.
+    pub queued_music: Option<String>,
+    /// Active spatial ambient tracks.
+    pub active_ambient_count: usize,
+    /// Cycling (repeating) ambient sounds.
+    pub cycling_ambient_count: usize,
+    /// Total ambient sound sources.
+    pub total_ambient_count: usize,
+    /// Sound effects queued for playback.
+    pub queued_sfx_count: usize,
+    /// Sound effects currently loading.
+    pub loading_sfx_count: usize,
+    /// Loaded sound effect paths.
+    pub loaded_sfx_count: usize,
+    /// Cache count and max.
+    pub cache_count: u32,
+    /// Cache max count.
+    pub cache_max_count: u32,
+    /// Cache size display string.
+    pub cache_size: String,
+    /// Cache max size display string.
+    pub cache_max_size: String,
+    /// Active ambient sounds (key, file path, is_cycling).
+    pub active_ambients: Vec<(u32, String, bool)>,
+    /// Queued sound effects (file path, type).
+    pub queued_sfx_details: Vec<(String, String)>,
+    /// Recently played sound effects (seconds ago, file path, type).
+    pub recent_sfx: Vec<(f32, String, String)>,
+    /// Whether audio is muted.
+    pub is_muted: bool,
+}
+
+/// Audio control commands returned from the debug overlay.
+pub enum AudioCommand {
+    /// Set mute state.
+    SetMute(bool),
+    /// Set background music volume (0.0 to 1.0).
+    SetBgmVolume(f32),
+    /// Set sound effect volume (0.0 to 1.0).
+    SetSfxVolume(f32),
+    /// Set spatial sound effect volume (0.0 to 1.0).
+    SetSpatialVolume(f32),
+    /// Set main volume (0.0 to 1.0).
+    SetMainVolume(f32),
+}
+
 /// Pre-fetched profiler data for a single thread, ready for rendering.
 pub struct ProfilerFrameData {
     pub thread_name: &'static str,
@@ -113,6 +169,14 @@ pub struct DebugOverlay {
     frame_time_y_scale: f32,
     /// Overlay internal timing breakdown (ui build, tessellate, gpu upload, render pass).
     overlay_timing: OverlayTiming,
+    /// Audio volume controls (persisted between frames).
+    pub audio_muted: bool,
+    pub audio_bgm_volume: f32,
+    pub audio_sfx_volume: f32,
+    pub audio_spatial_volume: f32,
+    pub audio_main_volume: f32,
+    /// Audio commands generated during the last frame.
+    pub audio_commands: Vec<AudioCommand>,
     /// Frame selected for inspection (click on FPS graph).
     pub inspected_frame: Option<FrameMeasurement>,
 }
@@ -152,6 +216,12 @@ impl DebugOverlay {
             show_frame_time_bars: false,
             frame_time_y_scale: 0.0,
             overlay_timing: OverlayTiming::default(),
+            audio_muted: false,
+            audio_bgm_volume: 0.1,
+            audio_sfx_volume: 1.0,
+            audio_spatial_volume: 1.0,
+            audio_main_volume: 1.0,
+            audio_commands: Vec::new(),
             inspected_frame: None,
         }
     }
@@ -181,6 +251,7 @@ impl DebugOverlay {
         map_info: Option<&MapInfo>,
         profiler_threads: &[ProfilerFrameData],
         loader_events: &[LoaderEvent],
+        audio_info: Option<&AudioInfo>,
         current_frame_measurement: Option<FrameMeasurement>,
         mut app_sections: impl FnMut(&mut egui::Ui),
         mut app_windows: impl FnMut(&egui::Context, &mut bool),
@@ -223,6 +294,13 @@ impl DebugOverlay {
         let frame_measurement_history = &self.frame_measurement_history;
         let show_frame_time_bars = &mut self.show_frame_time_bars;
         let frame_time_y_scale = &mut self.frame_time_y_scale;
+        self.audio_commands.clear();
+        let audio_commands = &mut self.audio_commands;
+        let audio_muted = &mut self.audio_muted;
+        let audio_bgm_volume = &mut self.audio_bgm_volume;
+        let audio_sfx_volume = &mut self.audio_sfx_volume;
+        let audio_spatial_volume = &mut self.audio_spatial_volume;
+        let audio_main_volume = &mut self.audio_main_volume;
 
         let raw_input = self.egui_winit_state.take_egui_input(window);
         let default_height = screen_size[1] as f32 * 0.85;
@@ -242,6 +320,7 @@ impl DebugOverlay {
                     Self::render_performance_section(ui, current_fps, overlay_time_ms, &overlay_timing, profiler_threads, selected_thread, frame_time_history, graph_height, loader_events, inspected_frame, frame_measurement_history, show_frame_time_bars, frame_time_y_scale);
                     Self::render_renderer_info_section(ui, renderer_info);
                     app_sections(ui);
+                    Self::render_audio_section(ui, audio_info, audio_commands, audio_muted, audio_bgm_volume, audio_sfx_volume, audio_spatial_volume, audio_main_volume);
                     Self::render_map_section(ui, map_info, &mut show_map_details);
                 });
 
@@ -1164,6 +1243,186 @@ impl DebugOverlay {
                         ui.strong(format!("{}x{}", info.viewport_width, info.viewport_height));
                         ui.end_row();
                     });
+            });
+    }
+
+    fn render_audio_section(
+        ui: &mut egui::Ui,
+        audio_info: Option<&AudioInfo>,
+        audio_commands: &mut Vec<AudioCommand>,
+        muted: &mut bool,
+        bgm_volume: &mut f32,
+        sfx_volume: &mut f32,
+        spatial_volume: &mut f32,
+        main_volume: &mut f32,
+    ) {
+        egui::CollapsingHeader::new("Audio")
+            .id_salt("audio_section")
+            .default_open(false)
+            .show(ui, |ui| {
+                let Some(info) = audio_info else {
+                    ui.label("Audio info unavailable");
+                    return;
+                };
+
+                egui::Grid::new("audio_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        // Device info
+                        ui.label("Device");
+                        ui.strong(&info.device_name);
+                        ui.end_row();
+
+                        ui.label("Sample rate");
+                        ui.label(format!("{} Hz", info.sample_rate));
+                        ui.end_row();
+
+                        ui.label("Channels");
+                        ui.label(format!("{}", info.channels));
+                        ui.end_row();
+
+                        ui.label("");
+                        ui.end_row();
+
+                        // Background music
+                        ui.label("Background music");
+                        if let Some((name, state)) = &info.background_music {
+                            ui.label(format!("{name} ({state})"));
+                        } else {
+                            ui.weak("None");
+                        }
+                        ui.end_row();
+
+                        if let Some(queued) = &info.queued_music {
+                            ui.label("Queued music");
+                            ui.label(queued);
+                            ui.end_row();
+                        }
+
+                        ui.label("");
+                        ui.end_row();
+
+                        // Ambient sounds
+                        ui.label("Ambient sources");
+                        ui.label(format!("{}", info.total_ambient_count));
+                        ui.end_row();
+
+                        ui.label("Active spatial");
+                        ui.label(format!("{}", info.active_ambient_count));
+                        ui.end_row();
+
+                        ui.label("Cycling ambient");
+                        ui.label(format!("{}", info.cycling_ambient_count));
+                        ui.end_row();
+
+                        ui.label("");
+                        ui.end_row();
+
+                        // Sound effects
+                        ui.label("Loaded SFX paths");
+                        ui.label(format!("{}", info.loaded_sfx_count));
+                        ui.end_row();
+
+                        ui.label("Loading SFX");
+                        ui.label(format!("{}", info.loading_sfx_count));
+                        ui.end_row();
+
+                        ui.label("Queued SFX");
+                        ui.label(format!("{}", info.queued_sfx_count));
+                        ui.end_row();
+
+                        ui.label("");
+                        ui.end_row();
+
+                        // Cache
+                        ui.label("SFX cache");
+                        ui.label(format!("{} / {} items", info.cache_count, info.cache_max_count));
+                        ui.end_row();
+
+                        ui.label("Cache size");
+                        ui.label(format!("{} / {}", info.cache_size, info.cache_max_size));
+                        ui.end_row();
+                    });
+
+                // Volume controls
+                ui.add_space(4.0);
+                ui.strong("Volume Controls");
+
+                if ui.checkbox(muted, "Mute").changed() {
+                    audio_commands.push(AudioCommand::SetMute(*muted));
+                }
+
+                egui::Grid::new("audio_volume_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Main");
+                        if ui.add(egui::Slider::new(main_volume, 0.0..=1.0)).changed() {
+                            audio_commands.push(AudioCommand::SetMainVolume(*main_volume));
+                        }
+                        ui.end_row();
+
+                        ui.label("BGM");
+                        if ui.add(egui::Slider::new(bgm_volume, 0.0..=1.0)).changed() {
+                            audio_commands.push(AudioCommand::SetBgmVolume(*bgm_volume));
+                        }
+                        ui.end_row();
+
+                        ui.label("SFX");
+                        if ui.add(egui::Slider::new(sfx_volume, 0.0..=1.0)).changed() {
+                            audio_commands.push(AudioCommand::SetSfxVolume(*sfx_volume));
+                        }
+                        ui.end_row();
+
+                        ui.label("Spatial");
+                        if ui.add(egui::Slider::new(spatial_volume, 0.0..=1.0)).changed() {
+                            audio_commands.push(AudioCommand::SetSpatialVolume(*spatial_volume));
+                        }
+                        ui.end_row();
+                    });
+
+                // Recently played SFX
+                if !info.recent_sfx.is_empty() {
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(format!("Recent SFX ({})", info.recent_sfx.len()))
+                        .id_salt("recent_sfx")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for (secs_ago, path, sfx_type) in &info.recent_sfx {
+                                let alpha = (1.0 - secs_ago / 5.0).clamp(0.0, 1.0);
+                                let color = egui::Color32::from_rgba_unmultiplied(200, 200, 200, (alpha * 255.0) as u8);
+                                ui.colored_label(color, format!("{secs_ago:.1}s ago  {sfx_type}  {path}"));
+                            }
+                        });
+                }
+
+                // Active ambient sounds
+                if !info.active_ambients.is_empty() {
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(format!("Active Ambients ({})", info.active_ambients.len()))
+                        .id_salt("active_ambients")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            for (key, path, is_cycling) in &info.active_ambients {
+                                let cycling_tag = if *is_cycling { " [cycling]" } else { "" };
+                                ui.label(format!("#{key} {path}{cycling_tag}"));
+                            }
+                        });
+                }
+
+                // Queued sound effects
+                if !info.queued_sfx_details.is_empty() {
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(format!("Queued SFX ({})", info.queued_sfx_details.len()))
+                        .id_salt("queued_sfx")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            for (path, sfx_type) in &info.queued_sfx_details {
+                                ui.label(format!("{path} ({sfx_type})"));
+                            }
+                        });
+                }
             });
     }
 
