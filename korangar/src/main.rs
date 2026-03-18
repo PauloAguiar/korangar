@@ -2856,6 +2856,18 @@ impl Client {
             let mut warp_request: Option<(String, ragnarok_packets::TilePosition)> = None;
             let current_map_name = &self.current_map_name;
 
+            // Get the latest frame measurement for our history
+            let current_frame_measurement = if !korangar_debug::profiling::Profiler::get_halted() {
+                let num_frames = korangar_debug::profiling::get_number_of_saved_frames(threads::Enum::Main);
+                if num_frames > 0 {
+                    Some(korangar_debug::profiling::get_frame_by_index(threads::Enum::Main, num_frames - 1))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
             let command_buffer = overlay.render(
                 &self.device,
                 &self.queue,
@@ -2867,6 +2879,7 @@ impl Client {
                 map_info.as_ref(),
                 &profiler_threads,
                 &loader_events,
+                current_frame_measurement,
                 |ui| {
                     crate::interface::debug_overlay::render_options_section(ui, render_options);
                 },
