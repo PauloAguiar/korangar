@@ -6,7 +6,7 @@ use std::mem::variant_count;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ragnarok_packets::{ClientTick, HotbarSlot};
+use ragnarok_packets::ClientTick;
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::keyboard::KeyCode;
@@ -15,6 +15,7 @@ pub use self::event::InputEvent;
 pub use self::key::Key;
 pub use self::mode::{Grabbed, MouseInputMode, MouseModeExt};
 use crate::graphics::{PickerTarget, ScreenPosition, ScreenSize};
+use crate::settings::{KeybindingLookup, TriggerMode};
 
 const MOUSE_SCOLL_MULTIPLIER: f32 = 30.0;
 const KEY_COUNT: usize = variant_count::<KeyCode>();
@@ -200,154 +201,71 @@ impl InputSystem {
     pub fn handle_keyboard_input(
         &mut self,
         events: &mut Vec<InputEvent>,
+        lookup: &KeybindingLookup,
         #[cfg(feature = "debug")] process_mouse: bool,
         #[cfg(feature = "debug")] use_debug_camera: bool,
     ) {
         let alt_down = self.get_key(KeyCode::AltLeft).down();
-        let control_down = self.get_key(KeyCode::ControlLeft).down();
+        let ctrl_down = self.get_key(KeyCode::ControlLeft).down();
+        let shift_down = self.get_key(KeyCode::ShiftLeft).down();
 
-        if self.get_key(KeyCode::Escape).pressed() {
-            events.push(InputEvent::ToggleMenuWindow);
+        for (key_code, bindings) in lookup.iter() {
+            let key = self.get_key(*key_code);
+
+            for binding in bindings {
+                if binding.combo.alt != alt_down || binding.combo.ctrl != ctrl_down || binding.combo.shift != shift_down {
+                    continue;
+                }
+
+                #[cfg(feature = "debug")]
+                if binding.action.requires_debug_camera() && !use_debug_camera {
+                    continue;
+                }
+
+                // When the debug camera is active, debug camera bindings
+                // shadow normal bindings with the same combo. Skip the
+                // normal binding if a debug camera binding exists for this
+                // exact combo.
+                #[cfg(feature = "debug")]
+                if use_debug_camera
+                    && !binding.action.requires_debug_camera()
+                    && bindings
+                        .iter()
+                        .any(|other| other.combo == binding.combo && other.action.requires_debug_camera())
+                {
+                    continue;
+                }
+
+                match binding.trigger {
+                    TriggerMode::OnPress => {
+                        if key.pressed() {
+                            events.push(binding.action.to_press_event());
+                        }
+                    }
+                    TriggerMode::WhileHeld => {
+                        if key.down() {
+                            events.push(binding.action.to_press_event());
+                        }
+                    }
+                    TriggerMode::PressAndRelease => {
+                        if key.pressed() {
+                            events.push(binding.action.to_press_event());
+                        }
+                        if key.released() {
+                            if let Some(event) = binding.action.to_release_event() {
+                                events.push(event);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        if alt_down && self.get_key(KeyCode::KeyE).pressed() {
-            events.push(InputEvent::ToggleInventoryWindow);
-        }
-
-        if alt_down && self.get_key(KeyCode::KeyS).pressed() {
-            events.push(InputEvent::ToggleSkillTreeWindow);
-        }
-
-        if alt_down && self.get_key(KeyCode::KeyA).pressed() {
-            events.push(InputEvent::ToggleStatsWindow);
-        }
-
-        if alt_down && self.get_key(KeyCode::KeyZ).pressed() {
-            events.push(InputEvent::ToggleFriendListWindow);
-        }
-
-        if alt_down && self.get_key(KeyCode::KeyQ).pressed() {
-            events.push(InputEvent::ToggleEquipmentWindow);
-        }
-
-        if control_down && self.get_key(KeyCode::KeyS).pressed() {
-            events.push(InputEvent::ToggleGameSettingsWindow);
-        }
-
-        if control_down && self.get_key(KeyCode::KeyI).pressed() {
-            events.push(InputEvent::ToggleInterfaceSettingsWindow);
-        }
-
-        if control_down && self.get_key(KeyCode::KeyG).pressed() {
-            events.push(InputEvent::ToggleGraphicsSettingsWindow);
-        }
-
-        if control_down && self.get_key(KeyCode::KeyA).pressed() {
-            events.push(InputEvent::ToggleAudioSettingsWindow);
-        }
-
-        if control_down && self.get_key(KeyCode::KeyH).pressed() {
-            events.push(InputEvent::ToggleShowInterface);
-        }
-
-        if control_down && self.get_key(KeyCode::KeyQ).pressed() {
-            events.push(InputEvent::CloseTopWindow);
-        }
-
-        if self.get_key(KeyCode::KeyJ).pressed() {
-            events.push(InputEvent::CastSkill { slot: HotbarSlot(0) });
-        }
-
-        if self.get_key(KeyCode::KeyJ).released() {
-            events.push(InputEvent::StopSkill { slot: HotbarSlot(0) });
-        }
-
-        if self.get_key(KeyCode::KeyL).pressed() {
-            events.push(InputEvent::CastSkill { slot: HotbarSlot(1) });
-        }
-
-        if self.get_key(KeyCode::KeyL).released() {
-            events.push(InputEvent::StopSkill { slot: HotbarSlot(1) });
-        }
-
-        if self.get_key(KeyCode::KeyU).pressed() {
-            events.push(InputEvent::CastSkill { slot: HotbarSlot(2) });
-        }
-
-        if self.get_key(KeyCode::KeyU).released() {
-            events.push(InputEvent::StopSkill { slot: HotbarSlot(2) });
-        }
-
-        #[cfg(feature = "debug")]
-        if control_down && self.get_key(KeyCode::KeyM).pressed() {
-            events.push(InputEvent::ToggleMapsWindow);
-        }
-
-        #[cfg(feature = "debug")]
-        if control_down && self.get_key(KeyCode::KeyC).pressed() {
-            events.push(InputEvent::ToggleClientStateInspectorWindow);
-        }
-
-        #[cfg(feature = "debug")]
-        if control_down && self.get_key(KeyCode::KeyR).pressed() {
-            events.push(InputEvent::ToggleRenderOptionsWindow);
-        }
-
-        #[cfg(feature = "debug")]
-        if control_down && self.get_key(KeyCode::KeyP).pressed() {
-            events.push(InputEvent::ToggleProfilerWindow);
-        }
-
-        #[cfg(feature = "debug")]
-        if control_down && self.get_key(KeyCode::KeyO).pressed() {
-            events.push(InputEvent::ToggleCommandsWindow);
-        }
-
-        #[cfg(feature = "debug")]
-        if control_down && self.get_key(KeyCode::KeyN).pressed() {
-            events.push(InputEvent::TogglePacketInspectorWindow);
-        }
-
-        #[cfg(feature = "debug")]
-        if self.get_key(KeyCode::ShiftLeft).pressed() && use_debug_camera {
-            events.push(InputEvent::CameraAccelerate);
-        }
-
-        #[cfg(feature = "debug")]
-        if self.get_key(KeyCode::ShiftLeft).released() && use_debug_camera {
-            events.push(InputEvent::CameraDecelerate);
-        }
-
-        // TODO: This should be moved.
+        // Mouse-based camera look (not a keybinding).
         #[cfg(feature = "debug")]
         if self.right_mouse_button.down() && !self.right_mouse_button.pressed() && process_mouse && use_debug_camera {
             let offset = -cgmath::Vector2::new(self.mouse_delta.width, self.mouse_delta.height);
             events.push(InputEvent::CameraLookAround { offset });
-        }
-
-        #[cfg(feature = "debug")]
-        if self.get_key(KeyCode::KeyW).down() && use_debug_camera {
-            events.push(InputEvent::CameraMoveForward);
-        }
-
-        #[cfg(feature = "debug")]
-        if self.get_key(KeyCode::KeyS).down() && use_debug_camera {
-            events.push(InputEvent::CameraMoveBackward);
-        }
-
-        #[cfg(feature = "debug")]
-        if self.get_key(KeyCode::KeyA).down() && use_debug_camera {
-            events.push(InputEvent::CameraMoveLeft);
-        }
-
-        #[cfg(feature = "debug")]
-        if self.get_key(KeyCode::KeyD).down() && use_debug_camera {
-            events.push(InputEvent::CameraMoveRight);
-        }
-
-        #[cfg(feature = "debug")]
-        if self.get_key(KeyCode::Space).down() && use_debug_camera {
-            events.push(InputEvent::CameraMoveUp);
         }
 
         self.input_buffer.clear();

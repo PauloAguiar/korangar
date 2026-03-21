@@ -112,7 +112,8 @@ use crate::loaders::*;
 use crate::renderer::{AlignHorizontal, DebugMarkerRenderer};
 use crate::renderer::{EffectRenderer, GameInterfaceRenderer};
 use crate::settings::{
-    GameSettingsPathExt, GraphicsSettings, IN_GAME_THEMES_PATH, LightingMode, MENU_THEMES_PATH, ServiceSettingsPathExt, WORLD_THEMES_PATH,
+    GameSettingsPathExt, GraphicsSettings, IN_GAME_THEMES_PATH, KeybindingLookup, KeybindingSettings, LightingMode, MENU_THEMES_PATH,
+    ServiceSettingsPathExt, WORLD_THEMES_PATH,
 };
 use crate::state::skills::{LearnedSkill, bring_skill_to_level};
 use crate::state::theme::{InterfaceTheme, InterfaceThemeType, WorldTheme};
@@ -323,6 +324,9 @@ struct Client {
     active_audio_settings: AudioSettings,
     active_interface_settings: InterfaceSettings,
     active_graphics_settings: GraphicsSettings,
+    #[allow(dead_code)]
+    keybinding_settings: KeybindingSettings,
+    keybinding_lookup: KeybindingLookup,
     graphics_engine: GraphicsEngine,
     queue: Queue,
     #[cfg(feature = "debug")]
@@ -702,6 +706,9 @@ impl Client {
         let active_interface_settings = client_state.follow(crate::client_state().interface_settings()).clone();
         let active_audio_settings = client_state.follow(crate::client_state().audio_settings()).clone();
 
+        let keybinding_settings = KeybindingSettings::new();
+        let keybinding_lookup = keybinding_settings.build_lookup();
+
         interface.open_window(LoginWindow::new(
             crate::client_state().login_window(),
             crate::client_state().login_settings(),
@@ -786,6 +793,8 @@ impl Client {
             active_audio_settings,
             active_interface_settings,
             active_graphics_settings: graphics_settings,
+            keybinding_settings,
+            keybinding_lookup,
             graphics_engine,
             queue,
             #[cfg(feature = "debug")]
@@ -1395,6 +1404,7 @@ impl Client {
         if !interface_has_focus {
             self.input_system.handle_keyboard_input(
                 &mut self.input_event_buffer,
+                &self.keybinding_lookup,
                 #[cfg(feature = "debug")]
                 self.interface.get_mouse_mode().is_default(),
                 #[cfg(feature = "debug")]
