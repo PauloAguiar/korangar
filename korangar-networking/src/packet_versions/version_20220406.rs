@@ -735,6 +735,7 @@ where
         skill_level: packet.skill_level,
         attack_range: packet.attack_range,
     })?;
+    packet_handler.register_noop::<UseSkillCastingPacket>()?;
     packet_handler.register_noop::<Packet8302>()?;
     packet_handler.register_noop::<Packet0b18>()?;
     packet_handler.register_noop::<ConnectionRefusedPacket>()?;

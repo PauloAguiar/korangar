@@ -3579,6 +3579,23 @@ pub struct ItemSkillPacket {
     pub upgradable: u8,
 }
 
+/// Notifies clients in the area that an entity is about to use a skill.
+/// ZC_USESKILL_ACK3 (0x0B1A)
+#[derive(Debug, Clone, Packet, ServerPacket, MapServer)]
+#[cfg_attr(feature = "interface", derive(rust_state::RustState, korangar_interface::element::StateElement))]
+#[header(0x0B1A)]
+pub struct UseSkillCastingPacket {
+    pub source_entity_id: EntityId,
+    pub destination_entity_id: EntityId,
+    pub destination_x: u16,
+    pub destination_y: u16,
+    pub skill_id: SkillId,
+    pub element: u32,
+    pub delay_time: u32,
+    pub is_disposable: u8,
+    pub attack_mt: u32,
+}
+
 // TODO: improve names
 #[derive(Debug, Clone, ByteConvertable)]
 #[cfg_attr(feature = "interface", derive(rust_state::RustState, korangar_interface::element::StateElement))]
