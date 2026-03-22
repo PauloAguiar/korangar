@@ -99,15 +99,27 @@ impl Surface {
     }
 
     #[cfg_attr(feature = "debug", korangar_debug::profile)]
-    pub fn acquire(&mut self) -> SurfaceTexture {
-        match self.surface.get_current_texture() {
+    pub fn acquire(&mut self) -> Option<SurfaceTexture> {
+        let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(texture) => texture,
             CurrentSurfaceTexture::Suboptimal(texture) => {
                 self.invalid = true;
                 texture
             }
-            CurrentSurfaceTexture::Timeout
-            | CurrentSurfaceTexture::Occluded
+            // On timeout, we will just try again.
+            CurrentSurfaceTexture::Timeout => match self.surface.get_current_texture() {
+                CurrentSurfaceTexture::Success(texture) => texture,
+                CurrentSurfaceTexture::Suboptimal(texture) => {
+                    self.invalid = true;
+                    texture
+                }
+                _other => {
+                    #[cfg(feature = "debug")]
+                    print_debug!("[{}] failed to acquire surface texture after timeout retry: {:?}", "warning".yellow(), _other);
+                    return None;
+                }
+            },
+            CurrentSurfaceTexture::Occluded
             | CurrentSurfaceTexture::Outdated
             | CurrentSurfaceTexture::Lost
             | CurrentSurfaceTexture::Validation => {
@@ -115,16 +127,16 @@ impl Surface {
                 match self.surface.get_current_texture() {
                     CurrentSurfaceTexture::Success(texture) => texture,
                     CurrentSurfaceTexture::Suboptimal(texture) => texture,
-                    CurrentSurfaceTexture::Timeout
-                    | CurrentSurfaceTexture::Occluded
-                    | CurrentSurfaceTexture::Outdated
-                    | CurrentSurfaceTexture::Lost
-                    | CurrentSurfaceTexture::Validation => {
-                        panic!("Failed to acquire next surface texture!");
+                    _other => {
+                        #[cfg(feature = "debug")]
+                        print_debug!("[{}] failed to acquire surface texture after reconfigure: {:?}", "warning".yellow(), _other);
+                        return None;
                     }
                 }
             }
-        }
+        };
+
+        Some(frame)
     }
 
     pub fn invalidate(&mut self) {
