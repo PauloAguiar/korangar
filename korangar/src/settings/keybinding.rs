@@ -557,7 +557,7 @@ impl Default for KeybindingSettings {
                 },
                 #[cfg(feature = "debug")]
                 Keybinding {
-                    combo: KeyCombo::ctrl(KeyCode::KeyC),
+                    combo: KeyCombo::ctrl(KeyCode::KeyJ),
                     action: BindingAction::ToggleClientStateInspectorWindow,
                     trigger: TriggerMode::OnPress,
                 },
