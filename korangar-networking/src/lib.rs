@@ -862,6 +862,12 @@ where
         }
     }
 
+    pub fn set_hotkey_row_shift(&mut self, tab: HotbarTab, row_shift: u8) -> Result<(), NotConnectedError> {
+        match self.map_server_packet_version()? {
+            SupportedPacketVersion::_20220406 => self.send_map_server_packet(HotkeyRowShiftPacket::new(tab, row_shift)),
+        }
+    }
+
     pub fn select_buy_or_sell(&mut self, shop_id: ShopId, buy_or_sell: BuyOrSellOption) -> Result<(), NotConnectedError> {
         match self.map_server_packet_version()? {
             SupportedPacketVersion::_20220406 => self.send_map_server_packet(SelectBuyOrSellPacket::new(shop_id, buy_or_sell)),

@@ -236,6 +236,7 @@ pub enum NetworkEvent {
     },
     SetHotkeyData {
         tab: HotbarTab,
+        rotate: u8,
         hotkeys: Vec<HotkeyState>,
     },
     OpenShop {

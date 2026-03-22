@@ -1937,6 +1937,16 @@ pub struct SetHotkeyData2Packet {
     pub hotkey_data: HotkeyData,
 }
 
+/// Sent by the client to update the hotbar row shift (which row is visible).
+/// CZ_SHORTCUTKEYBAR_ROTATE2 (0x0B22)
+#[derive(Debug, Clone, Packet, ClientPacket, MapServer)]
+#[cfg_attr(feature = "interface", derive(rust_state::RustState, korangar_interface::element::StateElement))]
+#[header(0x0B22)]
+pub struct HotkeyRowShiftPacket {
+    pub tab: HotbarTab,
+    pub row_shift: u8,
+}
+
 #[derive(Debug, Clone, Packet, ServerPacket, MapServer)]
 #[cfg_attr(feature = "interface", derive(rust_state::RustState, korangar_interface::element::StateElement))]
 #[header(0x02C9)]

@@ -301,7 +301,7 @@ impl SimulationState {
                 state.shop_generation += 1;
                 return;
             }
-            NetworkEvent::SetHotkeyData { tab, hotkeys } => {
+            NetworkEvent::SetHotkeyData { tab, rotate: _, hotkeys } => {
                 // Only store tab 0 (current single hotbar).
                 if tab.0 == 0 {
                     let mut state = self.shared_state.write().unwrap();

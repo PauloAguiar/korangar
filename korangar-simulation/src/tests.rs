@@ -3473,6 +3473,7 @@ mod sim_state_tests {
         state.tick(vec![], vec![
             NetworkEvent::SetHotkeyData {
                 tab: ragnarok_packets::HotbarTab(0),
+                rotate: 0,
                 hotkeys: vec![],
             },
         ], &mut net);
