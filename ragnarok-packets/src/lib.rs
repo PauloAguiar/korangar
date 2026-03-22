@@ -100,6 +100,54 @@ pub trait CharacterServerPacket: Packet {}
 /// Marker trait for map server packets.
 pub trait MapServerPacket: Packet {}
 
+/// Direction marker for a packet, submitted by ClientPacket/ServerPacket derives.
+#[cfg(feature = "packet-metadata")]
+pub struct PacketDirectionMeta {
+    pub header: u16,
+    pub is_client: bool,
+}
+
+#[cfg(feature = "packet-metadata")]
+inventory::collect!(PacketDirectionMeta);
+
+/// Metadata describing a single field in a packet.
+#[cfg(feature = "packet-metadata")]
+#[derive(Clone, Debug)]
+pub struct PacketFieldMeta {
+    pub name: &'static str,
+    pub field_type: &'static str,
+    pub length: Option<usize>,
+}
+
+/// Metadata for a registered packet, collected via `inventory`.
+#[cfg(feature = "packet-metadata")]
+#[derive(Clone, Debug)]
+pub struct PacketMeta {
+    pub name: &'static str,
+    pub header: u16,
+    pub is_ping: bool,
+    pub variable_length: bool,
+    pub fields: &'static [PacketFieldMeta],
+}
+
+#[cfg(feature = "packet-metadata")]
+inventory::collect!(PacketMeta);
+
+/// Returns all registered packet metadata.
+#[cfg(feature = "packet-metadata")]
+pub fn all_packet_metadata() -> impl Iterator<Item = &'static PacketMeta> {
+    inventory::iter::<PacketMeta>.into_iter()
+}
+
+/// Check if a packet header is a client (outgoing) packet.
+#[cfg(feature = "packet-metadata")]
+pub fn is_client_packet(header: u16) -> Option<bool> {
+    inventory::iter::<PacketDirectionMeta>
+        .into_iter()
+        .find(|d| d.header == header)
+        .map(|d| d.is_client)
+}
+
 #[derive(Clone, Copy, Debug, ByteConvertable, FixedByteSize)]
 #[cfg_attr(feature = "interface", derive(rust_state::RustState, korangar_interface::element::StateElement))]
 pub struct ClientTick(pub u32);

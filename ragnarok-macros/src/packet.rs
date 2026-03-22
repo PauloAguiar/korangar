@@ -5,6 +5,43 @@ use syn::{Attribute, DataStruct, Generics, Ident};
 use super::helper::byte_convertable_helper;
 use crate::utils::{PacketSignature, get_unique_attribute};
 
+/// Extract field metadata from a struct before the helper consumes it.
+fn extract_field_metadata(data_struct: &DataStruct) -> Vec<(String, String, Option<usize>)> {
+    let fields = match &data_struct.fields {
+        syn::Fields::Named(named) => &named.named,
+        syn::Fields::Unnamed(unnamed) => &unnamed.unnamed,
+        syn::Fields::Unit => return Vec::new(),
+    };
+
+    fields
+        .iter()
+        .enumerate()
+        .map(|(i, field)| {
+            let name = field
+                .ident
+                .as_ref()
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| format!("_{i}"));
+
+            let ty = &field.ty;
+            let type_str = quote::quote!(#ty).to_string().replace(' ', "");
+
+            // Extract #[length(N)] attribute if present.
+            let length = field.attrs.iter().find_map(|attr| {
+                if attr.path().is_ident("length") {
+                    attr.parse_args::<syn::LitInt>()
+                        .ok()
+                        .and_then(|lit| lit.base10_parse::<usize>().ok())
+                } else {
+                    None
+                }
+            });
+
+            (name, type_str, length)
+        })
+        .collect()
+}
+
 pub fn derive_packet_struct(
     data_struct: DataStruct,
     generics: Generics,
@@ -21,6 +58,10 @@ pub fn derive_packet_struct(
     let is_variable_length = get_unique_attribute(&mut attributes, "variable_length").is_some();
 
     let signature = packet_signature.signature;
+
+    // Extract field metadata before byte_convertable_helper consumes the struct.
+    let field_metadata = extract_field_metadata(&data_struct);
+
     let (new_implementation, from_bytes_implementations, implemented_fields, to_bytes_implementations, delimiter) =
         byte_convertable_helper(data_struct);
 
@@ -64,6 +105,36 @@ pub fn derive_packet_struct(
         },
     };
 
+    // Generate metadata for the packet-metadata feature.
+    let name_str = name.to_string();
+    let field_meta_entries: Vec<_> = field_metadata
+        .iter()
+        .map(|(fname, ftype, length)| {
+            let length_token = match length {
+                Some(n) => quote!(Some(#n)),
+                None => quote!(None),
+            };
+            quote! {
+                ragnarok_packets::PacketFieldMeta {
+                    name: #fname,
+                    field_type: #ftype,
+                    length: #length_token,
+                }
+            }
+        })
+        .collect();
+
+    let metadata_submission = quote! {
+        #[cfg(feature = "packet-metadata")]
+        inventory::submit!(ragnarok_packets::PacketMeta {
+            name: #name_str,
+            header: #signature,
+            is_ping: #is_ping,
+            variable_length: #is_variable_length,
+            fields: &[#(#field_meta_entries),*],
+        });
+    };
+
     quote! {
         impl #impl_generics #name #type_generics #where_clause {
             #new_implementation
@@ -94,6 +165,8 @@ pub fn derive_packet_struct(
                 korangar_interface::element::ErasedElement::new(<Self as korangar_interface::element::StateElement<App>>::to_element(self_path, name))
             }
         }
+
+        #metadata_submission
     }
     .into()
 }

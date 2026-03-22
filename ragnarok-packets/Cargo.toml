@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 bitflags = { workspace = true }
+inventory = { workspace = true, optional = true }
 korangar-interface = { workspace = true, optional = true }
 rust-state = { workspace = true, optional = true }
 ragnarok-bytes = { workspace = true, features = ["derive"] }
@@ -19,5 +20,6 @@ pcap = { workspace = true }
 debug = []
 derive = []
 interface = ["korangar-interface", "rust-state"]
+packet-metadata = ["inventory"]
 packet-to-state-element = ["interface"]
 unicode = ["korangar-debug/unicode"]

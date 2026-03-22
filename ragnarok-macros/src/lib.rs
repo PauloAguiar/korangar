@@ -165,22 +165,54 @@ pub fn derive_packet(token_stream: InterfaceTokenStream) -> InterfaceTokenStream
 
 #[proc_macro_derive(ServerPacket)]
 pub fn derive_server_packet(token_stream: InterfaceTokenStream) -> InterfaceTokenStream {
-    let DeriveInput { ident, generics, .. } = parse(token_stream).expect("failed to parse token stream");
+    let DeriveInput {
+        ident, generics, mut attrs, ..
+    } = parse(token_stream).expect("failed to parse token stream");
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
+
+    let direction_meta = utils::get_unique_attribute(&mut attrs, "header")
+        .and_then(|attr| attr.parse_args::<utils::PacketSignature>().ok())
+        .map(|sig| {
+            let header = sig.signature;
+            quote! {
+                #[cfg(feature = "packet-metadata")]
+                inventory::submit!(ragnarok_packets::PacketDirectionMeta {
+                    header: #header,
+                    is_client: false,
+                });
+            }
+        });
 
     quote! {
         impl #impl_generics ragnarok_packets::ServerPacket for #ident #type_generics #where_clause {}
+        #direction_meta
     }
     .into()
 }
 
 #[proc_macro_derive(ClientPacket)]
 pub fn derive_client_packet(token_stream: InterfaceTokenStream) -> InterfaceTokenStream {
-    let DeriveInput { ident, generics, .. } = parse(token_stream).expect("failed to parse token stream");
+    let DeriveInput {
+        ident, generics, mut attrs, ..
+    } = parse(token_stream).expect("failed to parse token stream");
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
+
+    let direction_meta = utils::get_unique_attribute(&mut attrs, "header")
+        .and_then(|attr| attr.parse_args::<utils::PacketSignature>().ok())
+        .map(|sig| {
+            let header = sig.signature;
+            quote! {
+                #[cfg(feature = "packet-metadata")]
+                inventory::submit!(ragnarok_packets::PacketDirectionMeta {
+                    header: #header,
+                    is_client: true,
+                });
+            }
+        });
 
     quote! {
         impl #impl_generics ragnarok_packets::ClientPacket for #ident #type_generics #where_clause {}
+        #direction_meta
     }
     .into()
 }

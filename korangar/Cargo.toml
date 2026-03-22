@@ -55,7 +55,7 @@ winit = { workspace = true }
 sevenz-rust2 = { workspace = true, features = ["compress"] }
 
 [features]
-debug = ["korangar-audio/debug", "korangar-debug", "korangar-interface/debug", "korangar-networking/debug", "ragnarok-packets/debug"]
+debug = ["korangar-audio/debug", "korangar-debug", "korangar-interface/debug", "korangar-networking/debug", "ragnarok-packets/debug", "ragnarok-packets/packet-metadata"]
 plain = ["korangar-debug/plain"]
 unicode = ["korangar-debug/unicode"]
 flac = ["korangar-audio/flac"]

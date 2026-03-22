@@ -21,6 +21,7 @@ etherparse = "0.19"
 fast-srgb8 = "1"
 flate2 = { version = "1", default-features = false }
 hashbrown = "0.16"
+inventory = "0.3"
 heck = "0.5"
 image = { version = "0.25", default-features = false }
 korangar-audio = { path = "korangar-audio" }
