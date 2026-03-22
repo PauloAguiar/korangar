@@ -202,16 +202,6 @@ impl KeyCombo {
             shift: false,
         }
     }
-
-    #[cfg(feature = "debug")]
-    const fn shift(key: KeyCode) -> Self {
-        Self {
-            key,
-            alt: false,
-            ctrl: false,
-            shift: true,
-        }
-    }
 }
 
 /// How a keybinding fires.
@@ -587,7 +577,7 @@ impl Default for KeybindingSettings {
                 },
                 #[cfg(feature = "debug")]
                 Keybinding {
-                    combo: KeyCombo::shift(KeyCode::ShiftLeft),
+                    combo: KeyCombo::new(KeyCode::ShiftLeft),
                     action: BindingAction::CameraAccelerate,
                     trigger: TriggerMode::PressAndRelease,
                 },

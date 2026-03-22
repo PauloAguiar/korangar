@@ -213,12 +213,23 @@ impl InputSystem {
             let key = self.get_key(*key_code);
 
             for binding in bindings {
-                if binding.combo.alt != alt_down || binding.combo.ctrl != ctrl_down || binding.combo.shift != shift_down {
+                #[cfg(feature = "debug")]
+                if binding.action.requires_debug_camera() && !use_debug_camera {
                     continue;
                 }
 
+                // Debug camera bindings ignore modifier state — they match
+                // on the primary key alone, just like the original hardcoded
+                // checks. This allows holding Shift for acceleration while
+                // simultaneously using WASD for movement.
                 #[cfg(feature = "debug")]
-                if binding.action.requires_debug_camera() && !use_debug_camera {
+                let skip_modifier_check = binding.action.requires_debug_camera();
+                #[cfg(not(feature = "debug"))]
+                let skip_modifier_check = false;
+
+                if !skip_modifier_check
+                    && (binding.combo.alt != alt_down || binding.combo.ctrl != ctrl_down || binding.combo.shift != shift_down)
+                {
                     continue;
                 }
 
