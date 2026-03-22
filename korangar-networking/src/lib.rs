@@ -336,6 +336,8 @@ where
                         read_account_id = false;
                     }
 
+                    let mut all_consumed = true;
+
                     while !byte_reader.is_empty() {
                         match packet_handler.process_one(&mut byte_reader) {
                             HandlerResult::Ok(packet_events) => events.extend(packet_events.0.into_iter()),
@@ -348,24 +350,32 @@ where
                                     // We limit the size of a packet to the MTU, to avoid getting stuck on packets that are parsed incorrectly.
                                     // TODO: Call the packet callback?
                                     cut_off_buffer_base = 0;
-                                    break;
+                                } else {
+                                    buffer.copy_within(packet_start..packet_end, 0);
+                                    cut_off_buffer_base = packet_end - packet_start;
                                 }
 
-                                buffer.copy_within(packet_start..packet_end, 0);
-                                cut_off_buffer_base = packet_end - packet_start;
-
+                                all_consumed = false;
                                 break;
                             },
                             // The packet callback can take care of handling these properly.
                             HandlerResult::UnhandledPacket => {
                                 cut_off_buffer_base = 0;
+                                all_consumed = false;
                                 break
                             },
                             HandlerResult::InternalError(..) => {
                                 cut_off_buffer_base = 0;
+                                all_consumed = false;
                                 break
                             },
                         }
+                    }
+
+                    // If the loop consumed all bytes without breaking,
+                    // reset the cut-off base so the next read starts clean.
+                    if all_consumed {
+                        cut_off_buffer_base = 0;
                     }
 
                     for event in events.drain(..) {
