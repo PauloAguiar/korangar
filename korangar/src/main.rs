@@ -3374,6 +3374,13 @@ impl Client {
                         self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
                     }
                 }
+                InputEvent::UseItem { index } => {
+                    if let Some(login_data) = &self.connection.saved_login_data {
+                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
+                            korangar_simulation::NetworkCommand::UseItem { index, account_id: login_data.account_id },
+                        ));
+                    }
+                }
                 InputEvent::MoveItem { source, destination, item } => match (source, destination) {
                     (ItemSource::Inventory, ItemSource::Equipment { position }) => {
                         self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::RequestItemEquip { item_index: item.index, equip_position: position }));

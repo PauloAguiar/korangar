@@ -67,6 +67,23 @@ impl Inventory {
         self.items.remove(position);
     }
 
+    pub fn set_item_amount(&mut self, index: InventoryIndex, new_amount: u16) {
+        let position = self
+            .items
+            .iter()
+            .position(|item| item.index == index)
+            .expect("item not in inventory");
+
+        if new_amount == 0 {
+            self.items.remove(position);
+            return;
+        }
+
+        if let InventoryItemDetails::Regular { amount, .. } = &mut self.items[position].details {
+            *amount = new_amount;
+        }
+    }
+
     pub fn update_equipped_position(&mut self, index: InventoryIndex, new_equipped_position: EquipPosition) {
         let item = self.items.iter_mut().find(|item| item.index == index).unwrap();
 

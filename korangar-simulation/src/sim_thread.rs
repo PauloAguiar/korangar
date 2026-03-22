@@ -379,6 +379,9 @@ where
         NetworkCommand::SetHotkeyData { tab, slot, hotkey_data } => {
             let _ = net.set_hotkey_data(tab, slot, hotkey_data);
         }
+        NetworkCommand::UseItem { index, account_id } => {
+            let _ = net.use_item(index, account_id);
+        }
     }
 }
 

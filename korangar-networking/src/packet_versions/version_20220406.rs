@@ -724,6 +724,17 @@ where
         }),
         _ => None,
     })?;
+    packet_handler.register(|packet: UseItemAckPacket| NetworkEvent::UseItemAcknowledged {
+        index: packet.inventory_index,
+        amount: packet.amount,
+        success: matches!(packet.result, UseItemResult::Success),
+    })?;
+    packet_handler.register(|packet: ItemSkillPacket| NetworkEvent::ItemSkill {
+        skill_id: packet.skill_id,
+        skill_type: packet.skill_type,
+        skill_level: packet.skill_level,
+        attack_range: packet.attack_range,
+    })?;
     packet_handler.register_noop::<Packet8302>()?;
     packet_handler.register_noop::<Packet0b18>()?;
     packet_handler.register_noop::<ConnectionRefusedPacket>()?;

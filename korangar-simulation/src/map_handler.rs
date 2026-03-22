@@ -110,6 +110,31 @@ impl SimulationState {
                 state.inventory_generation += 1;
                 return;
             }
+            NetworkEvent::UseItemAcknowledged { index, amount, success } => {
+                if *success {
+                    let mut state = self.shared_state.write().unwrap();
+                    if let Some(item) = state.inventory.iter_mut().find(|i| i.index == *index) {
+                        if let korangar_networking::InventoryItemDetails::Regular { amount: current, .. } = &mut item.details {
+                            *current = *amount;
+                        }
+                    }
+                    state.inventory_generation += 1;
+                }
+                return;
+            }
+            NetworkEvent::ItemSkill { skill_id, skill_type, skill_level, .. } => {
+                if *skill_type != ragnarok_packets::SkillType::Passive {
+                    // Item-triggered skill: cast immediately on self.
+                    if let Some(player) = self.entities.first() {
+                        net.send(NetworkCommand::CastSkill {
+                            skill_id: *skill_id,
+                            skill_level: *skill_level,
+                            target_id: player.entity_id,
+                        });
+                    }
+                }
+                return;
+            }
             NetworkEvent::SetFriendList { friend_list } => {
                 let mut state = self.shared_state.write().unwrap();
                 state.friend_list = friend_list.clone();

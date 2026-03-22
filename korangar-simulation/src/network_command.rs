@@ -45,6 +45,10 @@ pub enum NetworkCommand {
         equip_position: EquipPosition,
     },
     RequestItemUnequip(InventoryIndex),
+    UseItem {
+        index: InventoryIndex,
+        account_id: ragnarok_packets::AccountId,
+    },
 
     // -- Stats & Skills --
     RequestStatUp(StatUpType),

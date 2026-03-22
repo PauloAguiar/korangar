@@ -3539,6 +3539,46 @@ pub struct RemoveItemFromInventoryPacket {
     pub amount: u16,
 }
 
+#[derive(Debug, Clone, Packet, ClientPacket, MapServer)]
+#[cfg_attr(feature = "interface", derive(rust_state::RustState, korangar_interface::element::StateElement))]
+#[header(0x0439)]
+pub struct UseItemPacket {
+    pub inventory_index: InventoryIndex,
+    pub account_id: AccountId,
+}
+
+#[derive(Debug, Clone, ByteConvertable)]
+#[cfg_attr(feature = "interface", derive(rust_state::RustState, korangar_interface::element::StateElement))]
+pub enum UseItemResult {
+    Failure,
+    Success,
+}
+
+#[derive(Debug, Clone, Packet, ServerPacket, MapServer)]
+#[cfg_attr(feature = "interface", derive(rust_state::RustState, korangar_interface::element::StateElement))]
+#[header(0x01C8)]
+pub struct UseItemAckPacket {
+    pub inventory_index: InventoryIndex,
+    pub item_id: ItemId,
+    pub account_id: AccountId,
+    pub amount: u16,
+    pub result: UseItemResult,
+}
+
+#[derive(Debug, Clone, Packet, ServerPacket, MapServer)]
+#[cfg_attr(feature = "interface", derive(rust_state::RustState, korangar_interface::element::StateElement))]
+#[header(0x0147)]
+pub struct ItemSkillPacket {
+    pub skill_id: SkillId,
+    pub skill_type: SkillType,
+    pub skill_level: SkillLevel,
+    pub spell_point_cost: u16,
+    pub attack_range: AttackRange,
+    #[length(24)]
+    pub skill_name: String,
+    pub upgradable: u8,
+}
+
 // TODO: improve names
 #[derive(Debug, Clone, ByteConvertable)]
 #[cfg_attr(feature = "interface", derive(rust_state::RustState, korangar_interface::element::StateElement))]

@@ -258,6 +258,19 @@ pub enum NetworkEvent {
         index: InventoryIndex,
         amount: u16,
     },
+    /// Server acknowledged item use. Updates inventory amount.
+    UseItemAcknowledged {
+        index: InventoryIndex,
+        amount: u16,
+        success: bool,
+    },
+    /// An item triggered a skill that needs targeting.
+    ItemSkill {
+        skill_id: SkillId,
+        skill_type: SkillType,
+        skill_level: SkillLevel,
+        attack_range: AttackRange,
+    },
     AttackFailed {
         target_entity_id: EntityId,
         target_position: TilePosition,
