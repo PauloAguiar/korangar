@@ -242,15 +242,15 @@ impl AsyncLoader {
         ShopItem { metadata, ..item }
     }
 
-    pub fn request_learnable_skill_load(&self, job_id: JobId, skill_id: SkillId, client_tick: ClientTick) -> LearnableSkill {
-        let skill_information = self.library.get::<SkillListInformation>(skill_id);
-        let skill_requirements = self.library.get::<SkillListRequirements>(SkillListKey::with_job(job_id, skill_id));
+    pub fn request_learnable_skill_load(&self, job_id: JobId, skill_id: SkillId, client_tick: ClientTick) -> Option<LearnableSkill> {
+        let skill_information = self.library.try_get::<SkillListInformation>(skill_id)?;
+        let skill_requirements = self.library.try_get::<SkillListRequirements>(SkillListKey::with_job(job_id, skill_id))?;
 
         let path = format!("아이템\\{}", skill_information.file_name);
         let sprite = self.request_skill_sprite_load(skill_id, &path);
         let actions = self.request_skill_actions_load(skill_id, &path);
 
-        LearnableSkill {
+        Some(LearnableSkill {
             skill_id,
             maximum_level: skill_information.maximum_level,
             file_name: skill_information.file_name.clone(),
@@ -262,7 +262,7 @@ impl AsyncLoader {
             sprite,
             actions,
             animation_state: SpriteAnimationState::new(client_tick),
-        }
+        })
     }
 
     pub fn request_map_load(&self, map_name: String, position: Option<TilePosition>) {
@@ -301,7 +301,10 @@ impl AsyncLoader {
                 let skills = HashMap::from_iter(
                     tab.skills
                         .iter()
-                        .map(|(slot, skill_id)| (*slot, self.request_learnable_skill_load(job_id, *skill_id, client_tick))),
+                        .filter_map(|(slot, skill_id)| {
+                            self.request_learnable_skill_load(job_id, *skill_id, client_tick)
+                                .map(|skill| (*slot, skill))
+                        }),
                 );
 
                 SkillTabLayout { name, skills }

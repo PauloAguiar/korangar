@@ -27,7 +27,7 @@ use korangar_networking::{MessageColor, SellItem, ShopItem};
 use localization::Localization;
 #[cfg(feature = "debug")]
 use ragnarok_formats::map::{EffectSource, LightSource, MapData, SoundSource};
-use ragnarok_packets::{CharacterId, CharacterServerInformation, Friend};
+use ragnarok_packets::{CharacterId, CharacterServerInformation, EntityId, Friend, SkillId, SkillLevel};
 #[cfg(feature = "debug")]
 use rust_state::{ManuallyAssertExt, VecIndexExt};
 use rust_state::{Path, PathExt, RustState, Selector};
@@ -80,7 +80,37 @@ impl ChatMessage {
     }
 }
 
-// BufferedAction removed -- now in korangar_simulation::sim_thread::BufferedAction.
+// BufferedAction for attack/pickup moved to korangar_simulation::sim_thread::BufferedAction.
+// This BufferedAction stays on the main thread for skill targeting UI state (cursor changes, etc.).
+
+#[derive(Debug, Clone, Copy, RustState, StateElement)]
+pub enum BufferedAction {
+    AttackEntity { entity_id: EntityId },
+    PickUpItem { entity_id: EntityId },
+    SkillTargetEntity {
+        skill_id: SkillId,
+        skill_level: SkillLevel,
+        fallback_self_cast: bool,
+    },
+    SkillTargetGround {
+        skill_id: SkillId,
+        skill_level: SkillLevel,
+    },
+}
+
+impl BufferedAction {
+    pub fn is_attack_entity(&self, entity_id: EntityId) -> bool {
+        matches!(self, BufferedAction::AttackEntity { entity_id: buffered_entity_id } if *buffered_entity_id == entity_id)
+    }
+
+    pub fn is_pick_up_item(&self, entity_id: EntityId) -> bool {
+        matches!(self, BufferedAction::PickUpItem { entity_id: buffered_entity_id } if *buffered_entity_id == entity_id)
+    }
+
+    pub fn is_skill_targeting(&self) -> bool {
+        matches!(self, BufferedAction::SkillTargetEntity { .. } | BufferedAction::SkillTargetGround { .. })
+    }
+}
 
 // GameplayState removed -- fields flattened into ClientState.
 
@@ -128,6 +158,9 @@ pub struct ClientState {
     pub inventory: Inventory,
     /// Player skill tree.
     pub skill_tree: SkillTree,
+    /// Buffered action for skill targeting mode. When set to a skill target
+    /// variant, the cursor changes and the next click resolves the skill.
+    pub buffered_action: Option<BufferedAction>,
 
     /// List of all available character servers.
     pub character_servers: Vec<CharacterServerInformation>,
@@ -366,6 +399,7 @@ impl ClientState {
             hotbar,
             inventory,
             skill_tree,
+            buffered_action: None,
             character_servers,
             character_slots,
             currently_deleting,

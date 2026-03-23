@@ -181,6 +181,12 @@ pub enum InputEvent {
         /// Slot of the hotbar that the skill is bound to.
         slot: HotbarSlot,
     },
+    /// Resolve a pending skill target (left-click during skill targeting).
+    ResolveSkillTarget {
+        mouse_target: crate::graphics::PickerTarget,
+    },
+    /// Cancel skill targeting (right-click or Escape during skill targeting).
+    CancelSkillTarget,
     /// Add a new friend.
     AddFriend {
         /// Name of the character to befriend.

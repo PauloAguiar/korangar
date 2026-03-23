@@ -84,7 +84,7 @@ use state::inventory::InventoryPathExt;
 use state::localization::Localization;
 use state::skills::SkillTreePathExt;
 use state::theme::{CursorThemePathExt, IndicatorThemePathExt, InterfaceThemePathExt, WorldThemePathExt};
-use state::{ClientState, ClientStatePathExt, client_state, this_entity, this_player};
+use state::{BufferedAction, ClientState, ClientStatePathExt, client_state, this_entity, this_player};
 #[cfg(feature = "debug")]
 use wgpu::Device;
 use wgpu::util::initialize_adapter_from_env_or_default;
@@ -1213,11 +1213,13 @@ impl Client {
                     match hotkey {
                         HotkeyState::Bound(hotkey) => {
                             let skill_id = SkillId(hotkey.item_or_skill_id as u16);
-                            let mut skill = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick);
-                            skill.maximum_level.0 = hotkey.quantity_or_skill_level;
-                            self.client_state
-                                .follow_mut(client_state()).hotbar
-                                .set_slot(HotbarSlot(index as u16), skill);
+
+                            if let Some(mut skill) = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick) {
+                                skill.maximum_level.0 = hotkey.quantity_or_skill_level;
+                                self.client_state
+                                    .follow_mut(client_state()).hotbar
+                                    .set_slot(HotbarSlot(index as u16), skill);
+                            }
                         }
                         HotkeyState::Unbound => self
                             .client_state
@@ -2063,9 +2065,13 @@ impl Client {
 
                     let is_interface_hovered = interface_frame.is_interface_hovered();
 
+                    let is_skill_targeting = self.client_state.follow(client_state()).buffered_action
+                        .is_some_and(|ba| ba.is_skill_targeting());
+
                     let cursor_state = match input_report.mouse_target {
                         _ if is_rotating_camera => MouseCursorState::RotateCamera,
                         _ if is_grabbing => MouseCursorState::GrabResource,
+                        _ if is_skill_targeting && !is_interface_hovered => MouseCursorState::Skill,
                         PickerTarget::Entity(entity_id) if !is_interface_hovered => {
                             if self
                                 .client_state
@@ -2093,7 +2099,15 @@ impl Client {
                     self.mouse_cursor.set_state(cursor_state, client_tick);
 
                     if let Some(mouse_button) = input_report.mouse_click {
-                        if is_interface_hovered {
+                        if is_skill_targeting && !is_interface_hovered {
+                            if mouse_button == MouseButton::Left {
+                                self.input_event_buffer.push(InputEvent::ResolveSkillTarget {
+                                    mouse_target: input_report.mouse_target,
+                                });
+                            } else if mouse_button == MouseButton::Right {
+                                self.input_event_buffer.push(InputEvent::CancelSkillTarget);
+                            }
+                        } else if is_interface_hovered {
                             interface_frame.click(&self.client_state, mouse_button);
                         } else {
                             interface_frame.unfocus();
@@ -2137,6 +2151,7 @@ impl Client {
                     } else if let Some(last_destination) = last_walking_destination
                         && let PickerTarget::Tile { x, y } = input_report.mouse_target
                         && input_report.left_mouse_button_down
+                        && !is_skill_targeting
                     {
                         let destination = TilePosition { x, y };
 
@@ -3241,7 +3256,15 @@ impl Client {
                         }
                     }
                 }
-                InputEvent::CloseTopWindow => self.interface.close_top_window(&self.client_state),
+                InputEvent::CloseTopWindow => {
+                    if self.client_state.follow(client_state()).buffered_action
+                        .is_some_and(|ba| ba.is_skill_targeting())
+                    {
+                        self.client_state.follow_mut(client_state()).buffered_action = None;
+                    } else {
+                        self.interface.close_top_window(&self.client_state);
+                    }
+                }
                 InputEvent::ToggleShowInterface => self.show_interface = !self.show_interface,
                 InputEvent::SelectCharacter { slot } => {
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::SelectCharacter(slot)));
@@ -3432,56 +3455,37 @@ impl Client {
                                         && learned_skill.skill_level.0 >= learnable_skill.maximum_level.0
                                 })
                     {
+                        let skill_id = learnable_skill.skill_id;
+                        let skill_level = learnable_skill.maximum_level;
+
                         match learned_skill.skill_type {
                             SkillType::Passive => {}
-                            SkillType::Attack => {
-                                if let PickerTarget::Entity(entity_id) = input_report.mouse_target {
-                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastSkill {
-                                        skill_id: learnable_skill.skill_id,
-                                        skill_level: learnable_skill.maximum_level,
-                                        target_id: entity_id,
-                                    }));
-                                }
-                            }
-                            SkillType::Ground | SkillType::Trap => {
-                                if let PickerTarget::Tile { x, y } = input_report.mouse_target {
-                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastGroundSkill {
-                                        skill_id: learnable_skill.skill_id,
-                                        skill_level: learnable_skill.maximum_level,
-                                        target_position: TilePosition { x, y },
-                                    }));
-                                }
-                            }
-                            SkillType::SelfCast => match learnable_skill.skill_id == ROLLING_CUTTER_ID {
-                                true => {
+                            SkillType::SelfCast => {
+                                if skill_id == ROLLING_CUTTER_ID {
                                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastChannelingSkill {
-                                        skill_id: learnable_skill.skill_id,
-                                        skill_level: learnable_skill.maximum_level,
+                                        skill_id,
+                                        skill_level,
                                         target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                    }));
-                                }
-                                false => {
-                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastSkill {
-                                        skill_id: learnable_skill.skill_id,
-                                        skill_level: learnable_skill.maximum_level,
-                                        target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                    }));
-                                }
-                            },
-                            SkillType::Support => {
-                                if let PickerTarget::Entity(entity_id) = input_report.mouse_target {
-                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastSkill {
-                                        skill_id: learnable_skill.skill_id,
-                                        skill_level: learnable_skill.maximum_level,
-                                        target_id: entity_id,
                                     }));
                                 } else {
                                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastSkill {
-                                        skill_id: learnable_skill.skill_id,
-                                        skill_level: learnable_skill.maximum_level,
+                                        skill_id,
+                                        skill_level,
                                         target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
                                     }));
                                 }
+                            }
+                            SkillType::Attack => {
+                                self.client_state.follow_mut(client_state()).buffered_action =
+                                    Some(BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast: false });
+                            }
+                            SkillType::Support => {
+                                self.client_state.follow_mut(client_state()).buffered_action =
+                                    Some(BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast: true });
+                            }
+                            SkillType::Ground | SkillType::Trap => {
+                                self.client_state.follow_mut(client_state()).buffered_action =
+                                    Some(BufferedAction::SkillTargetGround { skill_id, skill_level });
                             }
                         }
                     }
@@ -3491,6 +3495,56 @@ impl Client {
                         && skill.skill_id == ROLLING_CUTTER_ID
                     {
                         self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::StopChannelingSkill(skill.skill_id)));
+                    }
+                }
+                InputEvent::ResolveSkillTarget { mouse_target } => {
+                    let buffered_action = self.client_state.follow_mut(client_state()).buffered_action.take();
+                    if let Some(action) = buffered_action {
+                        match action {
+                            BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast } => {
+                                match mouse_target {
+                                    PickerTarget::Entity(entity_id) => {
+                                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastSkill {
+                                            skill_id,
+                                            skill_level,
+                                            target_id: entity_id,
+                                        }));
+                                    }
+                                    _ if fallback_self_cast => {
+                                        let self_id = self.client_state.follow(this_entity().manually_asserted()).get_entity_id();
+                                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastSkill {
+                                            skill_id,
+                                            skill_level,
+                                            target_id: self_id,
+                                        }));
+                                    }
+                                    _ => {
+                                        // No valid target, keep targeting active.
+                                        self.client_state.follow_mut(client_state()).buffered_action = Some(action);
+                                    }
+                                }
+                            }
+                            BufferedAction::SkillTargetGround { skill_id, skill_level } => {
+                                if let PickerTarget::Tile { x, y } = mouse_target {
+                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastGroundSkill {
+                                        skill_id,
+                                        skill_level,
+                                        target_position: TilePosition { x, y },
+                                    }));
+                                } else {
+                                    // No valid target, keep targeting active.
+                                    self.client_state.follow_mut(client_state()).buffered_action = Some(action);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                InputEvent::CancelSkillTarget => {
+                    if self.client_state.follow(client_state()).buffered_action
+                        .is_some_and(|ba| ba.is_skill_targeting())
+                    {
+                        self.client_state.follow_mut(client_state()).buffered_action = None;
                     }
                 }
                 InputEvent::AddFriend { character_name } => {

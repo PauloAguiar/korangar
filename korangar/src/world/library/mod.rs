@@ -61,6 +61,11 @@ impl Library {
     pub fn get<T: Table>(&self, key: T::Key<'_>) -> &T {
         T::get(self, key)
     }
+
+    #[inline(always)]
+    pub fn try_get<T: Table>(&self, key: T::Key<'_>) -> Option<&T> {
+        T::try_get(self, key)
+    }
 }
 
 /// Trait for compacting a hash map after it is completely populated.
