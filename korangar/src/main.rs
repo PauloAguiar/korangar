@@ -2071,7 +2071,7 @@ impl Client {
                     let cursor_state = match input_report.mouse_target {
                         _ if is_rotating_camera => MouseCursorState::RotateCamera,
                         _ if is_grabbing => MouseCursorState::GrabResource,
-                        _ if is_skill_targeting && !is_interface_hovered => MouseCursorState::Skill,
+                        _ if is_skill_targeting && !is_interface_hovered => MouseCursorState::TargetSkill,
                         PickerTarget::Entity(entity_id) if !is_interface_hovered => {
                             if self
                                 .client_state

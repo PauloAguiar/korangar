@@ -24,8 +24,8 @@ pub enum MouseCursorState {
     Warp = 7,
     NoAction = 8,
     Grab = 9,
-    Skill = 10,
-    Unsure2 = 11,
+    Unsure1 = 10,
+    TargetSkill = 11,
     WarpFast = 12,
     Unsure3 = 13,
     /// Not an orignial state, represented as part of this enum to make the API
