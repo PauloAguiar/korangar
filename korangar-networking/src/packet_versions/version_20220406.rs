@@ -502,7 +502,14 @@ where
         heal_amount: packet.heal_amount as usize,
     })?;
     packet_handler.register_noop::<DisplayPlayerHealEffect>()?;
-    packet_handler.register_noop::<StatusChangePacket>()?;
+    packet_handler.register(|packet: StatusChangePacket| NetworkEvent::StatusChange {
+        index: packet.index,
+        entity_id: packet.entity_id,
+        active: packet.state != 0,
+        duration_ms: packet.duration_in_milliseconds,
+        remaining_ms: packet.remaining_in_milliseconds,
+        values: packet.value,
+    })?;
     packet_handler.register_noop::<QuestNotificationPacket1>()?;
     packet_handler.register_noop::<HuntingQuestNotificationPacket>()?;
     packet_handler.register_noop::<HuntingQuestUpdateObjectivePacket>()?;
@@ -810,7 +817,11 @@ where
         character_id: packet.character_id,
     })?;
     packet_handler.register_noop::<PartyInvitePacket>()?;
-    packet_handler.register_noop::<StatusChangeSequencePacket>()?;
+    packet_handler.register(|packet: StatusChangeSequencePacket| NetworkEvent::StatusChangeSequence {
+        index: packet.index,
+        entity_id: EntityId(packet.id),
+        active: packet.state != 0,
+    })?;
     packet_handler.register_noop::<ReputationPacket>()?;
     packet_handler.register_noop::<ClanInfoPacket>()?;
     packet_handler.register_noop::<ClanOnlineCountPacket>()?;

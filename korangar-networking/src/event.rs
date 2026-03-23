@@ -239,6 +239,19 @@ pub enum NetworkEvent {
         rotate: u8,
         hotkeys: Vec<HotkeyState>,
     },
+    StatusChange {
+        index: u16,
+        entity_id: EntityId,
+        active: bool,
+        duration_ms: u32,
+        remaining_ms: u32,
+        values: [u32; 3],
+    },
+    StatusChangeSequence {
+        index: u16,
+        entity_id: EntityId,
+        active: bool,
+    },
     OpenShop {
         items: Vec<ShopItem<NoMetadata>>,
     },
