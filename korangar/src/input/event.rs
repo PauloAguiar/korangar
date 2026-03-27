@@ -89,6 +89,8 @@ pub enum InputEvent {
         /// Slot in which to create the new character.
         slot: usize,
     },
+    /// Cancel character creation and return to character selection.
+    CancelCharacterCreation,
     /// Create a new character.
     CreateCharacter {
         /// Slot in which to create the new character.

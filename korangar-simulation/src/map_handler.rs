@@ -19,21 +19,39 @@ impl SimulationState {
         event: NetworkEvent,
         notifications: &mut Vec<SimulationNotification>,
         forwarded: &mut Vec<NetworkEvent>,
-        outgoing: &mut Vec<NetworkCommand>,
+        net: &mut impl crate::network_command::NetworkSender,
     ) {
         // Session events: forward to main thread, clean up state if needed.
         match &event {
-            NetworkEvent::MapServerDisconnected { .. }
-            | NetworkEvent::LoggedOut => {
-                // Clean up simulation state. The thread loop will
-                // transition back to Lobby mode after seeing these.
+            NetworkEvent::LoggedOut => {
+                // Intentional logout: clean up map state, disconnect map server.
+                // The orchestrator will reconnect to the character server.
+                // Don't emit ChangeToLobby here -- wait until CharacterListReceived
+                // so the UI goes directly to character selection without flashing login.
                 self.entities.clear();
                 self.ready = false;
                 self.buffered_action = None;
                 self.collision_data = None;
                 self.ground_items.clear();
                 self.deferred_events.clear();
-                forwarded.push(event);
+                net.send(crate::NetworkCommand::DisconnectFromMapServer);
+                // Signal the orchestrator to transition to Lobby.
+                self.logged_out = true;
+                return;
+            }
+            NetworkEvent::MapServerDisconnected { reason } => {
+                // Clean up simulation state.
+                self.entities.clear();
+                self.ready = false;
+                self.buffered_action = None;
+                self.collision_data = None;
+                self.ground_items.clear();
+                self.deferred_events.clear();
+
+                if *reason != korangar_networking::DisconnectReason::ClosedByClient {
+                    // Unexpected disconnect: return to lobby.
+                    notifications.push(crate::SimulationNotification::ChangeToLobby);
+                }
                 return;
             }
             // Expected during char→map transition. Just forward.
@@ -247,7 +265,7 @@ impl SimulationState {
                         cd.as_ref(), player_position, target_position, attack_range,
                     ) {
                         if let Some(nearest_tile) = path.last() {
-                            outgoing.push(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
+                            net.send(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
                                 x: nearest_tile.x,
                                 y: nearest_tile.y,
                                 direction: ragnarok_packets::Direction::North,

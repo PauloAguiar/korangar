@@ -25,8 +25,8 @@ pub enum SimThreadCommand {
     SetCollisionData(Arc<MapCollisionData>),
 
     /// Add or update the player entity on the sim thread.
-    /// Sent when the player spawns on a map (after CharacterSelected + map load).
-    /// The player is always at index 0 in the entity list.
+    /// Sent when the player spawns on a map (after CharacterSelected + map
+    /// load). The player is always at index 0 in the entity list.
     SetPlayerEntity(SimEntityState),
 
     /// Update the client tick.
@@ -38,8 +38,9 @@ pub enum SimThreadCommand {
     ClearEntities,
 
     /// Signal that the map has loaded and all entity/collision data is current.
-    /// The sim thread processes this after SetCollisionData and SetPlayerEntity,
-    /// guaranteeing it has fresh data before producing output.
+    /// The sim thread processes this after SetCollisionData and
+    /// SetPlayerEntity, guaranteeing it has fresh data before producing
+    /// output.
     MapReady,
 
     /// Request to pick up a ground item. The sim thread checks distance,
@@ -75,7 +76,8 @@ pub struct SimThreadOutput {
     /// until the next MapReady.
     pub ready: bool,
     /// Network events drained from the networking system this tick.
-    /// The main thread processes these instead of calling get_events() directly.
+    /// The main thread processes these instead of calling get_events()
+    /// directly.
     pub network_events: Vec<NetworkEvent>,
     /// Whether the map server connection is active. Used by the main thread
     /// to decide whether a character server disconnect should return to login.
@@ -116,7 +118,8 @@ impl Default for SimThreadOutput {
 /// Handle to the simulation thread. Owned by the main thread.
 pub struct SimThreadHandle {
     command_sender: mpsc::Sender<SimThreadCommand>,
-    shared_state: crate::shared_state::SharedGameStateHandle,
+    shared_game_state: crate::shared_state::SharedGameStateHandle,
+    shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
     join_handle: Option<thread::JoinHandle<()>>,
     shutdown: Arc<AtomicBool>,
 }
@@ -127,7 +130,8 @@ impl SimThreadHandle {
         tick_rate: u32,
         networking_system: NetworkingSystem<Callback>,
         network_event_buffer: NetworkEventBuffer,
-        shared_state: crate::shared_state::SharedGameStateHandle,
+        shared_game_state: crate::shared_state::SharedGameStateHandle,
+        shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
     ) -> Self
     where
         Callback: PacketCallback + Send + 'static,
@@ -136,7 +140,8 @@ impl SimThreadHandle {
         let shutdown = Arc::new(AtomicBool::new(false));
 
         let thread_shutdown = shutdown.clone();
-        let thread_shared = shared_state.clone();
+        let thread_game = shared_game_state.clone();
+        let thread_lobby = shared_lobby_state.clone();
         let tick_duration = Duration::from_micros(1_000_000 / tick_rate as u64);
 
         let join_handle = thread::Builder::new()
@@ -148,14 +153,16 @@ impl SimThreadHandle {
                     tick_duration,
                     networking_system,
                     network_event_buffer,
-                    thread_shared,
+                    thread_game,
+                    thread_lobby,
                 );
             })
             .expect("failed to spawn simulation thread");
 
         Self {
             command_sender,
-            shared_state,
+            shared_game_state,
+            shared_lobby_state,
             join_handle: Some(join_handle),
             shutdown,
         }
@@ -166,10 +173,10 @@ impl SimThreadHandle {
         let _ = self.command_sender.send(command);
     }
 
-    /// Read the latest simulation output from shared state.
-    /// Queues (network_events, notifications) are drained so they're only processed once.
+    /// Read the latest game (map) output from shared state.
+    /// Queues (forwarded_events, notifications) are drained.
     pub fn read_output(&self) -> SimThreadOutput {
-        let mut shared = self.shared_state.write().unwrap();
+        let mut shared = self.shared_game_state.write().unwrap();
         SimThreadOutput {
             entity_states: shared.entity_states.clone(),
             tick: shared.tick,
@@ -179,6 +186,16 @@ impl SimThreadHandle {
             buffered_target: shared.buffered_target,
             notifications: std::mem::take(&mut shared.notifications),
         }
+    }
+
+    /// Read and drain lobby notifications.
+    pub fn read_lobby_notifications(&self) -> Vec<crate::notification::SimulationNotification> {
+        std::mem::take(&mut self.shared_lobby_state.write().unwrap().notifications)
+    }
+
+    /// Read current lobby state.
+    pub fn lobby_state(&self) -> LobbyState {
+        self.shared_lobby_state.read().unwrap().lobby.clone()
     }
 
     /// Shut down the simulation thread and wait for it to finish.
@@ -199,6 +216,7 @@ impl Drop for SimThreadHandle {
 
 /// Connection lifecycle states before entering the map.
 /// Each state holds the data relevant to that phase.
+#[derive(Clone)]
 pub enum LobbyState {
     /// Nothing connected. Waiting for user to click login.
     Disconnected,
@@ -227,54 +245,118 @@ pub enum SimMode {
 /// Orchestrates mode switching and event routing. Owns the current mode
 /// and shared state. The real thread calls `pump()` each iteration;
 /// tests call it directly for deterministic control.
+/// Saved connection credentials for reconnecting to character server after
+/// logout.
+#[derive(Clone)]
+pub struct SavedConnection {
+    pub packet_version: korangar_networking::SupportedPacketVersion,
+    pub login_data: korangar_networking::LoginServerLoginData,
+    pub character_server: ragnarok_packets::CharacterServerInformation,
+}
+
 pub struct SimOrchestrator {
     pub mode: SimMode,
-    shared_state: crate::shared_state::SharedGameStateHandle,
+    shared_game_state: crate::shared_state::SharedGameStateHandle,
+    shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
+    /// Saved from the last successful login, used to reconnect on logout.
+    pub saved_connection: Option<SavedConnection>,
 }
 
 impl SimOrchestrator {
-    pub fn new(shared_state: crate::shared_state::SharedGameStateHandle) -> Self {
+    pub fn new(
+        shared_game_state: crate::shared_state::SharedGameStateHandle,
+        shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
+    ) -> Self {
         Self {
             mode: SimMode::Lobby(LobbyState::Disconnected),
-            shared_state,
+            shared_game_state,
+            shared_lobby_state,
+            saved_connection: None,
         }
     }
 
-    pub fn shared_state(&self) -> &crate::shared_state::SharedGameStateHandle {
-        &self.shared_state
+    pub fn shared_game_state(&self) -> &crate::shared_state::SharedGameStateHandle {
+        &self.shared_game_state
     }
 
-    /// Execute one iteration: process events, update state, write to shared state.
-    /// Returns only outgoing network commands (packets to send to the server).
-    /// Everything else is written to SharedGameState for the main thread to read.
+    pub fn shared_lobby_state(&self) -> &crate::shared_state::SharedLobbyStateHandle {
+        &self.shared_lobby_state
+    }
+
+    /// Execute one iteration: process events, update state, write to shared
+    /// state. Returns only outgoing network commands (packets to send to
+    /// the server). Everything else is written to SharedGameState for the
+    /// main thread to read.
     pub fn pump(
         &mut self,
         commands: Vec<SimThreadCommand>,
         network_events: Vec<NetworkEvent>,
-    ) -> Vec<crate::network_command::NetworkCommand> {
+        net: &mut impl crate::network_command::NetworkSender,
+    ) {
         match &mut self.mode {
             SimMode::Lobby(lobby_state) => {
+                use crate::notification::SimulationNotification;
                 let mut transition_to_map = false;
+
+                let mut lobby_shared = self.shared_lobby_state.write().unwrap();
+
+                // Process commands -- Network commands must be executed in all modes.
+                for cmd in commands {
+                    if let SimThreadCommand::Network(net_cmd) = cmd {
+                        // Save connection data for reconnecting after logout.
+                        if let crate::NetworkCommand::ConnectToCharacterServer {
+                            packet_version,
+                            login_data,
+                            server,
+                        } = &net_cmd
+                        {
+                            self.saved_connection = Some(SavedConnection {
+                                packet_version: *packet_version,
+                                login_data: *login_data,
+                                character_server: server.clone(),
+                            });
+                        }
+                        net.send(net_cmd);
+                    }
+                }
 
                 for event in network_events {
                     match event {
-                        NetworkEvent::LoginServerConnected { login_data, character_servers } => {
+                        NetworkEvent::LoginServerConnected {
+                            login_data,
+                            character_servers,
+                        } => {
                             *lobby_state = LobbyState::LoginServer {
                                 login_data,
                                 character_servers,
                             };
+                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
                         }
-                        NetworkEvent::LoginServerDisconnected { .. }
-                        | NetworkEvent::LoginServerConnectionFailed { .. } => {
+                        NetworkEvent::LoginServerConnectionFailed { message, .. } => {
                             *lobby_state = LobbyState::Disconnected;
+                            lobby_shared.notifications.push(SimulationNotification::ShowError {
+                                message: message.to_owned(),
+                            });
+                        }
+                        NetworkEvent::LoginServerDisconnected { reason } => {
+                            if reason != korangar_networking::DisconnectReason::ClosedByClient {
+                                *lobby_state = LobbyState::Disconnected;
+                                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                            }
                         }
                         NetworkEvent::CharacterServerConnected { normal_slot_count } => {
-                            // Carry login_data forward from LoginServer state.
+                            // Get login_data from either LoginServer state (normal flow)
+                            // or saved_connection (reconnect after game logout).
                             let login_data = match std::mem::replace(lobby_state, LobbyState::Disconnected) {
                                 LobbyState::LoginServer { login_data, .. } => login_data,
                                 other => {
                                     *lobby_state = other;
-                                    continue;
+                                    // Reconnect after logout: use saved credentials.
+                                    if let Some(conn) = &self.saved_connection {
+                                        conn.login_data
+                                    } else {
+                                        continue;
+                                    }
                                 }
                             };
                             *lobby_state = LobbyState::CharacterServer {
@@ -282,67 +364,136 @@ impl SimOrchestrator {
                                 characters: Vec::new(),
                                 normal_slot_count: normal_slot_count as usize,
                             };
+                            // The sim thread requests the character list itself.
+                            // Don't emit LobbyStateChanged yet -- wait for CharacterList
+                            // to arrive so the UI opens with characters already populated
+                            // (avoids a visible flicker of an empty selection screen).
+                            net.send(crate::network_command::NetworkCommand::RequestCharacterList);
                         }
-                        NetworkEvent::CharacterServerDisconnected { .. }
-                        | NetworkEvent::CharacterServerConnectionFailed { .. } => {
-                            // Back to login server -- but we lost the login_data.
-                            // The main thread will need to reconnect.
+                        NetworkEvent::CharacterServerConnectionFailed { message, .. } => {
                             *lobby_state = LobbyState::Disconnected;
+                            lobby_shared.notifications.push(SimulationNotification::ShowError {
+                                message: message.to_owned(),
+                            });
+                        }
+                        NetworkEvent::CharacterServerDisconnected { reason } => {
+                            *lobby_state = LobbyState::Disconnected;
+                            if reason == korangar_networking::DisconnectReason::ClosedByClient {
+                                // Intentional disconnect (user clicked Back on char screen).
+                                // Disconnect from login server too and show login screen.
+                                net.send(crate::network_command::NetworkCommand::DisconnectFromLoginServer);
+                                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                            } else {
+                                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                            }
+                        }
+                        NetworkEvent::AccountId { .. } => {
+                            // Ignored.
                         }
                         NetworkEvent::CharacterList { characters } => {
                             if let LobbyState::CharacterServer { characters: chars, .. } = lobby_state {
                                 *chars = characters;
                             }
+                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
                         }
                         NetworkEvent::CharacterCreated { character_information } => {
                             if let LobbyState::CharacterServer { characters, .. } = lobby_state {
                                 characters.push(character_information);
                             }
+                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
                         }
-                        NetworkEvent::CharacterDeleted
-                        | NetworkEvent::CharacterDeletionFailed { .. }
-                        | NetworkEvent::CharacterSlotSwitched
-                        | NetworkEvent::CharacterSlotSwitchFailed => {
-                            // These modify the character list. Forward to main
-                            // thread which tracks deletion state. The sim will
-                            // get an updated CharacterList from the server.
-                            self.shared_state.write().unwrap().forwarded_events.push(event);
+                        NetworkEvent::CharacterCreationFailed { message, .. } => {
+                            lobby_shared.notifications.push(SimulationNotification::ShowError {
+                                message: message.to_owned(),
+                            });
                         }
-                        NetworkEvent::CharacterSelected { .. } => {
-                            transition_to_map = true;
+                        NetworkEvent::CharacterSelectionFailed { message, .. } => {
+                            lobby_shared.notifications.push(SimulationNotification::ShowError {
+                                message: message.to_owned(),
+                            });
                         }
-                        // Errors and other events: forward to main thread for UI.
-                        other => {
-                            self.shared_state.write().unwrap().forwarded_events.push(other);
+                        NetworkEvent::CharacterDeleted => {
+                            // TODO: Track which character is being deleted in LobbyState
+                            // and remove it here. For now just notify the UI.
+                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
                         }
+                        NetworkEvent::CharacterDeletionFailed { message, .. } => {
+                            lobby_shared.notifications.push(SimulationNotification::ShowError {
+                                message: message.to_owned(),
+                            });
+                        }
+                        NetworkEvent::CharacterSlotSwitched => {
+                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                        }
+                        NetworkEvent::CharacterSlotSwitchFailed => {
+                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                        }
+                        NetworkEvent::CharacterSelected {
+                            login_data: char_login_data,
+                        } => {
+                            if let LobbyState::CharacterServer {
+                                login_data: login_server_data,
+                                characters,
+                                ..
+                            } = lobby_state
+                            {
+                                let login_server_data = *login_server_data;
+                                net.send(crate::network_command::NetworkCommand::DisconnectFromCharacterServer);
+                                net.send(crate::network_command::NetworkCommand::ConnectToMapServer {
+                                    packet_version: korangar_networking::SupportedPacketVersion::_20220406,
+                                    login_server_login_data: login_server_data,
+                                    character_server_login_data: char_login_data,
+                                });
+                                net.send(crate::network_command::NetworkCommand::RequestClientTick);
+
+                                if let Some(char_info) = characters.iter().find(|c| c.character_id == char_login_data.character_id).cloned() {
+                                    lobby_shared.notifications.push(SimulationNotification::ChangeToMap {
+                                        login_data: char_login_data,
+                                        character_information: char_info,
+                                        login_server_login_data: login_server_data,
+                                    });
+                                }
+
+                                transition_to_map = true;
+                            }
+                        }
+                        // Timer sync.
+                        NetworkEvent::UpdateClientTick { .. } => {}
+                        // Anything else in lobby is unexpected -- ignore.
+                        _other => {}
                     }
                 }
 
-                // Write lobby state to shared state for UI to read.
-                {
-                    let mut shared = self.shared_state.write().unwrap();
-                    shared.ready = false;
-                    shared.entity_states.clear();
-                }
+                lobby_shared.lobby = lobby_state.clone();
+                drop(lobby_shared);
 
                 if transition_to_map {
-                    self.mode = SimMode::Map(
-                        crate::simulation_state::SimulationState::new(self.shared_state.clone()),
-                    );
+                    self.mode = SimMode::Map(crate::simulation_state::SimulationState::new(self.shared_game_state.clone()));
                 }
 
-                Vec::new()
             }
             SimMode::Map(state) => {
-                let result = state.tick(commands, network_events);
+                // Send Network commands immediately (no queuing).
+                let mut sim_commands = Vec::new();
+                for cmd in commands {
+                    match cmd {
+                        SimThreadCommand::Network(net_cmd) => {
+                            net.send(net_cmd);
+                        }
+                        other => sim_commands.push(other),
+                    }
+                }
 
-                let return_to_lobby = result.forwarded_events.iter().any(|e| {
-                    matches!(e, NetworkEvent::MapServerDisconnected { .. } | NetworkEvent::LoggedOut)
-                });
+                let result = state.tick(sim_commands, network_events, net);
 
-                // Write all output to shared state.
+                let return_to_lobby = state.logged_out
+                    || result
+                        .notifications
+                        .iter()
+                        .any(|n| matches!(n, crate::SimulationNotification::ChangeToLobby));
+                // Write all output to shared game state.
                 {
-                    let mut shared = self.shared_state.write().unwrap();
+                    let mut shared = self.shared_game_state.write().unwrap();
                     shared.entity_states = result.entity_states;
                     shared.ready = result.ready;
                     shared.tick = state.current_tick.0;
@@ -352,10 +503,27 @@ impl SimOrchestrator {
                 }
 
                 if return_to_lobby {
-                    self.mode = SimMode::Lobby(LobbyState::Disconnected);
-                }
+                    {
+                        let mut shared = self.shared_game_state.write().unwrap();
+                        shared.notifications.push(crate::SimulationNotification::ChangeToLobby);
+                    }
 
-                result.outgoing_commands
+                    // Reconnect to character server if we have saved credentials.
+                    if let Some(conn) = &self.saved_connection {
+                        let conn = conn.clone();
+                        net.send(crate::NetworkCommand::DisconnectFromMapServer);
+                        net.send(crate::NetworkCommand::ConnectToCharacterServer {
+                            packet_version: conn.packet_version,
+                            login_data: conn.login_data,
+                            server: conn.character_server,
+                        });
+                    }
+                    self.mode = SimMode::Lobby(LobbyState::Disconnected);
+                    *self.shared_lobby_state.write().unwrap() = crate::shared_state::SharedLobbyState {
+                        lobby: LobbyState::Disconnected,
+                        notifications: Vec::new(),
+                    };
+                }
             }
         }
     }
@@ -367,11 +535,22 @@ fn sim_thread_main<Callback>(
     tick_duration: Duration,
     mut networking_system: NetworkingSystem<Callback>,
     mut network_event_buffer: NetworkEventBuffer,
-    shared_state: crate::shared_state::SharedGameStateHandle,
+    shared_game_state: crate::shared_state::SharedGameStateHandle,
+    shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
 ) where
     Callback: PacketCallback + Send,
 {
-    let mut orchestrator = SimOrchestrator::new(shared_state);
+    struct RealNetworkSender<'a, C: PacketCallback + Send> {
+        networking_system: &'a mut NetworkingSystem<C>,
+    }
+
+    impl<C: PacketCallback + Send> crate::network_command::NetworkSender for RealNetworkSender<'_, C> {
+        fn send(&mut self, command: crate::network_command::NetworkCommand) {
+            execute_network_command(self.networking_system, command);
+        }
+    }
+
+    let mut orchestrator = SimOrchestrator::new(shared_game_state, shared_lobby_state);
 
     loop {
         let tick_start = Instant::now();
@@ -384,29 +563,21 @@ fn sim_thread_main<Callback>(
         networking_system.get_events(&mut network_event_buffer);
         let network_events: Vec<NetworkEvent> = network_event_buffer.drain().collect();
 
-        // Drain commands. Network commands go directly to the networking system;
-        // everything else goes to the orchestrator.
-        let mut sim_commands = Vec::new();
+        // Drain all commands.
+        let mut all_commands = Vec::new();
         while let Ok(command) = commands.try_recv() {
-            match command {
-                SimThreadCommand::Network(net_cmd) => {
-                    execute_network_command(&mut networking_system, net_cmd);
-                }
-                SimThreadCommand::Shutdown => return,
-                other => sim_commands.push(other),
+            if matches!(command, SimThreadCommand::Shutdown) {
+                return;
             }
+            all_commands.push(command);
         }
 
-        let outgoing_commands = orchestrator.pump(sim_commands, network_events);
-
-        // Execute outgoing network commands (e.g. buffered attack fires).
-        for cmd in outgoing_commands {
-            execute_network_command(&mut networking_system, cmd);
-        }
+        let mut sender = RealNetworkSender { networking_system: &mut networking_system };
+        orchestrator.pump(all_commands, network_events, &mut sender);
 
         // Update connection status in shared state.
         {
-            let mut shared = orchestrator.shared_state().write().unwrap();
+            let mut shared = orchestrator.shared_game_state().write().unwrap();
             shared.is_map_server_connected = networking_system.is_map_server_connected();
         }
 
@@ -419,46 +590,89 @@ fn sim_thread_main<Callback>(
 }
 
 /// Execute a network command on the networking system.
-fn execute_network_command<Callback>(
-    net: &mut NetworkingSystem<Callback>,
-    command: NetworkCommand,
-) where
+fn execute_network_command<Callback>(net: &mut NetworkingSystem<Callback>, command: NetworkCommand)
+where
     Callback: PacketCallback + Send,
 {
     match command {
-        NetworkCommand::PlayerMove(position) => { let _ = net.player_move(position); }
-        NetworkCommand::PlayerAttack(entity_id) => { let _ = net.player_attack(entity_id); }
-        NetworkCommand::PlayerContinuousAttack(entity_id) => { let _ = net.player_continuous_attack(entity_id); }
-        NetworkCommand::PickUpItem(entity_id) => { let _ = net.pick_up_item(entity_id); }
-        NetworkCommand::CastSkill { skill_id, skill_level, target_id } => {
+        NetworkCommand::PlayerMove(position) => {
+            let _ = net.player_move(position);
+        }
+        NetworkCommand::PlayerAttack(entity_id) => {
+            let _ = net.player_attack(entity_id);
+        }
+        NetworkCommand::PlayerContinuousAttack(entity_id) => {
+            let _ = net.player_continuous_attack(entity_id);
+        }
+        NetworkCommand::PickUpItem(entity_id) => {
+            let _ = net.pick_up_item(entity_id);
+        }
+        NetworkCommand::CastSkill {
+            skill_id,
+            skill_level,
+            target_id,
+        } => {
             let _ = net.cast_skill(skill_id, skill_level, target_id);
         }
-        NetworkCommand::CastGroundSkill { skill_id, skill_level, target_position } => {
+        NetworkCommand::CastGroundSkill {
+            skill_id,
+            skill_level,
+            target_position,
+        } => {
             let _ = net.cast_ground_skill(skill_id, skill_level, target_position);
         }
-        NetworkCommand::CastChannelingSkill { skill_id, skill_level, target_id } => {
+        NetworkCommand::CastChannelingSkill {
+            skill_id,
+            skill_level,
+            target_id,
+        } => {
             let _ = net.cast_channeling_skill(skill_id, skill_level, target_id);
         }
-        NetworkCommand::StopChannelingSkill(skill_id) => { let _ = net.stop_channeling_skill(skill_id); }
-        NetworkCommand::RequestItemEquip { item_index, equip_position } => {
+        NetworkCommand::StopChannelingSkill(skill_id) => {
+            let _ = net.stop_channeling_skill(skill_id);
+        }
+        NetworkCommand::RequestItemEquip {
+            item_index,
+            equip_position,
+        } => {
             let _ = net.request_item_equip(item_index, equip_position);
         }
-        NetworkCommand::RequestItemUnequip(item_index) => { let _ = net.request_item_unequip(item_index); }
-        NetworkCommand::RequestStatUp(stat_type) => { let _ = net.request_stat_up(stat_type); }
-        NetworkCommand::LevelUpSkill(skill_id) => { let _ = net.level_up_skill(skill_id); }
-        NetworkCommand::StartDialog(npc_id) => { let _ = net.start_dialog(npc_id); }
-        NetworkCommand::NextDialog(npc_id) => { let _ = net.next_dialog(npc_id); }
-        NetworkCommand::CloseDialog(npc_id) => { let _ = net.close_dialog(npc_id); }
+        NetworkCommand::RequestItemUnequip(item_index) => {
+            let _ = net.request_item_unequip(item_index);
+        }
+        NetworkCommand::RequestStatUp(stat_type) => {
+            let _ = net.request_stat_up(stat_type);
+        }
+        NetworkCommand::LevelUpSkill(skill_id) => {
+            let _ = net.level_up_skill(skill_id);
+        }
+        NetworkCommand::StartDialog(npc_id) => {
+            let _ = net.start_dialog(npc_id);
+        }
+        NetworkCommand::NextDialog(npc_id) => {
+            let _ = net.next_dialog(npc_id);
+        }
+        NetworkCommand::CloseDialog(npc_id) => {
+            let _ = net.close_dialog(npc_id);
+        }
         NetworkCommand::ChooseDialogOption { npc_id, option } => {
             let _ = net.choose_dialog_option(npc_id, option);
         }
         NetworkCommand::SelectBuyOrSell { shop_id, buy_or_sell } => {
             let _ = net.select_buy_or_sell(shop_id, buy_or_sell);
         }
-        NetworkCommand::PurchaseItems(items) => { let _ = net.purchase_items(items); }
-        NetworkCommand::SellItems(items) => { let _ = net.sell_items(items); }
-        NetworkCommand::CloseShop => { let _ = net.close_shop(); }
-        NetworkCommand::AddFriend(name) => { let _ = net.add_friend(name); }
+        NetworkCommand::PurchaseItems(items) => {
+            let _ = net.purchase_items(items);
+        }
+        NetworkCommand::SellItems(items) => {
+            let _ = net.sell_items(items);
+        }
+        NetworkCommand::CloseShop => {
+            let _ = net.close_shop();
+        }
+        NetworkCommand::AddFriend(name) => {
+            let _ = net.add_friend(name);
+        }
         NetworkCommand::RemoveFriend { account_id, character_id } => {
             let _ = net.remove_friend(account_id, character_id);
         }
@@ -468,33 +682,71 @@ fn execute_network_command<Callback>(
         NetworkCommand::RejectFriendRequest { account_id, character_id } => {
             let _ = net.reject_friend_request(account_id, character_id);
         }
-        NetworkCommand::RequestCharacterList => { let _ = net.request_character_list(); }
-        NetworkCommand::SelectCharacter(slot) => { let _ = net.select_character(slot); }
+        NetworkCommand::RequestCharacterList => {
+            let _ = net.request_character_list();
+        }
+        NetworkCommand::SelectCharacter(slot) => {
+            let _ = net.select_character(slot);
+        }
         NetworkCommand::CreateCharacter { slot, name } => {
             let _ = net.create_character(slot, name);
         }
-        NetworkCommand::DeleteCharacter(character_id) => { let _ = net.delete_character(character_id); }
-        NetworkCommand::SwitchCharacterSlot { origin_slot, destination_slot } => {
+        NetworkCommand::DeleteCharacter(character_id) => {
+            let _ = net.delete_character(character_id);
+        }
+        NetworkCommand::SwitchCharacterSlot {
+            origin_slot,
+            destination_slot,
+        } => {
             let _ = net.switch_character_slot(origin_slot, destination_slot);
         }
-        NetworkCommand::ConnectToLoginServer { address, username, password, version } => {
+        NetworkCommand::ConnectToLoginServer {
+            address,
+            username,
+            password,
+            version,
+        } => {
             net.connect_to_login_server(version, address, username, password);
         }
-        NetworkCommand::DisconnectFromLoginServer => { net.disconnect_from_login_server(); }
-        NetworkCommand::DisconnectFromCharacterServer => { net.disconnect_from_character_server(); }
-        NetworkCommand::DisconnectFromMapServer => { net.disconnect_from_map_server(); }
-        NetworkCommand::MapLoaded => { let _ = net.map_loaded(); }
-        NetworkCommand::RequestClientTick => { let _ = net.request_client_tick(); }
-        NetworkCommand::EntityDetails(entity_id) => { let _ = net.entity_details(entity_id); }
-        NetworkCommand::Respawn => { let _ = net.respawn(); }
-        NetworkCommand::LogOut => { let _ = net.log_out(); }
+        NetworkCommand::DisconnectFromLoginServer => {
+            net.disconnect_from_login_server();
+        }
+        NetworkCommand::DisconnectFromCharacterServer => {
+            net.disconnect_from_character_server();
+        }
+        NetworkCommand::DisconnectFromMapServer => {
+            net.disconnect_from_map_server();
+        }
+        NetworkCommand::MapLoaded => {
+            let _ = net.map_loaded();
+        }
+        NetworkCommand::RequestClientTick => {
+            let _ = net.request_client_tick();
+        }
+        NetworkCommand::EntityDetails(entity_id) => {
+            let _ = net.entity_details(entity_id);
+        }
+        NetworkCommand::Respawn => {
+            let _ = net.respawn();
+        }
+        NetworkCommand::LogOut => {
+            let _ = net.log_out();
+        }
         NetworkCommand::WarpToMap { map_name, position } => {
             let _ = net.warp_to_map(map_name, position);
         }
-        NetworkCommand::ConnectToCharacterServer { packet_version, login_data, server } => {
+        NetworkCommand::ConnectToCharacterServer {
+            packet_version,
+            login_data,
+            server,
+        } => {
             net.connect_to_character_server(packet_version, &login_data, server);
         }
-        NetworkCommand::ConnectToMapServer { packet_version, login_server_login_data, character_server_login_data } => {
+        NetworkCommand::ConnectToMapServer {
+            packet_version,
+            login_server_login_data,
+            character_server_login_data,
+        } => {
             net.connect_to_map_server(packet_version, &login_server_login_data, character_server_login_data);
         }
         NetworkCommand::SendChatMessage { player_name, text } => {
@@ -513,7 +765,13 @@ mod tests {
     #[test]
     fn sim_thread_starts_and_shuts_down() {
         let (networking_system, network_event_buffer) = NetworkingSystem::spawn();
-        let mut handle = SimThreadHandle::spawn(60, networking_system, network_event_buffer, crate::new_shared_game_state());
+        let mut handle = SimThreadHandle::spawn(
+            60,
+            networking_system,
+            network_event_buffer,
+            crate::new_shared_game_state(),
+            crate::new_shared_lobby_state(),
+        );
         assert!(handle.join_handle.is_some());
         handle.shutdown();
         assert!(handle.join_handle.is_none());

@@ -83,10 +83,12 @@ where
             normal_slot_count: packet.normal_slot_count as usize,
         },
     )?;
-    packet_handler.register(|packet: RequestCharacterListSuccessPacket| NetworkEvent::CharacterList {
+    // RequestCharacterListSuccessPacket (0x0B72) arrives empty on this server.
+    // The real character data comes via CharacterListPacket (0x006B).
+    packet_handler.register_noop::<RequestCharacterListSuccessPacket>()?;
+    packet_handler.register(|packet: CharacterListPacket| NetworkEvent::CharacterList {
         characters: packet.character_information,
     })?;
-    packet_handler.register_noop::<CharacterListPacket>()?;
     packet_handler.register_noop::<CharacterSlotPagePacket>()?;
     packet_handler.register_noop::<CharacterBanListPacket>()?;
     packet_handler.register_noop::<LoginPincodePacket>()?;

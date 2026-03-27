@@ -588,6 +588,7 @@ impl Client {
             let (networking_system, network_event_buffer) = NetworkingSystem::spawn_with_callback(packet_history_callback);
 
             let shared_game_state = korangar_simulation::new_shared_game_state();
+            let shared_lobby_state = korangar_simulation::new_shared_lobby_state();
         });
 
         time_phase!("create resources", {
@@ -747,7 +748,7 @@ impl Client {
 
             map_collision_data: Some(Arc::new(map.extract_collision_data())),
             shared_game_state: shared_game_state.clone(),
-            sim_thread: korangar_simulation::SimThreadHandle::spawn(60, networking_system, network_event_buffer, shared_game_state),
+            sim_thread: korangar_simulation::SimThreadHandle::spawn(60, networking_system, network_event_buffer, shared_game_state.clone(), shared_lobby_state),
             map: Some(map),
             client_state,
             interface_effects: Vec::new(),
@@ -872,6 +873,11 @@ impl Client {
 
         // Process simulation notifications (entity lifecycle, effects).
         for notification in early_sim_output.notifications {
+            self.process_simulation_notification(notification, client_tick);
+        }
+
+        // Process lobby notifications (connection state changes, UI actions).
+        for notification in self.sim_thread.read_lobby_notifications() {
             self.process_simulation_notification(notification, client_tick);
         }
 
@@ -2037,6 +2043,138 @@ impl Client {
                     .follow_mut(client_state().gameplay())
                     .entity_pick_up_item(entity_id, item_entity_id, client_tick);
             }
+
+            // ── Lobby transitions ───────────────────────────────
+            SimulationNotification::LobbyStateChanged => {
+                self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
+
+                // Close all windows first.
+                #[cfg(not(feature = "debug"))]
+                self.interface.close_all_windows();
+                #[cfg(feature = "debug")]
+                self.interface.close_all_windows_except(DEBUG_WINDOWS);
+
+                // Read the current lobby state and show the appropriate window.
+                match self.sim_thread.lobby_state() {
+                    korangar_simulation::LobbyState::Disconnected => {
+                        // Show login window.
+                        self.interface_effects.push(InterfaceEffect::OpenLoginWindow);
+                    }
+                    korangar_simulation::LobbyState::LoginServer { login_data, character_servers } => {
+                        // Strip _m/_f suffix from username after first login.
+                        {
+                            let selected_service_path =
+                                SelectedServicePath::new(client_state().login_window(), client_state().login_settings());
+                            let username_path = selected_service_path.username();
+                            let username = self.client_state.follow_mut(username_path);
+                            if let Some(stripped) = username.strip_suffix("_m") {
+                                *username = stripped.to_owned();
+                            } else if let Some(stripped) = username.strip_suffix("_f") {
+                                *username = stripped.to_owned();
+                            }
+                        }
+
+                        self.connection.saved_login_data = Some(login_data);
+                        self.client_state.follow_mut(client_state().gameplay()).set_character_servers(character_servers);
+
+                        self.interface
+                            .open_window(ServerSelectionWindow::new(client_state().gameplay().character_servers()));
+                    }
+                    korangar_simulation::LobbyState::CharacterServer { characters, normal_slot_count, .. } => {
+                        self.client_state.follow_mut(client_state().gameplay()).character_slots
+                            .set_slot_count(normal_slot_count);
+                        self.client_state.follow_mut(client_state().gameplay()).set_characters(characters);
+
+                        self.interface.open_window(CharacterSelectionWindow::new(
+                            client_state().gameplay().character_slots(),
+                            client_state().gameplay().switch_request(),
+                        ));
+                    }
+                }
+            }
+            SimulationNotification::ChangeToMap { login_data: _, character_information, login_server_login_data } => {
+                self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
+
+                // Clear the login background map immediately so it doesn't
+                // render during the transition (prevents camera flying through
+                // the old map to the new position).
+                self.map = None;
+                self.map_collision_data = None;
+
+                // Save connection data for reconnects.
+                self.connection.saved_login_data = Some(login_server_login_data);
+
+                // Create the player entity.
+                let mut player = Entity::Player(Player::new(
+                    &self.library,
+                    login_server_login_data.account_id,
+                    &character_information,
+                    client_tick,
+                ));
+
+                self.client_state.follow_mut(client_state().gameplay()).player_name = character_information.name;
+
+                let entity_id = player.get_entity_id();
+                let entity_type = player.get_entity_type();
+                let entity_part_files = player.get_entity_part_files(&self.library);
+
+                if let Some(animation_data) = self
+                    .async_loader
+                    .request_animation_data_load(entity_id, entity_type, entity_part_files)
+                {
+                    player.set_animation_data(animation_data);
+                }
+
+                let layout = self.async_loader.request_skill_tree_layout_load(player.get_job_id(), client_tick);
+                *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
+                self.client_state.follow_mut(client_state().gameplay()).skill_tree.set_layout(layout);
+                self.client_state
+                    .follow_mut(client_state().skill_tree_window().chosen_skill_level())
+                    .clear();
+
+                self.client_state.follow_mut(client_state().gameplay()).add_entity(player);
+
+                // Put the dialog system in a well-defined state.
+                self.client_state.follow_mut(client_state().dialog_window()).end();
+
+                // Close all lobby windows directly (not deferred -- must happen before opens).
+                #[cfg(not(feature = "debug"))]
+                self.interface.close_all_windows();
+                #[cfg(feature = "debug")]
+                self.interface.close_all_windows_except(DEBUG_WINDOWS);
+
+                self.interface_effects.push(InterfaceEffect::OpenCharacterOverviewWindow);
+                self.interface_effects.push(InterfaceEffect::OpenChatWindow);
+                self.interface_effects.push(InterfaceEffect::OpenHotbarWindow);
+            }
+            // CharacterCreated, CharacterDeleted, CharacterSlotSwitched all
+            // emit LobbyStateChanged which refreshes the character list above.
+            SimulationNotification::ChangeToLobby => {
+                // Close all windows immediately to prevent rendering
+                // against cleared gameplay state (would crash on unwrap).
+                #[cfg(not(feature = "debug"))]
+                self.interface.close_all_windows();
+                #[cfg(feature = "debug")]
+                self.interface.close_all_windows_except(DEBUG_WINDOWS);
+
+                // Clean up rendering state. LobbyStateChanged will
+                // open the appropriate lobby window.
+                self.map = None;
+                self.map_collision_data = None;
+                self.particle_holder.clear();
+                self.effect_holder.clear();
+                self.point_light_manager.clear();
+                self.audio_engine.clear_ambient_sound();
+                self.audio_engine.play_background_music_track(None);
+
+                self.client_state.follow_mut(client_state().gameplay()).clear_on_disconnect();
+
+                self.async_loader
+                    .request_map_load(DEFAULT_MAP.to_string(), Some(TilePosition::new(0, 0)));
+            }
+            SimulationNotification::ShowError { message } => {
+                self.interface_effects.push(InterfaceEffect::ShowError(message));
+            }
         }
     }
 
@@ -2347,40 +2485,11 @@ impl Client {
                         ));
                     }
                 }
-                NetworkEvent::MapServerDisconnected { reason } => {
-                    if reason != DisconnectReason::ClosedByClient {
-                        // TODO: Make this an on-screen popup.
-                        #[cfg(feature = "debug")]
-                        print_debug!("Disconnection from the map server with error");
-                    }
-
-                    let login_data = *self.connection.saved_login_data.as_ref().unwrap();
-                    let server = self.connection.saved_character_server.clone().unwrap();
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::ConnectToCharacterServer {
-                        packet_version: self.connection.saved_packet_version,
-                        login_data,
-                        server,
-                    }));
-
-                    self.map = None;
-                    self.map_collision_data = None;
-
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::ClearEntities);
-
-                    self.particle_holder.clear();
-                    self.effect_holder.clear();
-                    self.point_light_manager.clear();
-                    self.audio_engine.clear_ambient_sound();
-
-                    self.client_state.follow_mut(client_state().gameplay()).clear_on_disconnect();
-
-                    self.audio_engine.play_background_music_track(None);
-
-                    self.interface_effects.push(InterfaceEffect::CloseAllWindows);
-
-                    self.async_loader
-                        .request_map_load(DEFAULT_MAP.to_string(), Some(TilePosition::new(0, 0)));
-                }
+                // MapServerDisconnected is fully handled by the sim thread.
+                // ChangeToLobby notification handles UI cleanup.
+                NetworkEvent::MapServerDisconnected { .. } => {}
+                // LoggedOut is fully handled by the sim thread.
+                NetworkEvent::LoggedOut => {}
                 NetworkEvent::InitialStats {
                     strength_stat_points_cost,
                     agility_stat_points_cost,
@@ -2798,9 +2907,6 @@ impl Client {
                         entity.set_animation_data(animation_data);
                     }
                 }
-                NetworkEvent::LoggedOut => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::DisconnectFromMapServer));
-                }
                 NetworkEvent::FriendRequest { requestee } => {
                     self.interface_effects.push(InterfaceEffect::OpenFriendRequestWindow(requestee));
                 }
@@ -3191,7 +3297,24 @@ impl Client {
                     // Clear the name before opening the window.
                     self.client_state.follow_mut(client_state().gameplay()).create_character_name.clear();
 
+                    self.interface.close_window_with_class(WindowClass::CharacterSelection);
                     self.interface_effects.push(InterfaceEffect::OpenCharacterCreationWindow(slot));
+                }
+                InputEvent::CancelCharacterCreation => {
+                    self.interface.close_window_with_class(WindowClass::CharacterCreation);
+
+                    // Reopen character selection from current lobby state.
+                    let state = self.sim_thread.lobby_state();
+                    if let korangar_simulation::LobbyState::CharacterServer { characters, normal_slot_count, .. } = state {
+                        self.client_state.follow_mut(client_state().gameplay()).character_slots
+                            .set_slot_count(normal_slot_count);
+                        self.client_state.follow_mut(client_state().gameplay()).set_characters(characters);
+
+                        self.interface.open_window(CharacterSelectionWindow::new(
+                            client_state().gameplay().character_slots(),
+                            client_state().gameplay().switch_request(),
+                        ));
+                    }
                 }
                 InputEvent::CreateCharacter { slot, name } => {
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CreateCharacter { slot, name }));

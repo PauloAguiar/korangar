@@ -143,3 +143,28 @@ pub enum NetworkCommand {
         hotkey_data: HotkeyData,
     },
 }
+
+/// Trait for sending network commands. The real implementation dispatches to
+/// `NetworkingSystem`. Tests use `MockNetworkSender` to record commands for
+/// verification.
+pub trait NetworkSender {
+    fn send(&mut self, command: NetworkCommand);
+}
+
+/// Test implementation that records all sent commands in order.
+#[derive(Default)]
+pub struct MockNetworkSender {
+    pub commands: Vec<NetworkCommand>,
+}
+
+impl NetworkSender for MockNetworkSender {
+    fn send(&mut self, command: NetworkCommand) {
+        self.commands.push(command);
+    }
+}
+
+impl MockNetworkSender {
+    pub fn drain(&mut self) -> Vec<NetworkCommand> {
+        std::mem::take(&mut self.commands)
+    }
+}

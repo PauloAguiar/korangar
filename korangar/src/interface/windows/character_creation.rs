@@ -45,11 +45,15 @@ where
             queue.queue(InputEvent::CreateCharacter { slot: self.slot, name });
         };
 
+        let cancel_action = move |_state: &State<ClientState>, queue: &mut EventQueue<ClientState>| {
+            queue.queue(InputEvent::CancelCharacterCreation);
+        };
+
         window! {
             title: client_state().localization().create_character_window_title(),
             class: Self::window_class(),
             theme: InterfaceThemeType::Menu,
-            closable: true,
+            closable: false,
             elements: (
                 text_box! {
                     ghost_text: client_state().localization().character_name_text(),
@@ -63,6 +67,10 @@ where
                     disabled,
                     disabled_tooltip: client_state().localization().create_character_button_tooltip(),
                     event: create_action,
+                },
+                button! {
+                    text: "Cancel",
+                    event: cancel_action,
                 }
             ),
         }

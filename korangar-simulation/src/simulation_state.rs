@@ -24,8 +24,6 @@ pub struct SimTickResult {
     pub forwarded_events: Vec<NetworkEvent>,
     /// Notifications for the main thread.
     pub notifications: Vec<SimulationNotification>,
-    /// Network commands to send (e.g. PlayerAttack from buffered action).
-    pub outgoing_commands: Vec<NetworkCommand>,
     /// Current buffered action target (for UI rendering).
     pub buffered_target: Option<EntityId>,
 }
@@ -47,6 +45,9 @@ pub struct SimulationState {
     pub(crate) ground_items: HashMap<EntityId, TilePosition>,
     pub(crate) game_timer: GameTimer,
     pub(crate) deferred_events: Vec<NetworkEvent>,
+    /// Set when LoggedOut is received. The orchestrator uses this to
+    /// transition to Lobby and reconnect to character server.
+    pub(crate) logged_out: bool,
     /// Shared state readable by the main/UI thread via RwLock.
     pub(crate) shared_state: SharedGameStateHandle,
 }
@@ -64,6 +65,7 @@ impl SimulationState {
             ground_items: HashMap::new(),
             game_timer: GameTimer::new(),
             deferred_events: Vec::new(),
+            logged_out: false,
             shared_state,
         }
     }
@@ -74,8 +76,7 @@ impl SimulationState {
     }
 
     /// Process commands (from the main thread). Returns outgoing network commands.
-    pub fn process_commands(&mut self, commands: impl Iterator<Item = crate::sim_thread::SimThreadCommand>) -> Vec<NetworkCommand> {
-        let mut outgoing = Vec::new();
+    pub fn process_commands(&mut self, commands: impl Iterator<Item = crate::sim_thread::SimThreadCommand>, net: &mut impl crate::network_command::NetworkSender) {
         use crate::sim_thread::SimThreadCommand;
 
         for command in commands {
@@ -129,13 +130,13 @@ impl SimulationState {
                         let pickup_range = ragnarok_packets::AttackRange(1);
 
                         if player_pos.x.abs_diff(item_pos.x).max(player_pos.y.abs_diff(item_pos.y)) <= pickup_range.0 {
-                            outgoing.push(NetworkCommand::PickUpItem(entity_id));
+                            net.send(NetworkCommand::PickUpItem(entity_id));
                             self.buffered_action = None;
                         } else if let Some(path) = self.path_finder.find_walkable_path_in_range(
                             cd.as_ref(), player_pos, item_pos, pickup_range,
                         ) {
                             if let Some(nearest_tile) = path.last() {
-                                outgoing.push(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
+                                net.send(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
                                     x: nearest_tile.x,
                                     y: nearest_tile.y,
                                     direction: ragnarok_packets::Direction::North,
@@ -150,15 +151,13 @@ impl SimulationState {
                 SimThreadCommand::Shutdown => {}
             }
         }
-        outgoing
     }
 
     /// Process map network events. Returns (notifications, forwarded events, outgoing commands).
     /// Only called in Map mode -- login/character events never reach here.
-    pub fn process_network_events(&mut self, events: Vec<NetworkEvent>) -> (Vec<SimulationNotification>, Vec<NetworkEvent>, Vec<NetworkCommand>) {
+    pub fn process_network_events(&mut self, events: Vec<NetworkEvent>, net: &mut impl crate::network_command::NetworkSender) -> (Vec<SimulationNotification>, Vec<NetworkEvent>) {
         let mut notifications = Vec::new();
         let mut forwarded = Vec::new();
-        let mut outgoing = Vec::new();
 
         let mut all_events = std::mem::take(&mut self.deferred_events);
         all_events.extend(events);
@@ -172,15 +171,14 @@ impl SimulationState {
             }
 
             // Dispatch to map handler (entity simulation, inventory, etc.)
-            self.process_map_event(event, &mut notifications, &mut forwarded, &mut outgoing);
+            self.process_map_event(event, &mut notifications, &mut forwarded, net);
         }
 
-        (notifications, forwarded, outgoing)
+        (notifications, forwarded)
     }
 
     /// Run one simulation update: advance tick, update entities, check buffered actions.
-    pub fn update(&mut self) -> (Vec<SimEntityOutput>, Vec<NetworkCommand>) {
-        let mut outgoing = Vec::new();
+    pub fn update(&mut self, net: &mut impl crate::network_command::NetworkSender) -> Vec<SimEntityOutput> {
 
         if self.game_timer.is_synced() {
             self.current_tick = self.game_timer.get_client_tick();
@@ -204,15 +202,15 @@ impl SimulationState {
                     match action {
                         BufferedAction::AttackEntity { entity_id } => {
                             if self.auto_attack {
-                                outgoing.push(NetworkCommand::PlayerContinuousAttack(entity_id));
+                                net.send(NetworkCommand::PlayerContinuousAttack(entity_id));
                                 self.buffered_action = Some(BufferedAction::AttackEntity { entity_id });
                             } else {
-                                outgoing.push(NetworkCommand::PlayerAttack(entity_id));
+                                net.send(NetworkCommand::PlayerAttack(entity_id));
                             }
                         }
                         BufferedAction::PickUpItem { entity_id } => {
                             if self.ground_items.contains_key(&entity_id) {
-                                outgoing.push(NetworkCommand::PickUpItem(entity_id));
+                                net.send(NetworkCommand::PickUpItem(entity_id));
                             }
                         }
                     }
@@ -231,7 +229,7 @@ impl SimulationState {
             })
             .collect();
 
-        (states, outgoing)
+        states
     }
 
     /// Convenience: run a full tick (commands + events + update).
@@ -239,12 +237,11 @@ impl SimulationState {
         &mut self,
         commands: Vec<crate::sim_thread::SimThreadCommand>,
         network_events: Vec<NetworkEvent>,
+        net: &mut impl crate::network_command::NetworkSender,
     ) -> SimTickResult {
-        let mut all_commands = self.process_commands(commands.into_iter());
-        let (notifications, forwarded_events, event_commands) = self.process_network_events(network_events);
-        all_commands.extend(event_commands);
-        let (entity_states, update_commands) = self.update();
-        all_commands.extend(update_commands);
+        self.process_commands(commands.into_iter(), net);
+        let (notifications, forwarded_events) = self.process_network_events(network_events, net);
+        let entity_states = self.update(net);
 
         let buffered_target = self.buffered_action.as_ref().map(|a| match a {
             BufferedAction::AttackEntity { entity_id } => *entity_id,
@@ -256,7 +253,6 @@ impl SimulationState {
             ready: self.ready,
             forwarded_events,
             notifications,
-            outgoing_commands: all_commands,
             buffered_target,
         }
     }
