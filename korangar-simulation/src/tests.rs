@@ -7,6 +7,7 @@ mod tests {
 
     use crate::collision::MapCollisionData;
     use crate::sim_thread::BufferedAction;
+    
 
     #[test]
     fn test_collision_data_walkability() {
@@ -206,7 +207,7 @@ mod sim_state_tests {
     #[test]
     fn sim_state_add_entity_creates_entity() {
 
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -242,7 +243,7 @@ mod sim_state_tests {
     #[test]
     fn sim_state_entity_move_sets_movement() {
 
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -281,7 +282,7 @@ mod sim_state_tests {
     #[test]
     fn sim_state_entity_completes_movement() {
 
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -321,7 +322,7 @@ mod sim_state_tests {
     #[test]
     fn sim_state_buffered_pickup_fires_on_stop() {
 
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -377,7 +378,7 @@ mod sim_state_tests {
     #[test]
     fn sim_state_change_map_clears_entities() {
 
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -417,7 +418,7 @@ mod sim_state_tests {
     #[test]
     fn sim_state_damage_stops_entity_movement() {
 
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -464,7 +465,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_buffered_attack_fires_and_rebuffers_with_auto_attack() {
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -495,7 +496,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_buffered_attack_not_rebuffered_without_auto_attack() {
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -517,7 +518,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_remove_entity_clears_buffered_action_only_for_target() {
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -552,7 +553,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_re_announced_entity_updates_movement() {
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -583,7 +584,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_player_move_targets_first_entity() {
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -601,7 +602,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_buffered_pickup_skipped_if_item_removed() {
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -639,7 +640,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_ground_items_cleared_on_map_change() {
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -664,7 +665,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_pickup_request_in_range_sends_directly() {
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -691,7 +692,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_pickup_request_out_of_range_walks_and_buffers() {
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -719,7 +720,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_attack_failed_walks_to_target() {
-        let mut state = SimulationState::new();
+        let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -738,6 +739,314 @@ mod sim_state_tests {
         assert!(result.outgoing_commands.iter().any(|c| matches!(c, NetworkCommand::PlayerMove(_))));
         // Should buffer attack.
         assert!(matches!(state.buffered_action, Some(BufferedAction::AttackEntity { entity_id: EntityId(42) })));
+    }
+
+    // ── End-to-end lifecycle tests via SimOrchestrator::pump() ──
+
+    use crate::{LobbyState, SimMode, SimOrchestrator};
+
+    fn new_orch() -> SimOrchestrator {
+        SimOrchestrator::new(crate::new_shared_game_state())
+    }
+
+    fn drain_forwarded(orch: &SimOrchestrator) -> Vec<NetworkEvent> {
+        std::mem::take(&mut orch.shared_state().write().unwrap().forwarded_events)
+    }
+
+    fn login_connected_event() -> NetworkEvent {
+        NetworkEvent::LoginServerConnected {
+            login_data: korangar_networking::LoginServerLoginData {
+                account_id: ragnarok_packets::AccountId(1),
+                login_id1: 0,
+                login_id2: 0,
+                sex: ragnarok_packets::Sex::Male,
+            },
+            character_servers: Vec::new(),
+        }
+    }
+
+    fn char_server_connected_event() -> NetworkEvent {
+        NetworkEvent::CharacterServerConnected { normal_slot_count: 3 }
+    }
+
+    fn character_selected_event() -> NetworkEvent {
+        NetworkEvent::CharacterSelected {
+            login_data: korangar_networking::CharacterServerLoginData {
+                server_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                server_port: 6121,
+                character_id: ragnarok_packets::CharacterId(1),
+            },
+        }
+    }
+
+    #[test]
+    fn lifecycle_starts_disconnected() {
+        let orch = new_orch();
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+    }
+
+    #[test]
+    fn lifecycle_login_connects() {
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![login_connected_event()]);
+
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        // LoginServerConnected is consumed by the sim, not forwarded.
+        assert!(drain_forwarded(&orch).is_empty());
+    }
+
+    #[test]
+    fn lifecycle_login_fails_stays_disconnected() {
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![NetworkEvent::LoginServerConnectionFailed {
+            reason: korangar_networking::UnifiedLoginFailedReason::ServerClosed,
+            message: "closed",
+        }]);
+
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+    }
+
+    #[test]
+    fn lifecycle_login_to_character_server() {
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![login_connected_event()]);
+        drain_forwarded(&orch);
+
+        orch.pump(vec![], vec![char_server_connected_event()]);
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+
+        assert!(drain_forwarded(&orch).is_empty());
+
+
+    }
+
+    #[test]
+    fn lifecycle_char_server_disconnect_returns_to_login() {
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![login_connected_event()]);
+        orch.pump(vec![], vec![char_server_connected_event()]);
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+
+        orch.pump(vec![], vec![NetworkEvent::CharacterServerDisconnected {
+            reason: korangar_networking::DisconnectReason::ClosedByClient,
+        }]);
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+    }
+
+    #[test]
+    fn lifecycle_full_login_to_map() {
+        let mut orch = new_orch();
+
+        // Step 1: Connect to login server.
+        orch.pump(vec![], vec![login_connected_event()]);
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+
+        // Step 2: Connect to character server.
+        orch.pump(vec![], vec![char_server_connected_event()]);
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+
+        // Step 3: Select character → transitions to Map.
+        orch.pump(vec![], vec![character_selected_event()]);
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+
+    }
+
+    #[test]
+    fn lifecycle_map_disconnect_returns_to_lobby() {
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![login_connected_event()]);
+        orch.pump(vec![], vec![char_server_connected_event()]);
+        orch.pump(vec![], vec![character_selected_event()]);
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+        drain_forwarded(&orch);
+
+        // Map server disconnects.
+        orch.pump(vec![], vec![NetworkEvent::MapServerDisconnected {
+            reason: korangar_networking::DisconnectReason::ClosedByClient,
+        }]);
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+    }
+
+    #[test]
+    fn lifecycle_char_disconnect_during_map_stays_in_map() {
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![character_selected_event()]);
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+
+        // CharacterServerDisconnected is expected during char→map transition.
+        orch.pump(vec![], vec![NetworkEvent::CharacterServerDisconnected {
+            reason: korangar_networking::DisconnectReason::ClosedByClient,
+        }]);
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+    }
+
+    #[test]
+    fn lifecycle_logout_returns_to_lobby() {
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![character_selected_event()]);
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+        drain_forwarded(&orch);
+
+        orch.pump(vec![], vec![NetworkEvent::LoggedOut]);
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+    }
+
+    #[test]
+    fn lifecycle_full_round_trip() {
+        let mut orch = new_orch();
+
+        // Login → CharacterServer → Map.
+        orch.pump(vec![], vec![login_connected_event()]);
+        orch.pump(vec![], vec![char_server_connected_event()]);
+        orch.pump(vec![], vec![character_selected_event()]);
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+
+        // Disconnect → back to Lobby.
+        orch.pump(vec![], vec![NetworkEvent::MapServerDisconnected {
+            reason: korangar_networking::DisconnectReason::ClosedByClient,
+        }]);
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+
+        // Login again → Map again.
+        orch.pump(vec![], vec![login_connected_event()]);
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        orch.pump(vec![], vec![char_server_connected_event()]);
+        orch.pump(vec![], vec![character_selected_event()]);
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+    }
+
+    // ── SimulationState tests (map-only) ─────────────────────
+
+    #[test]
+    fn sim_state_defers_map_events_without_collision_data() {
+        let mut state = SimulationState::default();
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+        // No collision data set.
+
+        // Entity event should be deferred, not forwarded.
+        let result = state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)]);
+        assert!(result.forwarded_events.is_empty());
+        assert!(result.notifications.is_empty());
+        assert!(!state.deferred_events.is_empty());
+
+        // Once collision data arrives, deferred events are processed.
+        state.collision_data = Some(test_collision_5x5());
+        let result = state.tick(vec![], vec![]);
+        assert!(result.notifications.iter().any(|n| matches!(n, crate::SimulationNotification::EntityCreated { .. })));
+        assert!(state.deferred_events.is_empty());
+    }
+
+    // ── Shared state tests ────────────────────────────────────
+
+    #[test]
+    fn shared_state_inventory_set() {
+        use korangar_networking::{InventoryItem, InventoryItemDetails, NoMetadata};
+        use ragnarok_packets::{EquipPosition, InventoryIndex, ItemId};
+
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let items = vec![
+            InventoryItem {
+                metadata: NoMetadata,
+                index: InventoryIndex(0),
+                item_id: ItemId(501),
+                item_type: 0,
+                slot: [0; 4],
+                hire_expiration_date: 0,
+                details: InventoryItemDetails::Regular {
+                    amount: 10,
+                    equipped_position: EquipPosition::empty(),
+                    flags: ragnarok_packets::RegularItemFlags::empty(),
+                },
+            },
+        ];
+
+        state.tick(vec![], vec![NetworkEvent::SetInventory { items: items.clone() }]);
+
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.inventory.len(), 1);
+        assert_eq!(shared.inventory[0].item_id, ItemId(501));
+    }
+
+    #[test]
+    fn shared_state_inventory_add_and_remove() {
+        use korangar_networking::{InventoryItem, InventoryItemDetails, NoMetadata};
+        use ragnarok_packets::{EquipPosition, InventoryIndex, ItemId};
+
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Set initial inventory.
+        let items = vec![
+            InventoryItem {
+                metadata: NoMetadata,
+                index: InventoryIndex(0),
+                item_id: ItemId(501),
+                item_type: 0,
+                slot: [0; 4],
+                hire_expiration_date: 0,
+                details: InventoryItemDetails::Regular {
+                    amount: 5,
+                    equipped_position: EquipPosition::empty(),
+                    flags: ragnarok_packets::RegularItemFlags::empty(),
+                },
+            },
+        ];
+        state.tick(vec![], vec![NetworkEvent::SetInventory { items }]);
+
+        // Add more of the same item.
+        let add_item = InventoryItem {
+            metadata: NoMetadata,
+            index: InventoryIndex(0),
+            item_id: ItemId(501),
+            item_type: 0,
+            slot: [0; 4],
+            hire_expiration_date: 0,
+            details: InventoryItemDetails::Regular {
+                amount: 3,
+                equipped_position: EquipPosition::empty(),
+                flags: ragnarok_packets::RegularItemFlags::empty(),
+            },
+        };
+        state.tick(vec![], vec![NetworkEvent::IventoryItemAdded { item: add_item }]);
+
+        {
+            let shared = state.shared_state.read().unwrap();
+            assert_eq!(shared.inventory.len(), 1);
+            if let InventoryItemDetails::Regular { amount, .. } = &shared.inventory[0].details {
+                assert_eq!(*amount, 8); // 5 + 3
+            } else {
+                panic!("expected Regular item");
+            }
+        }
+
+        // Remove some.
+        state.tick(vec![], vec![NetworkEvent::InventoryItemRemoved {
+            index: InventoryIndex(0),
+            amount: 6,
+            reason: ragnarok_packets::RemoveItemReason::Normal,
+        }]);
+
+        {
+            let shared = state.shared_state.read().unwrap();
+            assert_eq!(shared.inventory.len(), 1);
+            if let InventoryItemDetails::Regular { amount, .. } = &shared.inventory[0].details {
+                assert_eq!(*amount, 2); // 8 - 6
+            } else {
+                panic!("expected Regular item");
+            }
+        }
+
+        // Remove all remaining.
+        state.tick(vec![], vec![NetworkEvent::InventoryItemRemoved {
+            index: InventoryIndex(0),
+            amount: 2,
+            reason: ragnarok_packets::RemoveItemReason::Normal,
+        }]);
+
+        let shared = state.shared_state.read().unwrap();
+        assert!(shared.inventory.is_empty());
     }
 
     // ── Test helpers ──────────────────────────────────────────

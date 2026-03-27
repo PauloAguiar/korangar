@@ -1,9 +1,11 @@
 pub mod collision;
 pub mod entity_state;
 pub mod game_timer;
+mod map_handler;
 pub mod network_command;
 pub mod notification;
 pub mod pathing;
+pub mod shared_state;
 pub mod sim_thread;
 pub mod simulation_state;
 #[cfg(test)]
@@ -15,5 +17,6 @@ pub use game_timer::*;
 pub use network_command::*;
 pub use notification::*;
 pub use pathing::*;
+pub use shared_state::*;
 pub use sim_thread::*;
 pub use simulation_state::*;

@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cgmath::Point3;
 use korangar_networking::NetworkEvent;
-use ragnarok_packets::{ClientTick, Direction, EntityId, TilePosition};
+use ragnarok_packets::{ClientTick, EntityId, TilePosition};
 
 use crate::collision::MapCollisionData;
 use crate::entity_state::SimEntityState;
@@ -11,6 +10,7 @@ use crate::game_timer::GameTimer;
 use crate::network_command::NetworkCommand;
 use crate::notification::SimulationNotification;
 use crate::pathing::PathFinder;
+use crate::shared_state::SharedGameStateHandle;
 use crate::sim_thread::{BufferedAction, SimEntityOutput};
 
 /// Result of a single simulation tick.
@@ -30,10 +30,12 @@ pub struct SimTickResult {
     pub buffered_target: Option<EntityId>,
 }
 
-/// Pure simulation state. No threading, no I/O. Testable.
+/// Pure map simulation state. No threading, no I/O. Testable.
 ///
-/// The sim thread owns one of these and calls `tick()` each iteration.
-/// Tests create one directly and feed events/commands manually.
+/// This struct only exists while a character is on a map. It is created
+/// when CharacterSelected transitions to map mode, and dropped on disconnect.
+/// Login/character selection is handled by the sim thread loop directly
+/// (purely reactive, no simulation needed).
 pub struct SimulationState {
     pub(crate) entities: Vec<SimEntityState>,
     pub(crate) collision_data: Option<Arc<MapCollisionData>>,
@@ -42,16 +44,15 @@ pub struct SimulationState {
     pub(crate) buffered_action: Option<BufferedAction>,
     pub(crate) auto_attack: bool,
     pub(crate) path_finder: PathFinder,
-    /// Ground items tracked by the sim thread: entity_id → tile position.
-    /// Used for pickup distance checks and existence validation.
     pub(crate) ground_items: HashMap<EntityId, TilePosition>,
-    /// Game timer for computing client ticks from server sync.
-    /// Uses the same proven algorithm as the original main thread GameTimer.
     pub(crate) game_timer: GameTimer,
+    pub(crate) deferred_events: Vec<NetworkEvent>,
+    /// Shared state readable by the main/UI thread via RwLock.
+    pub(crate) shared_state: SharedGameStateHandle,
 }
 
 impl SimulationState {
-    pub fn new() -> Self {
+    pub fn new(shared_state: SharedGameStateHandle) -> Self {
         Self {
             entities: Vec::new(),
             collision_data: None,
@@ -62,6 +63,8 @@ impl SimulationState {
             path_finder: PathFinder::default(),
             ground_items: HashMap::new(),
             game_timer: GameTimer::new(),
+            deferred_events: Vec::new(),
+            shared_state,
         }
     }
 
@@ -105,8 +108,7 @@ impl SimulationState {
                     self.ready = true;
                 }
                 SimThreadCommand::Network(_) => {
-                    // Network commands are handled by the thread wrapper,
-                    // not the pure simulation state.
+                    // Network commands are handled by the thread wrapper.
                 }
                 SimThreadCommand::SetBufferedAction(action) => {
                     self.buffered_action = Some(action);
@@ -118,7 +120,6 @@ impl SimulationState {
                     self.auto_attack = enabled;
                 }
                 SimThreadCommand::PickUpItemRequest { entity_id } => {
-                    // Check if item exists and player can reach it.
                     if let (Some(cd), Some(player), Some(&item_pos)) = (
                         self.collision_data.as_ref(),
                         self.entities.first(),
@@ -128,7 +129,6 @@ impl SimulationState {
                         let pickup_range = ragnarok_packets::AttackRange(1);
 
                         if player_pos.x.abs_diff(item_pos.x).max(player_pos.y.abs_diff(item_pos.y)) <= pickup_range.0 {
-                            // In range -- pick up directly.
                             outgoing.push(NetworkCommand::PickUpItem(entity_id));
                             self.buffered_action = None;
                         } else if let Some(path) = self.path_finder.find_walkable_path_in_range(
@@ -153,223 +153,42 @@ impl SimulationState {
         outgoing
     }
 
-    /// Process network events. Returns (notifications, forwarded events, outgoing network commands).
+    /// Process map network events. Returns (notifications, forwarded events, outgoing commands).
+    /// Only called in Map mode -- login/character events never reach here.
     pub fn process_network_events(&mut self, events: Vec<NetworkEvent>) -> (Vec<SimulationNotification>, Vec<NetworkEvent>, Vec<NetworkCommand>) {
         let mut notifications = Vec::new();
         let mut forwarded = Vec::new();
         let mut outgoing = Vec::new();
 
-        for event in events {
-            // UpdateClientTick must be handled regardless of collision_data state.
-            // It arrives during map transitions (collision_data=None) and must sync
-            // the timer before entities appear.
+        let mut all_events = std::mem::take(&mut self.deferred_events);
+        all_events.extend(events);
+
+        for event in all_events {
+            // Timer sync is always processed.
             if let NetworkEvent::UpdateClientTick { client_tick, received_at } = &event {
                 self.game_timer.set_client_tick(*client_tick, *received_at);
                 forwarded.push(event);
                 continue;
             }
 
-            if let Some(ref cd) = self.collision_data {
-                match event {
-                    NetworkEvent::AddEntity { entity_data } => {
-                        let tile_pos = entity_data.position.tile_position();
-
-                        if let Some(existing) = self.entities.iter_mut().find(|e| e.entity_id == entity_data.entity_id) {
-                            if let Some(dest) = &entity_data.destination {
-                                existing.move_from_to(
-                                    cd.as_ref(),
-                                    &mut self.path_finder,
-                                    tile_pos,
-                                    dest.tile_position(),
-                                    self.current_tick,
-                                );
-                            }
-                        } else {
-                            let world_pos = cd.get_world_position(tile_pos)
-                                .unwrap_or(Point3::new(0.0, 0.0, 0.0));
-                            let mut new_entity = SimEntityState {
-                                entity_id: entity_data.entity_id,
-                                position: world_pos,
-                                tile_position: tile_pos,
-                                direction: Direction::South,
-                                movement: None,
-                                idle: true,
-                                movement_speed: entity_data.movement_speed as usize,
-                            };
-                            if let Some(dest) = &entity_data.destination {
-                                new_entity.move_from_to(
-                                    cd.as_ref(),
-                                    &mut self.path_finder,
-                                    tile_pos,
-                                    dest.tile_position(),
-                                    self.current_tick,
-                                );
-                            }
-                            self.entities.push(new_entity);
-                        }
-                        notifications.push(SimulationNotification::EntityCreated { entity_data });
-                        continue;
-                    }
-                    NetworkEvent::RemoveEntity { entity_id, reason } => {
-                        self.entities.retain(|e| e.entity_id != entity_id);
-                        let targets_removed = self.buffered_action.as_ref().is_some_and(|a| match a {
-                            BufferedAction::AttackEntity { entity_id: id } => *id == entity_id,
-                            BufferedAction::PickUpItem { entity_id: id } => *id == entity_id,
-                        });
-                        if targets_removed {
-                            self.buffered_action = None;
-                        }
-                        notifications.push(SimulationNotification::EntityRemoved { entity_id, reason });
-                        continue;
-                    }
-                    NetworkEvent::EntityMove { entity_id, origin, destination, starting_timestamp } => {
-                        if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
-                            entity.move_from_to(
-                                cd.as_ref(),
-                                &mut self.path_finder,
-                                origin.tile_position(),
-                                destination.tile_position(),
-                                starting_timestamp,
-                            );
-                        }
-                        continue;
-                    }
-                    NetworkEvent::PlayerMove { origin, destination, starting_timestamp } => {
-                        if let Some(player) = self.entities.first_mut() {
-                            player.move_from_to(
-                                cd.as_ref(),
-                                &mut self.path_finder,
-                                origin.tile_position(),
-                                destination.tile_position(),
-                                starting_timestamp,
-                            );
-                        }
-                        continue;
-                    }
-                    NetworkEvent::PlayerStandUp { entity_id } => {
-                        if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
-                            entity.movement = None;
-                            entity.idle = true;
-                        }
-                        notifications.push(SimulationNotification::EntityStoodUp { entity_id });
-                        continue;
-                    }
-                    NetworkEvent::UpdateEntityDetails { entity_id, name } => {
-                        notifications.push(SimulationNotification::EntityDetailsUpdated { entity_id, name });
-                        continue;
-                    }
-                    NetworkEvent::UpdateEntityHealth { entity_id, health_points, maximum_health_points } => {
-                        notifications.push(SimulationNotification::EntityHealthUpdated {
-                            entity_id, health_points, maximum_health_points,
-                        });
-                        continue;
-                    }
-                    NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
-                        notifications.push(SimulationNotification::EntityPickedUpItem {
-                            entity_id, item_entity_id,
-                        });
-                        continue;
-                    }
-                    NetworkEvent::AddGroundItem { entity_id, position, .. } => {
-                        self.ground_items.insert(entity_id, position);
-                        // Forward to main thread for rendering.
-                        forwarded.push(event);
-                        continue;
-                    }
-                    NetworkEvent::RemoveGroundItem { entity_id } => {
-                        self.ground_items.remove(&entity_id);
-                        // Clear buffered pickup if this item was the target.
-                        if let Some(BufferedAction::PickUpItem { entity_id: id }) = &self.buffered_action {
-                            if *id == entity_id {
-                                self.buffered_action = None;
-                            }
-                        }
-                        // Forward to main thread for rendering.
-                        forwarded.push(event);
-                        continue;
-                    }
-                    NetworkEvent::ChangeMap { .. } => {
-                        self.entities.clear();
-                        self.ready = false;
-                        self.buffered_action = None;
-                        self.collision_data = None;
-                        self.ground_items.clear();
-                        forwarded.push(event);
-                        continue;
-                    }
-                    NetworkEvent::AttackFailed { target_entity_id, target_position, player_position, attack_range } => {
-                        // Server says target is too far. Walk into range and re-attack.
-                        if let Some(path) = self.path_finder.find_walkable_path_in_range(
-                            cd.as_ref(), player_position, target_position, attack_range,
-                        ) {
-                            if let Some(nearest_tile) = path.last() {
-                                outgoing.push(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
-                                    x: nearest_tile.x,
-                                    y: nearest_tile.y,
-                                    direction: ragnarok_packets::Direction::North,
-                                }));
-                                // Buffer the attack so it fires when we arrive.
-                                self.buffered_action = Some(BufferedAction::AttackEntity { entity_id: target_entity_id });
-                            }
-                        }
-                        continue;
-                    }
-                    // UpdateClientTick handled above (outside collision_data check).
-                    NetworkEvent::UpdateClientTick { .. } => unreachable!(),
-                    NetworkEvent::DamageEffect { destination_entity_id, .. } => {
-                        if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == destination_entity_id) {
-                            entity.movement = None;
-                            entity.idle = true;
-                        }
-                        forwarded.push(event);
-                        continue;
-                    }
-                    _ => {
-                        forwarded.push(event);
-                        continue;
-                    }
-                }
-            }
-            forwarded.push(event);
+            // Dispatch to map handler (entity simulation, inventory, etc.)
+            self.process_map_event(event, &mut notifications, &mut forwarded, &mut outgoing);
         }
 
         (notifications, forwarded, outgoing)
     }
 
-    /// Run one simulation tick: update current_tick from internal timer,
-    /// update entity positions, check buffered actions.
-    /// Returns entity states and any outgoing network commands.
+    /// Run one simulation update: advance tick, update entities, check buffered actions.
     pub fn update(&mut self) -> (Vec<SimEntityOutput>, Vec<NetworkCommand>) {
         let mut outgoing = Vec::new();
 
-        // Compute current tick from the sim thread's GameTimer, but only
-        // after the first server sync. Before sync, the timer returns
-        // elapsed-since-construction which doesn't match server ticks.
-        // Tests use set_tick() which sets current_tick directly and doesn't
-        // call set_client_tick(), so first_tick_received stays false.
         if self.game_timer.is_synced() {
-            let old = self.current_tick;
             self.current_tick = self.game_timer.get_client_tick();
-            if self.ready {
-                static CTR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                let c = CTR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if c % 60 == 0 {
-                    let has_moving = self.entities.iter().any(|e| e.movement.is_some());
-                    eprintln!("[TICK] old={} new={} entities={} moving={}",
-                        old.0, self.current_tick.0, self.entities.len(), has_moving);
-                }
-            }
-        } else if self.ready {
-            static CTR2: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let c = CTR2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if c % 60 == 0 {
-                eprintln!("[TICK] NOT SYNCED, current_tick={}, entities={}", self.current_tick.0, self.entities.len());
-            }
         }
 
         if let Some(ref cd) = self.collision_data {
-            let get_pos = |pos: TilePosition| -> Point3<f32> {
-                cd.get_world_position(pos).unwrap_or(Point3::new(0.0, 0.0, 0.0))
+            let get_pos = |pos: TilePosition| -> cgmath::Point3<f32> {
+                cd.get_world_position(pos).unwrap_or(cgmath::Point3::new(0.0, 0.0, 0.0))
             };
 
             let mut player_stopped = false;
@@ -384,8 +203,6 @@ impl SimulationState {
                 if let Some(action) = self.buffered_action.take() {
                     match action {
                         BufferedAction::AttackEntity { entity_id } => {
-                            // Use continuous attack (action 7) when auto-attack is on.
-                            // The server handles the attack loop natively.
                             if self.auto_attack {
                                 outgoing.push(NetworkCommand::PlayerContinuousAttack(entity_id));
                                 self.buffered_action = Some(BufferedAction::AttackEntity { entity_id });
@@ -394,7 +211,6 @@ impl SimulationState {
                             }
                         }
                         BufferedAction::PickUpItem { entity_id } => {
-                            // Only pick up if the item still exists on the ground.
                             if self.ground_items.contains_key(&entity_id) {
                                 outgoing.push(NetworkCommand::PickUpItem(entity_id));
                             }
@@ -429,7 +245,6 @@ impl SimulationState {
         all_commands.extend(event_commands);
         let (entity_states, update_commands) = self.update();
         all_commands.extend(update_commands);
-        let outgoing_commands = all_commands;
 
         let buffered_target = self.buffered_action.as_ref().map(|a| match a {
             BufferedAction::AttackEntity { entity_id } => *entity_id,
@@ -441,7 +256,7 @@ impl SimulationState {
             ready: self.ready,
             forwarded_events,
             notifications,
-            outgoing_commands,
+            outgoing_commands: all_commands,
             buffered_target,
         }
     }
@@ -449,6 +264,6 @@ impl SimulationState {
 
 impl Default for SimulationState {
     fn default() -> Self {
-        Self::new()
+        Self::new(crate::shared_state::new_shared_game_state())
     }
 }

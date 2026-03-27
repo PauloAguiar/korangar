@@ -331,7 +331,9 @@ struct Client {
     /// Updated whenever a new map is loaded.
     map_collision_data: Option<Arc<korangar_simulation::MapCollisionData>>,
     /// Latest simulation snapshot. Produced each frame after entity updates.
-    /// The rendering code reads this instead of reaching into GameplayState.
+    /// Shared gameplay state. The sim thread writes, the UI reads via RwLock.
+    #[allow(dead_code)]
+    shared_game_state: korangar_simulation::SharedGameStateHandle,
     /// Simulation thread handle. Runs entity position updates at a fixed rate.
     sim_thread: korangar_simulation::SimThreadHandle,
     client_state: State<ClientState>,
@@ -584,6 +586,8 @@ impl Client {
             let (packet_history, packet_history_callback) = PacketHistory::new();
             #[cfg(feature = "debug")]
             let (networking_system, network_event_buffer) = NetworkingSystem::spawn_with_callback(packet_history_callback);
+
+            let shared_game_state = korangar_simulation::new_shared_game_state();
         });
 
         time_phase!("create resources", {
@@ -742,7 +746,8 @@ impl Client {
             window: None,
 
             map_collision_data: Some(Arc::new(map.extract_collision_data())),
-            sim_thread: korangar_simulation::SimThreadHandle::spawn(60, networking_system, network_event_buffer),
+            shared_game_state: shared_game_state.clone(),
+            sim_thread: korangar_simulation::SimThreadHandle::spawn(60, networking_system, network_event_buffer, shared_game_state),
             map: Some(map),
             client_state,
             interface_effects: Vec::new(),
@@ -2537,7 +2542,10 @@ impl Client {
                 | NetworkEvent::PlayerStandUp { .. }
                 | NetworkEvent::UpdateEntityDetails { .. }
                 | NetworkEvent::UpdateEntityHealth { .. }
-                | NetworkEvent::EntityPickUpItem { .. } => unreachable!("handled by sim thread"),
+                | NetworkEvent::EntityPickUpItem { .. } => {
+                    // Handled by sim thread in Map phase. Can arrive during
+                    // phase transitions (login phase forwards everything).
+                }
                 NetworkEvent::AddGroundItem {
                     entity_id,
                     item_id,
@@ -3009,7 +3017,9 @@ impl Client {
                     }
                 },
                 // AttackFailed is handled by the sim thread (pathfinding + buffered action).
-                NetworkEvent::AttackFailed { .. } => unreachable!("handled by sim thread"),
+                NetworkEvent::AttackFailed { .. } => {
+                    // Handled by sim thread in Map phase.
+                }
                 NetworkEvent::UpdateSkill {
                     skill_id,
                     skill_level,
