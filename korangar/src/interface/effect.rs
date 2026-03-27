@@ -1,4 +1,7 @@
 use korangar_audio::SoundEffectKey;
+#[cfg(feature = "debug")]
+use korangar_debug::profiling::FrameMeasurement;
+use ragnarok_packets::{Friend, ShopId};
 
 use crate::interface::windows::WindowClass;
 
@@ -18,4 +21,46 @@ pub enum InterfaceEffect {
     ShowError(String),
     /// Play a sound effect.
     PlaySoundEffect(SoundEffectKey),
+
+    // -- Open window effects --
+    // The effect handler constructs the window with the appropriate Path
+    // arguments, so gameplay code doesn't need to know about ClientState paths.
+    OpenLoginWindow,
+    OpenCharacterSelectionWindow,
+    OpenCharacterOverviewWindow,
+    OpenHotbarWindow,
+    OpenRespawnWindow,
+    OpenDialogWindow,
+    OpenFriendRequestWindow(Friend),
+    OpenBuyCartWindow,
+    OpenBuyOrSellWindow(ShopId),
+    OpenSellCartWindow,
+    OpenMenuWindow,
+    OpenInventoryWindow,
+    OpenEquipmentWindow,
+    OpenSkillTreeWindow,
+    OpenStatsWindow,
+    OpenFriendListWindow,
+    OpenGameSettingsWindow,
+    OpenInterfaceSettingsWindow,
+    OpenGraphicsSettingsWindow,
+    OpenAudioSettingsWindow,
+    OpenBuyWindow,
+    OpenChatWindow,
+    OpenSellWindow,
+    OpenCharacterCreationWindow(usize),
+
+    // Debug-only windows
+    #[cfg(feature = "debug")]
+    OpenMapsWindow,
+    #[cfg(feature = "debug")]
+    OpenCommandsWindow,
+    #[cfg(feature = "debug")]
+    OpenThemeInspectorWindow,
+    #[cfg(feature = "debug")]
+    OpenProfilerWindow,
+    #[cfg(feature = "debug")]
+    OpenFrameInspectorWindow(FrameMeasurement),
+    #[cfg(feature = "debug")]
+    OpenPacketInspectorWindow,
 }

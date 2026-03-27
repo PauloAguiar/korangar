@@ -8,7 +8,7 @@ use rust_state::RustState;
 use crate::FadeDirection;
 use crate::graphics::EntityInstruction;
 use crate::loaders::GAT_TILE_SIZE;
-use crate::world::{AnimationData, AnimationState, Camera, EntityType, FadeState, ItemResource, ItemResourceKey, Library, Map};
+use crate::world::{AnimationData, AnimationState, Camera, EntityType, FadeState, ItemResource, ItemResourceKey, Library};
 
 pub const ITEM_SPRITE_PREFIX: &str = "아이템\\";
 
@@ -33,7 +33,7 @@ pub struct GroundItem {
 
 impl GroundItem {
     pub fn new(
-        map: &Map,
+        get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>,
         item_id: ItemId,
         entity_id: EntityId,
         is_identified: bool,
@@ -45,7 +45,7 @@ impl GroundItem {
     ) -> Option<Self> {
         const SUBTILE_DIVISOR: f32 = 12.0;
 
-        let mut world_position = map.get_world_position(tile_position)?;
+        let mut world_position = get_world_position(tile_position)?;
         let offset_x = (x_offset as f32 / SUBTILE_DIVISOR - 0.5) * GAT_TILE_SIZE;
         let offset_z = (y_offset as f32 / SUBTILE_DIVISOR - 0.5) * GAT_TILE_SIZE;
         world_position += Vector3::new(offset_x, 0.0, offset_z);

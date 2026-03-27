@@ -383,11 +383,14 @@ mod thread_tests {
         use crate::notification::SimulationNotification;
 
         fn assert_send<T: Send>() {}
+        fn assert_send_sync<T: Send + Sync>() {}
         assert_send::<SimulationSnapshot>();
         assert_send::<MapSnapshot>();
         assert_send::<ConnectionSnapshot>();
         assert_send::<EntitySnapshot>();
         assert_send::<SimulationCommand>();
         assert_send::<SimulationNotification>();
+        assert_send_sync::<crate::entity_state::SimEntityState>();
+        assert_send_sync::<crate::entity_state::SimMovement>();
     }
 }

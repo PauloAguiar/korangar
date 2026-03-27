@@ -14,6 +14,8 @@ use ragnarok_packets::{
     WorldPosition,
 };
 use rust_state::{Path, RustState, VecItem};
+
+use super::Traversable;
 #[cfg(feature = "debug")]
 use smallvec::smallvec_inline;
 #[cfg(feature = "debug")]
@@ -455,6 +457,13 @@ impl Common {
     /// Takes a position lookup function instead of a full Map reference.
     pub fn update_simulation(&mut self, get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>, client_tick: ClientTick) {
         self.update_movement_with(&get_world_position, client_tick);
+        self.update_animation_and_fade(client_tick);
+    }
+
+    /// Update animation state, fade state, and attack/pickup completion.
+    /// This is the part of update_simulation that stays on the main thread
+    /// when the sim thread handles movement interpolation.
+    pub fn update_animation_and_fade(&mut self, client_tick: ClientTick) {
         self.animation_state.update(client_tick);
 
         if self.fade_state.is_fading() && self.fade_state.is_done_fading_in(client_tick) {
@@ -559,7 +568,7 @@ impl Common {
 
     pub fn move_from_to(
         &mut self,
-        map: &Map,
+        map: &impl Traversable,
         path_finder: &mut PathFinder,
         start: TilePosition,
         goal: TilePosition,
@@ -1140,12 +1149,13 @@ pub struct Npc {
 impl Npc {
     pub fn new(
         library: &Library,
-        map: &Map,
+        traversable: &impl Traversable,
+        get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>,
         path_finder: &mut PathFinder,
         entity_data: EntityData,
         client_tick: ClientTick,
     ) -> Option<Self> {
-        let Some(position) = map.get_world_position(entity_data.position.tile_position()) else {
+        let Some(position) = get_world_position(entity_data.position.tile_position()) else {
             #[cfg(feature = "debug")]
             korangar_debug::logging::print_debug!(
                 "[{}] NPC with id {:?} is out of map bounds",
@@ -1165,7 +1175,7 @@ impl Npc {
 
         if let Some(destination) = entity_data.destination {
             common.move_from_to(
-                map,
+                traversable,
                 path_finder,
                 entity_data.position.tile_position(),
                 destination.tile_position(),
@@ -1410,14 +1420,56 @@ impl Entity {
         self.get_common_mut().update_simulation(get_world_position, client_tick);
     }
 
+    /// Update animation/fade only (movement handled by sim thread).
+    pub fn update_animation_and_fade(&mut self, client_tick: ClientTick) {
+        self.get_common_mut().update_animation_and_fade(client_tick);
+    }
+
     /// Interface-only update. See Common::update_interface.
     pub fn update_interface(&mut self, audio_engine: &AudioEngine<GameFileLoader>, camera: &dyn Camera, client_tick: ClientTick) {
         self.get_common_mut().update_interface(audio_engine, camera, client_tick);
     }
 
+    /// Extract lightweight simulation state for the sim thread.
+    pub fn to_sim_state(&self) -> korangar_simulation::SimEntityState {
+        let common = self.get_common();
+        let movement = common.active_movement.as_ref().map(|m| {
+            korangar_simulation::SimMovement {
+                steps: m.steps.iter().map(|s| korangar_simulation::SimStep {
+                    arrival_position: s.arrival_position,
+                    arrival_timestamp: s.arrival_timestamp,
+                }).collect(),
+            }
+        });
+        korangar_simulation::SimEntityState {
+            entity_id: common.entity_id,
+            position: common.world_position,
+            tile_position: common.tile_position,
+            direction: common.direction,
+            movement,
+            idle: common.active_movement.is_none(),
+            stopped_moving: false,
+        }
+    }
+
+    /// Apply simulation results from the sim thread back to this entity.
+    pub fn apply_sim_result(&mut self, output: &korangar_simulation::SimEntityOutput, client_tick: ClientTick) {
+        let common = self.get_common_mut();
+        common.world_position = output.position;
+        common.tile_position = output.tile_position;
+        common.direction = output.direction;
+        if output.stopped_moving {
+            common.stopped_moving = true;
+            // Movement completed on the sim thread -- clear it on the main
+            // thread too and transition to idle animation.
+            common.active_movement = None;
+            common.animation_state.idle(common.entity_type, client_tick);
+        }
+    }
+
     pub fn move_from_to(
         &mut self,
-        map: &Map,
+        map: &impl Traversable,
         path_finder: &mut PathFinder,
         from: TilePosition,
         to: TilePosition,

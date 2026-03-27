@@ -5,14 +5,14 @@ use cgmath::{Point3, Vector3};
 #[cfg(feature = "debug")]
 use korangar_debug::logging::Colorize;
 use korangar_interface::application::Clip;
-use ragnarok_packets::{EntityId, QuestColor, QuestEffectPacket};
+use ragnarok_packets::{EntityId, QuestColor, QuestEffectPacket, TilePosition};
 use rand_aes::tls::rand_f32;
 
 use crate::graphics::{Color, ScreenClip, ScreenPosition, ScreenSize, Texture};
 use crate::loaders::{FontSize, ImageType, Scaling, TextureLoader};
 use crate::renderer::{GameInterfaceRenderer, SpriteRenderer};
 use crate::world::Camera;
-use crate::{Entity, Map};
+use crate::Entity;
 
 pub trait Particle {
     fn update(&mut self, delta_time: f32) -> bool;
@@ -156,10 +156,14 @@ pub struct QuestIcon {
 }
 
 impl QuestIcon {
-    pub fn new(texture_loader: &TextureLoader, map: &Map, quest_effect: QuestEffectPacket) -> Option<Self> {
+    pub fn new(
+        texture_loader: &TextureLoader,
+        get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>,
+        quest_effect: QuestEffectPacket,
+    ) -> Option<Self> {
         // TODO: Use the height of the entity as offset.
         let icon_offset = Vector3::new(0.0, 25.0, 0.0);
-        let Some(entity_position) = map.get_world_position(quest_effect.position) else {
+        let Some(entity_position) = get_world_position(quest_effect.position) else {
             #[cfg(feature = "debug")]
             korangar_debug::logging::print_debug!("[{}] quest icon is out of map bounds", "error".red());
             return None;
@@ -213,10 +217,15 @@ impl ParticleHolder {
         self.particles.push(particle);
     }
 
-    pub fn add_quest_icon(&mut self, texture_loader: &TextureLoader, map: &Map, quest_effect: QuestEffectPacket) {
+    pub fn add_quest_icon(
+        &mut self,
+        texture_loader: &TextureLoader,
+        get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>,
+        quest_effect: QuestEffectPacket,
+    ) {
         let entity_id = quest_effect.entity_id;
 
-        if let Some(quest_icon) = QuestIcon::new(texture_loader, map, quest_effect) {
+        if let Some(quest_icon) = QuestIcon::new(texture_loader, get_world_position, quest_effect) {
             self.quest_icons.insert(entity_id, quest_icon);
         }
     }
