@@ -44,11 +44,11 @@ pub struct SavedConnection {
 /// and shared state. The real thread calls `pump()` each iteration;
 /// tests call it directly for deterministic control.
 pub struct SimOrchestrator {
-    pub mode: SimMode,
+    pub(crate) mode: SimMode,
     shared_game_state: crate::shared_state::SharedGameStateHandle,
     shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
     /// Saved from the last successful login, used to reconnect on logout.
-    pub saved_connection: Option<SavedConnection>,
+    pub(crate) saved_connection: Option<SavedConnection>,
 }
 
 impl SimOrchestrator {
@@ -106,7 +106,7 @@ impl SimOrchestrator {
                     }
                 }
 
-                let transition_to_map = crate::lobby_handler::process_lobby_events(
+                let result = crate::lobby_handler::process_lobby_events(
                     lobby_state,
                     network_events,
                     net,
@@ -117,7 +117,7 @@ impl SimOrchestrator {
                 lobby_shared.lobby = lobby_state.clone();
                 drop(lobby_shared);
 
-                if transition_to_map {
+                if matches!(result, crate::lobby_handler::LobbyResult::TransitionToMap) {
                     self.mode = SimMode::Map(crate::simulation_state::SimulationState::new(self.shared_game_state.clone()));
                 }
             }
@@ -135,11 +135,7 @@ impl SimOrchestrator {
 
                 let result = state.tick(sim_commands, network_events, net);
 
-                let return_to_lobby = state.logged_out
-                    || result
-                        .notifications
-                        .iter()
-                        .any(|n| matches!(n, crate::SimulationNotification::ChangeToLobby));
+                let return_to_lobby = state.logged_out || result.return_to_lobby;
                 // Write all output to shared game state.
                 {
                     let mut shared = self.shared_game_state.write().unwrap();
@@ -147,16 +143,13 @@ impl SimOrchestrator {
                     shared.ready = result.ready;
                     shared.tick = state.current_tick.0;
                     shared.buffered_target = result.buffered_target;
-                    shared.ui_effects.extend(result.ui_effects);
-                    shared.notifications.extend(result.notifications);
+                    shared.sim_events.extend(result.sim_events);
+                    if return_to_lobby {
+                        shared.return_to_lobby = true;
+                    }
                 }
 
                 if return_to_lobby {
-                    {
-                        let mut shared = self.shared_game_state.write().unwrap();
-                        shared.notifications.push(crate::SimulationNotification::ChangeToLobby);
-                    }
-
                     // Reconnect to character server if we have saved credentials.
                     if let Some(conn) = &self.saved_connection {
                         let conn = conn.clone();
@@ -168,10 +161,7 @@ impl SimOrchestrator {
                         });
                     }
                     self.mode = SimMode::Lobby(LobbyState::Disconnected);
-                    *self.shared_lobby_state.write().unwrap() = crate::shared_state::SharedLobbyState {
-                        lobby: LobbyState::Disconnected,
-                        notifications: Vec::new(),
-                    };
+                    *self.shared_lobby_state.write().unwrap() = crate::shared_state::SharedLobbyState::default();
                 }
             }
         }

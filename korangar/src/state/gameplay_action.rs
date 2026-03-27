@@ -1,14 +1,14 @@
 use korangar_networking::MessageColor;
 use ragnarok_packets::{AccountId, AttackRange, CharacterId, ClientTick, EntityId, EquipPosition, Friend, InventoryIndex, SkillId, SkillLevel, StatType};
 
-use crate::state::{ChatMessage, GameplayState};
+use crate::state::{ChatMessage, ClientState};
 use crate::world::Entity;
 
-/// Methods on GameplayState for handling pure gameplay state mutations.
+/// Methods on ClientState for handling pure gameplay state mutations.
 /// These methods do NOT touch interface, audio, or networking -- they only
 /// modify gameplay state. This makes them candidates for moving to the
 /// simulation thread.
-impl GameplayState {
+impl ClientState {
     /// Set stat point costs for the player (from InitialStats event).
     pub fn set_stat_costs(
         &mut self,
@@ -196,40 +196,6 @@ impl GameplayState {
     /// Add an entity to the entity list.
     pub fn add_entity(&mut self, entity: Entity) {
         self.entities.push(entity);
-    }
-
-    /// Find a mutable entity by ID.
-    pub fn find_entity_mut(&mut self, entity_id: EntityId) -> Option<&mut Entity> {
-        self.entities.iter_mut().find(|e| e.get_entity_id() == entity_id)
-    }
-
-    /// Find a mutable entity in both living and dead lists.
-    pub fn find_entity_any_mut(&mut self, entity_id: EntityId) -> Option<&mut Entity> {
-        self.entities
-            .iter_mut()
-            .chain(self.dead_entities.iter_mut())
-            .find(|e| e.get_entity_id() == entity_id)
-    }
-
-    /// Move an entity from living to dead list.
-    pub fn move_entity_to_dead(&mut self, entity_id: EntityId) -> Option<Entity> {
-        if let Some(index) = self.entities.iter().position(|e| e.get_entity_id() == entity_id) {
-            let entity = self.entities.remove(index);
-            self.dead_entities.push(entity.clone());
-            Some(entity)
-        } else {
-            None
-        }
-    }
-
-    /// Remove all entities except the player (index 0). Used on map change.
-    pub fn clear_non_player_entities(&mut self) {
-        self.entities.truncate(1);
-    }
-
-    /// Add a dead entity.
-    pub fn add_dead_entity(&mut self, entity: Entity) {
-        self.dead_entities.push(entity);
     }
 
     /// Replace or add an entity. Inherits fade state if the entity already

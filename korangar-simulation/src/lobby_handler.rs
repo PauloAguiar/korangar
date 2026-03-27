@@ -1,19 +1,23 @@
 use korangar_networking::NetworkEvent;
 
 use crate::network_command::NetworkSender;
-use crate::notification::SimulationNotification;
 use crate::orchestrator::{LobbyState, SavedConnection};
-use crate::shared_state::SharedLobbyState;
+use crate::shared_state::{MapTransitionData, SharedLobbyState};
+
+/// Result of processing lobby events.
+pub(crate) enum LobbyResult {
+    Continue,
+    TransitionToMap,
+}
 
 /// Process lobby network events. Updates lobby_state and lobby_shared in place.
-/// Returns `true` if the orchestrator should transition to map mode.
 pub(crate) fn process_lobby_events(
     lobby_state: &mut LobbyState,
     network_events: Vec<NetworkEvent>,
     net: &mut impl NetworkSender,
     lobby_shared: &mut SharedLobbyState,
     saved_connection: &Option<SavedConnection>,
-) -> bool {
+) -> LobbyResult {
     let mut transition_to_map = false;
 
     for event in network_events {
@@ -26,18 +30,16 @@ pub(crate) fn process_lobby_events(
                     login_data,
                     character_servers,
                 };
-                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                lobby_shared.lobby_generation += 1;
             }
             NetworkEvent::LoginServerConnectionFailed { message, .. } => {
                 *lobby_state = LobbyState::Disconnected;
-                lobby_shared.notifications.push(SimulationNotification::ShowError {
-                    message: message.to_owned(),
-                });
+                lobby_shared.errors.push(message.to_owned());
             }
             NetworkEvent::LoginServerDisconnected { reason } => {
                 if reason != korangar_networking::DisconnectReason::ClosedByClient {
                     *lobby_state = LobbyState::Disconnected;
-                    lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                    lobby_shared.lobby_generation += 1;
                 }
             }
             NetworkEvent::CharacterServerConnected { normal_slot_count } => {
@@ -60,28 +62,21 @@ pub(crate) fn process_lobby_events(
                     characters: Vec::new(),
                     normal_slot_count: normal_slot_count as usize,
                 };
-                // The sim thread requests the character list itself.
-                // Don't emit LobbyStateChanged yet -- wait for CharacterList
-                // to arrive so the UI opens with characters already populated
-                // (avoids a visible flicker of an empty selection screen).
+                // Don't bump generation yet -- wait for CharacterList to arrive
+                // so the UI opens with characters already populated (avoids flicker).
                 net.send(crate::network_command::NetworkCommand::RequestCharacterList);
             }
             NetworkEvent::CharacterServerConnectionFailed { message, .. } => {
                 *lobby_state = LobbyState::Disconnected;
-                lobby_shared.notifications.push(SimulationNotification::ShowError {
-                    message: message.to_owned(),
-                });
+                lobby_shared.errors.push(message.to_owned());
             }
             NetworkEvent::CharacterServerDisconnected { reason } => {
                 *lobby_state = LobbyState::Disconnected;
                 if reason == korangar_networking::DisconnectReason::ClosedByClient {
                     // Intentional disconnect (user clicked Back on char screen).
-                    // Disconnect from login server too and show login screen.
                     net.send(crate::network_command::NetworkCommand::DisconnectFromLoginServer);
-                    lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
-                } else {
-                    lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
                 }
+                lobby_shared.lobby_generation += 1;
             }
             NetworkEvent::AccountId { .. } => {
                 // Ignored.
@@ -90,39 +85,33 @@ pub(crate) fn process_lobby_events(
                 if let LobbyState::CharacterServer { characters: chars, .. } = lobby_state {
                     *chars = characters;
                 }
-                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                lobby_shared.lobby_generation += 1;
             }
             NetworkEvent::CharacterCreated { character_information } => {
                 if let LobbyState::CharacterServer { characters, .. } = lobby_state {
                     characters.push(character_information);
                 }
-                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                lobby_shared.lobby_generation += 1;
             }
             NetworkEvent::CharacterCreationFailed { message, .. } => {
-                lobby_shared.notifications.push(SimulationNotification::ShowError {
-                    message: message.to_owned(),
-                });
+                lobby_shared.errors.push(message.to_owned());
             }
             NetworkEvent::CharacterSelectionFailed { message, .. } => {
-                lobby_shared.notifications.push(SimulationNotification::ShowError {
-                    message: message.to_owned(),
-                });
+                lobby_shared.errors.push(message.to_owned());
             }
             NetworkEvent::CharacterDeleted => {
                 // TODO: Track which character is being deleted in LobbyState
-                // and remove it here. For now just notify the UI.
-                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                // and remove it here. For now just signal the UI.
+                lobby_shared.lobby_generation += 1;
             }
             NetworkEvent::CharacterDeletionFailed { message, .. } => {
-                lobby_shared.notifications.push(SimulationNotification::ShowError {
-                    message: message.to_owned(),
-                });
+                lobby_shared.errors.push(message.to_owned());
             }
             NetworkEvent::CharacterSlotSwitched => {
-                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                lobby_shared.lobby_generation += 1;
             }
             NetworkEvent::CharacterSlotSwitchFailed => {
-                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
+                lobby_shared.lobby_generation += 1;
             }
             NetworkEvent::CharacterSelected {
                 login_data: char_login_data,
@@ -143,7 +132,7 @@ pub(crate) fn process_lobby_events(
                     net.send(crate::network_command::NetworkCommand::RequestClientTick);
 
                     if let Some(char_info) = characters.iter().find(|c| c.character_id == char_login_data.character_id).cloned() {
-                        lobby_shared.notifications.push(SimulationNotification::ChangeToMap {
+                        lobby_shared.map_transition = Some(MapTransitionData {
                             login_data: char_login_data,
                             character_information: char_info,
                             login_server_login_data: login_server_data,
@@ -160,5 +149,9 @@ pub(crate) fn process_lobby_events(
         }
     }
 
-    transition_to_map
+    if transition_to_map {
+        LobbyResult::TransitionToMap
+    } else {
+        LobbyResult::Continue
+    }
 }

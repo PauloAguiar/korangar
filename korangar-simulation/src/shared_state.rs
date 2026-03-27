@@ -1,18 +1,29 @@
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 
-use korangar_networking::{InventoryItem, MessageColor, NoMetadata};
-use ragnarok_packets::{AttackRange, EntityId, Friend, SkillId, SkillInformation, SkillLevel, StatType};
+use korangar_networking::{HotkeyState, InventoryItem, MessageColor, NoMetadata, ShopItem};
+use ragnarok_packets::{
+    BuyShopItemsResult, ClientTick, EntityId, Friend, SellItemInformation, SellItemsResult,
+    ShopId, SkillInformation, StatType, TilePosition,
+};
 
 use crate::entity_state::SimEntityState;
-use crate::notification::SimulationNotification;
 use crate::orchestrator::LobbyState;
-use crate::ui_effect::UIEffect;
+use crate::sim_event::SimEvent;
 
 /// A chat message with text and color.
 #[derive(Debug, Clone)]
 pub struct ChatMessage {
     pub text: String,
     pub color: MessageColor,
+}
+
+/// Data needed by the main thread when transitioning from lobby to map.
+#[derive(Debug, Clone)]
+pub struct MapTransitionData {
+    pub login_data: korangar_networking::CharacterServerLoginData,
+    pub character_information: ragnarok_packets::CharacterInformation,
+    pub login_server_login_data: korangar_networking::LoginServerLoginData,
 }
 
 // ── Lobby shared state ─────────────────────────────────────
@@ -22,16 +33,23 @@ pub struct ChatMessage {
 pub struct SharedLobbyState {
     /// Current lobby phase and its data (server list, character list).
     pub lobby: LobbyState,
-    /// Notifications for UI actions (open windows, show errors).
-    /// Drained by the main thread each frame.
-    pub notifications: Vec<SimulationNotification>,
+    /// Generation counter. Bumped on any lobby state change so the main
+    /// thread can detect transitions without notifications.
+    pub lobby_generation: u64,
+    /// Error messages for the user. Drained by the main thread each frame.
+    pub errors: Vec<String>,
+    /// Set when CharacterSelected transitions to map mode. The main thread
+    /// takes this to create the player entity and open game UI.
+    pub map_transition: Option<MapTransitionData>,
 }
 
 impl Default for SharedLobbyState {
     fn default() -> Self {
         Self {
             lobby: LobbyState::Disconnected,
-            notifications: Vec::new(),
+            lobby_generation: 0,
+            errors: Vec::new(),
+            map_transition: None,
         }
     }
 }
@@ -45,7 +63,7 @@ pub fn new_shared_lobby_state() -> SharedLobbyStateHandle {
 // ── Stat costs ───────────────────────────────────────────
 
 /// Stat point costs sent by the server (InitialStats event).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatCosts {
     pub strength: u8,
     pub agility: u8,
@@ -55,14 +73,46 @@ pub struct StatCosts {
     pub luck: u8,
 }
 
-/// A skill update received from the server (UpdateSkill event).
+// ── Dialog state ─────────────────────────────────────────
+
+/// Shared dialog state. Built incrementally by the sim thread from
+/// OpenDialog/AddNextButton/AddCloseButton/AddChoiceButtons events.
+#[derive(Debug, Clone, Default)]
+pub struct SharedDialogState {
+    pub npc_id: Option<EntityId>,
+    pub text: Vec<String>,
+    pub has_next_button: bool,
+    pub has_close_button: bool,
+    pub choices: Vec<String>,
+}
+
+// ── Shop state ──────────────────────────────────────────
+
+/// Shared shop state machine. Advanced by the sim thread from shop-related
+/// network events.
 #[derive(Debug, Clone)]
-pub struct SkillUpdate {
-    pub skill_id: SkillId,
-    pub skill_level: SkillLevel,
-    pub spell_point_cost: u16,
-    pub attack_range: AttackRange,
-    pub upgradable: bool,
+pub enum SharedShopState {
+    Closed,
+    AskBuyOrSell { shop_id: ShopId },
+    Buying { items: Vec<ShopItem<NoMetadata>> },
+    BuyResult(BuyShopItemsResult),
+    Selling { items: Vec<SellItemInformation> },
+    SellResult(SellItemsResult),
+}
+
+impl Default for SharedShopState {
+    fn default() -> Self {
+        Self::Closed
+    }
+}
+
+// ── Map change data ──────────────────────────────────────
+
+/// Pending map change from the sim thread (replaces ChangeMap SimEvent).
+#[derive(Debug, Clone)]
+pub struct PendingMapChange {
+    pub map_name: String,
+    pub position: TilePosition,
 }
 
 // ── Game (map) shared state ────────────────────────────────
@@ -78,9 +128,12 @@ pub struct SharedGameState {
 
     // ── Queues (drained by main thread each frame) ─────────
     /// UI effects produced by the sim thread for the main thread.
-    pub ui_effects: Vec<UIEffect>,
-    /// Notifications for entity lifecycle and UI actions.
-    pub notifications: Vec<SimulationNotification>,
+    pub sim_events: Vec<SimEvent>,
+
+    // ── Flags (polled by main thread) ──────────────────────
+    /// Set by sim thread when returning to lobby (logout or disconnect).
+    /// Main thread reads and resets this each frame.
+    pub return_to_lobby: bool,
 
     // ── Connection state ────────────────────────────────────
     pub is_map_server_connected: bool,
@@ -90,12 +143,47 @@ pub struct SharedGameState {
     pub friend_list: Vec<Friend>,
     pub chat_messages: Vec<ChatMessage>,
 
-    // ── Stats & skills (written by sim, read by main) ────
+    // ── Stats & skills (persistent, written by sim, read by main) ────
     pub stat_costs: Option<StatCosts>,
+    /// Current player stats. The sim thread replaces entries by discriminant
+    /// (each StatType variant overwrites the previous value for that stat).
     pub player_stats: Vec<StatType>,
+    /// Current skill tree. The sim thread applies UpdateSkill/RemoveSkill
+    /// directly so this always reflects the latest state.
     pub skill_tree: Vec<SkillInformation>,
-    pub skill_updates: Vec<SkillUpdate>,
-    pub removed_skills: Vec<SkillId>,
+    /// Generation counter for skill_tree. Bumped on any mutation so the
+    /// main thread can detect changes without deep comparison.
+    pub skill_tree_generation: u64,
+    /// Generation counter for player_stats. Bumped on any mutation.
+    pub player_stats_generation: u64,
+    /// Generation counter for friend_list. Bumped on any mutation.
+    pub friend_list_generation: u64,
+
+    // ── Inventory generation (inventory data already in `inventory` field) ──
+    /// Bumped on SetInventory, IventoryItemAdded, InventoryItemRemoved, UpdateEquippedPosition.
+    pub inventory_generation: u64,
+
+    // ── Hotbar ────────────────────────────────────────────────
+    pub hotbar_slots: Vec<HotkeyState>,
+    pub hotbar_generation: u64,
+
+    // ── Timer sync ────────────────────────────────────────────
+    pub client_tick_sync: Option<(ClientTick, Instant)>,
+
+    // ── Dialog ────────────────────────────────────────────────
+    pub dialog: SharedDialogState,
+    pub dialog_generation: u64,
+
+    // ── Shop ──────────────────────────────────────────────────
+    pub shop: SharedShopState,
+    pub shop_generation: u64,
+
+    // ── Map change ────────────────────────────────────────────
+    pub pending_map_change: Option<PendingMapChange>,
+
+    // ── Misc flags ────────────────────────────────────────────
+    pub player_resurrected: bool,
+    pub pending_friend_request: Option<Friend>,
 }
 
 impl Default for SharedGameState {
@@ -105,8 +193,8 @@ impl Default for SharedGameState {
             ready: false,
             tick: 0,
             buffered_target: None,
-            ui_effects: Vec::new(),
-            notifications: Vec::new(),
+            sim_events: Vec::new(),
+            return_to_lobby: false,
             is_map_server_connected: false,
             inventory: Vec::new(),
             friend_list: Vec::new(),
@@ -114,8 +202,20 @@ impl Default for SharedGameState {
             stat_costs: None,
             player_stats: Vec::new(),
             skill_tree: Vec::new(),
-            skill_updates: Vec::new(),
-            removed_skills: Vec::new(),
+            skill_tree_generation: 0,
+            player_stats_generation: 0,
+            friend_list_generation: 0,
+            inventory_generation: 0,
+            hotbar_slots: Vec::new(),
+            hotbar_generation: 0,
+            client_tick_sync: None,
+            dialog: SharedDialogState::default(),
+            dialog_generation: 0,
+            shop: SharedShopState::default(),
+            shop_generation: 0,
+            pending_map_change: None,
+            player_resurrected: false,
+            pending_friend_request: None,
         }
     }
 }

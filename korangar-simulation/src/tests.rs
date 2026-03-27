@@ -93,19 +93,6 @@ mod tests {
         assert_eq!(pos.y, 15.0);
     }
 
-    #[test]
-    fn test_notification_variants() {
-        use crate::notification::SimulationNotification;
-
-        let notif = SimulationNotification::LobbyStateChanged;
-        assert!(matches!(notif, SimulationNotification::LobbyStateChanged));
-
-        let notif = SimulationNotification::ChangeToLobby;
-        assert!(matches!(notif, SimulationNotification::ChangeToLobby));
-
-        let notif = SimulationNotification::ShowError { message: "test".to_string() };
-        assert!(matches!(notif, SimulationNotification::ShowError { .. }));
-    }
 }
 
 #[cfg(test)]
@@ -164,11 +151,7 @@ mod thread_tests {
 
     #[test]
     fn test_snapshot_types_are_send() {
-        use crate::notification::SimulationNotification;
-
-        fn assert_send<T: Send>() {}
         fn assert_send_sync<T: Send + Sync>() {}
-        assert_send::<SimulationNotification>();
         assert_send_sync::<crate::entity_state::SimEntityState>();
         assert_send_sync::<crate::entity_state::SimMovement>();
     }
@@ -186,7 +169,7 @@ mod sim_state_tests {
     use crate::network_command::{MockNetworkSender, NetworkCommand, NetworkSender};
     use crate::sim_thread::{BufferedAction, SimThreadCommand};
     use crate::simulation_state::SimulationState;
-    use crate::UIEffect;
+    use crate::SimEvent;
 
     fn new_mock_net() -> MockNetworkSender {
         MockNetworkSender::default()
@@ -230,10 +213,10 @@ mod sim_state_tests {
         assert!(state.entities[0].idle);
 
         // Entity data is carried in SimEntityState, no notification needed.
-        assert!(result.notifications.is_empty());
+        assert!(!result.return_to_lobby);
 
         // Should NOT forward AddEntity as a raw event
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
     #[test]
@@ -412,8 +395,11 @@ mod sim_state_tests {
         assert!(state.entities.is_empty());
         assert!(!state.ready);
         assert!(state.collision_data.is_none());
-        // ChangeMap should be forwarded (main thread needs it for map loading).
-        assert_eq!(result.ui_effects.len(), 1);
+        // ChangeMap now writes to shared state instead of producing a SimEvent.
+        assert!(result.sim_events.is_empty());
+        let shared = state.shared_state.read().unwrap();
+        assert!(shared.pending_map_change.is_some());
+        assert_eq!(shared.pending_map_change.as_ref().unwrap().map_name, "prontera");
     }
 
     #[test]
@@ -773,8 +759,8 @@ mod sim_state_tests {
         SimOrchestrator::new(crate::new_shared_game_state(), crate::new_shared_lobby_state())
     }
 
-    fn drain_ui_effects(orch: &SimOrchestrator) -> Vec<crate::UIEffect> {
-        std::mem::take(&mut orch.shared_game_state().write().unwrap().ui_effects)
+    fn drain_sim_events(orch: &SimOrchestrator) -> Vec<crate::SimEvent> {
+        std::mem::take(&mut orch.shared_game_state().write().unwrap().sim_events)
     }
 
     fn login_connected_event() -> NetworkEvent {
@@ -793,25 +779,29 @@ mod sim_state_tests {
         NetworkEvent::CharacterServerConnected { normal_slot_count: 3 }
     }
 
+    fn test_character_info(id: u32, name: &str, slot: u8) -> ragnarok_packets::CharacterInformation {
+        ragnarok_packets::CharacterInformation {
+            character_id: ragnarok_packets::CharacterId(id),
+            name: name.to_string(),
+            experience: 0, money: 0, job_experience: 0, job_level: 1,
+            body_state: 0, health_state: 0, effect_state: 0, virtue: 0, honor: 0,
+            stat_points: 0, health_points: 100, maximum_health_points: 100,
+            spell_points: 50, maximum_spell_points: 50, movement_speed: 150,
+            job_id: ragnarok_packets::JobId(0), head: 0, body: 0, weapon: 0,
+            base_level: 1, sp_point: 0, accessory: 0, shield: 0,
+            accessory2: 0, accessory3: 0, head_palette: 0, body_palette: 0,
+            strength: 1, agility: 1, vitality: 1, intelligence: 1,
+            dexterity: 1, luck: 1, character_number: slot, hair_color: 0,
+            b_is_changed_char: 0, map_name: "prontera.gat".to_string(),
+            deletion_reverse_date: 0, robe_palette: 0,
+            character_slot_change_count: 0, character_name_change_count: 0,
+            sex: ragnarok_packets::Sex::Male,
+        }
+    }
+
     fn character_list_event() -> NetworkEvent {
         NetworkEvent::CharacterList {
-            characters: vec![ragnarok_packets::CharacterInformation {
-                character_id: ragnarok_packets::CharacterId(1),
-                name: "TestChar".to_string(),
-                experience: 0, money: 0, job_experience: 0, job_level: 1,
-                body_state: 0, health_state: 0, effect_state: 0, virtue: 0, honor: 0,
-                stat_points: 0, health_points: 100, maximum_health_points: 100,
-                spell_points: 50, maximum_spell_points: 50, movement_speed: 150,
-                job_id: ragnarok_packets::JobId(0), head: 0, body: 0, weapon: 0,
-                base_level: 1, sp_point: 0, accessory: 0, shield: 0,
-                accessory2: 0, accessory3: 0, head_palette: 0, body_palette: 0,
-                strength: 1, agility: 1, vitality: 1, intelligence: 1,
-                dexterity: 1, luck: 1, character_number: 0, hair_color: 0,
-                b_is_changed_char: 0, map_name: "prontera.gat".to_string(),
-                deletion_reverse_date: 0, robe_palette: 0,
-                character_slot_change_count: 0, character_name_change_count: 0,
-                sex: ragnarok_packets::Sex::Male,
-            }],
+            characters: vec![test_character_info(1, "TestChar", 0)],
         }
     }
 
@@ -848,7 +838,7 @@ mod sim_state_tests {
 
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
         // LoginServerConnected is consumed by the sim, not forwarded.
-        assert!(drain_ui_effects(&orch).is_empty());
+        assert!(drain_sim_events(&orch).is_empty());
     }
 
     #[test]
@@ -868,13 +858,13 @@ mod sim_state_tests {
         let mut net = new_mock_net();
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut net);
-        drain_ui_effects(&orch);
+        drain_sim_events(&orch);
 
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
-        assert!(drain_ui_effects(&orch).is_empty());
+        assert!(drain_sim_events(&orch).is_empty());
 
 
     }
@@ -923,7 +913,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![character_list_event()], &mut net);
         enter_map(&mut orch, &mut net);
         assert!(matches!(orch.mode, SimMode::Map(_)));
-        drain_ui_effects(&orch);
+        drain_sim_events(&orch);
 
         // Unexpected map server disconnect returns to lobby.
         orch.pump(vec![], vec![NetworkEvent::MapServerDisconnected {
@@ -955,7 +945,7 @@ mod sim_state_tests {
         let mut orch = new_orch();
         enter_map(&mut orch, &mut net);
         assert!(matches!(orch.mode, SimMode::Map(_)));
-        drain_ui_effects(&orch);
+        drain_sim_events(&orch);
 
         orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
@@ -1112,10 +1102,12 @@ mod sim_state_tests {
         let mut net = new_mock_net();
         let mut orch = new_orch();
 
-        // Login → should emit LobbyStateChanged.
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+
+        // Login → should increment lobby_generation.
         orch.pump(vec![], vec![login_connected_event()], &mut net);
-        let lobby_shared = orch.shared_lobby_state().read().unwrap();
-        assert!(lobby_shared.notifications.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after > gen_before);
     }
 
     #[test]
@@ -1123,20 +1115,20 @@ mod sim_state_tests {
         let mut net = new_mock_net();
         let mut orch = new_orch();
 
-        // Login → emits LobbyStateChanged.
+        // Login → increments lobby_generation.
         orch.pump(vec![], vec![login_connected_event()], &mut net);
-        let notifs: Vec<_> = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
+        let gen_after_login = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after_login > 0);
 
-        // CharacterServerConnected → does NOT emit LobbyStateChanged (waits for CharacterList).
+        // CharacterServerConnected → does NOT increment lobby_generation (waits for CharacterList).
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        let notifs: Vec<_> = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(!notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
+        let gen_after_char_server = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert_eq!(gen_after_char_server, gen_after_login);
 
-        // CharacterList → NOW emits LobbyStateChanged.
+        // CharacterList → NOW increments lobby_generation.
         orch.pump(vec![], vec![character_list_event()], &mut net);
-        let notifs: Vec<_> = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
+        let gen_after_char_list = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after_char_list > gen_after_char_server);
     }
 
     // ── CharacterServerDisconnected(ClosedByClient) from char screen ──
@@ -1150,8 +1142,8 @@ mod sim_state_tests {
         orch.pump(vec![], vec![character_list_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
-        // Clear previous notifications and net commands.
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        // Record generation before action and clear net commands.
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
         net.drain();
 
         // User clicks Back → ClosedByClient.
@@ -1162,10 +1154,9 @@ mod sim_state_tests {
         // Should go to Disconnected.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
-        // Should emit LobbyStateChanged (not ChangeToLobby).
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
-        assert!(!notifs.iter().any(|n| matches!(n, crate::SimulationNotification::ChangeToLobby)));
+        // Should increment lobby_generation (not set return_to_lobby).
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after > gen_before);
 
         // Should send DisconnectFromLoginServer.
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::DisconnectFromLoginServer)));
@@ -1182,7 +1173,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![character_list_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
         net.drain();
 
         // Unexpected disconnect (connection error).
@@ -1192,10 +1183,9 @@ mod sim_state_tests {
 
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
-        // Should emit LobbyStateChanged (not ChangeToLobby).
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
-        assert!(!notifs.iter().any(|n| matches!(n, crate::SimulationNotification::ChangeToLobby)));
+        // Should increment lobby_generation.
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after > gen_before);
 
         // Should NOT send DisconnectFromLoginServer (only ClosedByClient does that).
         assert!(!net.commands.iter().any(|c| matches!(c, NetworkCommand::DisconnectFromLoginServer)));
@@ -1221,26 +1211,10 @@ mod sim_state_tests {
             }
         }
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
 
         // Create a new character.
-        let new_char = ragnarok_packets::CharacterInformation {
-            character_id: ragnarok_packets::CharacterId(2),
-            name: "NewChar".to_string(),
-            experience: 0, money: 0, job_experience: 0, job_level: 1,
-            body_state: 0, health_state: 0, effect_state: 0, virtue: 0, honor: 0,
-            stat_points: 0, health_points: 100, maximum_health_points: 100,
-            spell_points: 50, maximum_spell_points: 50, movement_speed: 150,
-            job_id: ragnarok_packets::JobId(0), head: 0, body: 0, weapon: 0,
-            base_level: 1, sp_point: 0, accessory: 0, shield: 0,
-            accessory2: 0, accessory3: 0, head_palette: 0, body_palette: 0,
-            strength: 1, agility: 1, vitality: 1, intelligence: 1,
-            dexterity: 1, luck: 1, character_number: 1, hair_color: 0,
-            b_is_changed_char: 0, map_name: "prontera.gat".to_string(),
-            deletion_reverse_date: 0, robe_palette: 0,
-            character_slot_change_count: 0, character_name_change_count: 0,
-            sex: ragnarok_packets::Sex::Male,
-        };
+        let new_char = test_character_info(2, "NewChar", 1);
         orch.pump(vec![], vec![NetworkEvent::CharacterCreated {
             character_information: new_char,
         }], &mut net);
@@ -1256,9 +1230,9 @@ mod sim_state_tests {
             }
         }
 
-        // Should emit LobbyStateChanged.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
+        // Should increment lobby_generation.
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after > gen_before);
     }
 
     // ── CharacterDeleted emits LobbyStateChanged ──
@@ -1271,12 +1245,12 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
 
         orch.pump(vec![], vec![NetworkEvent::CharacterDeleted], &mut net);
 
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after > gen_before);
     }
 
     // ── CharacterSlotSwitched emits LobbyStateChanged ──
@@ -1289,12 +1263,12 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
 
         orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitched], &mut net);
 
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after > gen_before);
     }
 
     // ── AccountId is ignored (no state change) ──
@@ -1306,7 +1280,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
 
         orch.pump(vec![], vec![NetworkEvent::AccountId {
             account_id: ragnarok_packets::AccountId(999),
@@ -1315,9 +1289,9 @@ mod sim_state_tests {
         // State should not change.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        // No notifications emitted.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.is_empty());
+        // No generation change.
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert_eq!(gen_after, gen_before);
     }
 
     // ── Network commands in Lobby mode are sent via NetworkSender ──
@@ -1520,23 +1494,24 @@ mod sim_state_tests {
     // ── SimulationState tests (map-only) ─────────────────────
 
     #[test]
-    fn sim_state_defers_map_events_without_collision_data() {
+    fn sim_state_creates_entity_without_collision_data() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.set_tick(ragnarok_packets::ClientTick(1000));
         // No collision data set.
 
-        // Entity event should be deferred, not forwarded.
-        let result = state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
-        assert!(result.ui_effects.is_empty());
-        assert!(result.notifications.is_empty());
-        assert!(!state.deferred_events.is_empty());
+        // Entity is created immediately with placeholder world position.
+        state.tick(vec![], vec![add_entity_event(EntityId(1), 2, 3, 150)], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].tile_position, TilePosition { x: 2, y: 3 });
+        // World position is placeholder (0,0,0) without collision data.
+        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
-        // Once collision data arrives, deferred events are processed.
-        state.collision_data = Some(test_collision_5x5());
-        let result = state.tick(vec![], vec![], &mut net);
-        assert_eq!(state.entities.len(), 1); // Entity was created from the deferred event.
-        assert!(state.deferred_events.is_empty());
+        // When collision data arrives, positions are corrected.
+        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        // World position now computed from collision data.
+        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
 
     // ── Shared state tests ────────────────────────────────────
@@ -1693,6 +1668,8 @@ mod sim_state_tests {
         // Start in Disconnected (default).
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+
         // CharacterServerConnected arrives with no prior login and no saved_connection.
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
 
@@ -1702,9 +1679,9 @@ mod sim_state_tests {
         // No network commands sent (RequestCharacterList should NOT be sent).
         assert!(net.commands.is_empty());
 
-        // No notifications emitted.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.is_empty());
+        // No generation change.
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert_eq!(gen_after, gen_before);
     }
 
     // CharacterCreationFailed emits ShowError notification.
@@ -1717,7 +1694,8 @@ mod sim_state_tests {
         orch.pump(vec![], vec![character_list_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        // Clear previous errors.
+        orch.shared_lobby_state().write().unwrap().errors.clear();
 
         orch.pump(vec![], vec![NetworkEvent::CharacterCreationFailed {
             message: "Name already used",
@@ -1727,9 +1705,8 @@ mod sim_state_tests {
         // State should remain CharacterServer (not change).
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
-        // Should emit ShowError with the message.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::ShowError { message } if message == "Name already used")));
+        // Should add error with the message.
+        assert!(orch.shared_lobby_state().read().unwrap().errors.iter().any(|e| e == "Name already used"));
 
         // No network commands sent.
         // (drain previous commands first)
@@ -1746,7 +1723,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        orch.shared_lobby_state().write().unwrap().errors.clear();
 
         orch.pump(vec![], vec![NetworkEvent::CharacterDeletionFailed {
             message: "Not allowed",
@@ -1756,9 +1733,8 @@ mod sim_state_tests {
         // State should remain CharacterServer.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
-        // Should emit ShowError.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::ShowError { message } if message == "Not allowed")));
+        // Should add error.
+        assert!(orch.shared_lobby_state().read().unwrap().errors.iter().any(|e| e == "Not allowed"));
     }
 
     // CharacterSlotSwitchFailed emits LobbyStateChanged.
@@ -1770,16 +1746,16 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
 
         orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitchFailed], &mut net);
 
         // State should remain CharacterServer.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
-        // Should emit LobbyStateChanged.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
+        // Should increment lobby_generation.
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after > gen_before);
     }
 
     // CharacterSelected when NOT in CharacterServer state is ignored.
@@ -1792,7 +1768,6 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
         net.drain();
 
         // CharacterSelected arrives in LoginServer state → should be ignored.
@@ -1804,9 +1779,8 @@ mod sim_state_tests {
         // No network commands sent (no DisconnectFromCharacterServer, no ConnectToMapServer).
         assert!(net.commands.is_empty());
 
-        // No ChangeToMap notification emitted.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(!notifs.iter().any(|n| matches!(n, crate::SimulationNotification::ChangeToMap { .. })));
+        // No map_transition set.
+        assert!(orch.shared_lobby_state().read().unwrap().map_transition.is_none());
     }
 
     // UpdateClientTick in lobby mode is silently ignored.
@@ -1816,7 +1790,7 @@ mod sim_state_tests {
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut net);
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
         net.drain();
 
         orch.pump(vec![], vec![NetworkEvent::UpdateClientTick {
@@ -1827,9 +1801,9 @@ mod sim_state_tests {
         // State unchanged.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        // No notifications.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.is_empty());
+        // No generation change.
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert_eq!(gen_after, gen_before);
 
         // No commands.
         assert!(net.commands.is_empty());
@@ -1842,7 +1816,7 @@ mod sim_state_tests {
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut net);
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
         net.drain();
 
         // Send an event that only makes sense in map mode.
@@ -1854,9 +1828,9 @@ mod sim_state_tests {
         // State unchanged.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        // No notifications.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.is_empty());
+        // No generation change.
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert_eq!(gen_after, gen_before);
 
         // No commands.
         assert!(net.commands.is_empty());
@@ -1871,7 +1845,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
 
         orch.pump(vec![], vec![NetworkEvent::LoginServerDisconnected {
             reason: korangar_networking::DisconnectReason::ClosedByClient,
@@ -1880,9 +1854,9 @@ mod sim_state_tests {
         // ClosedByClient is intentional -- state should NOT change to Disconnected.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        // No notifications emitted.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.is_empty());
+        // No generation change.
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert_eq!(gen_after, gen_before);
     }
 
     // CharacterList when NOT in CharacterServer state: characters are not stored
@@ -1896,16 +1870,16 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
 
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
         // State should still be LoginServer (characters not stored anywhere).
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        // LobbyStateChanged notification IS still emitted (unconditional).
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
+        // lobby_generation IS still incremented (unconditional).
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after > gen_before);
     }
 
     // CharacterCreated when NOT in CharacterServer state: character is not stored
@@ -1919,25 +1893,9 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
 
-        let new_char = ragnarok_packets::CharacterInformation {
-            character_id: ragnarok_packets::CharacterId(5),
-            name: "Ghost".to_string(),
-            experience: 0, money: 0, job_experience: 0, job_level: 1,
-            body_state: 0, health_state: 0, effect_state: 0, virtue: 0, honor: 0,
-            stat_points: 0, health_points: 100, maximum_health_points: 100,
-            spell_points: 50, maximum_spell_points: 50, movement_speed: 150,
-            job_id: ragnarok_packets::JobId(0), head: 0, body: 0, weapon: 0,
-            base_level: 1, sp_point: 0, accessory: 0, shield: 0,
-            accessory2: 0, accessory3: 0, head_palette: 0, body_palette: 0,
-            strength: 1, agility: 1, vitality: 1, intelligence: 1,
-            dexterity: 1, luck: 1, character_number: 0, hair_color: 0,
-            b_is_changed_char: 0, map_name: "prontera.gat".to_string(),
-            deletion_reverse_date: 0, robe_palette: 0,
-            character_slot_change_count: 0, character_name_change_count: 0,
-            sex: ragnarok_packets::Sex::Male,
-        };
+        let new_char = test_character_info(5, "Ghost", 0);
         orch.pump(vec![], vec![NetworkEvent::CharacterCreated {
             character_information: new_char,
         }], &mut net);
@@ -1945,9 +1903,9 @@ mod sim_state_tests {
         // State should still be LoginServer.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        // LobbyStateChanged notification IS still emitted (unconditional).
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::LobbyStateChanged)));
+        // lobby_generation IS still incremented (unconditional).
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert!(gen_after > gen_before);
     }
 
     // Multiple CharacterList events should replace (not append) the character list.
@@ -1990,7 +1948,6 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
         net.drain();
 
         orch.pump(vec![], vec![character_selected_event()], &mut net);
@@ -2003,12 +1960,11 @@ mod sim_state_tests {
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::ConnectToMapServer { .. })));
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
 
-        // Should emit ChangeToMap notification with the character info.
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::ChangeToMap {
-            character_information,
-            ..
-        } if character_information.character_id == ragnarok_packets::CharacterId(1))));
+        // Should set map_transition with the character info.
+        let shared = orch.shared_lobby_state().read().unwrap();
+        assert!(shared.map_transition.is_some());
+        let transition = shared.map_transition.as_ref().unwrap();
+        assert_eq!(transition.character_information.character_id, ragnarok_packets::CharacterId(1));
     }
 
     // LoginServerConnectionFailed emits ShowError notification.
@@ -2024,8 +1980,7 @@ mod sim_state_tests {
 
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::ShowError { message } if message == "closed")));
+        assert!(orch.shared_lobby_state().read().unwrap().errors.iter().any(|e| e == "closed"));
     }
 
     // CharacterServerConnectionFailed emits ShowError notification.
@@ -2035,7 +1990,7 @@ mod sim_state_tests {
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut net);
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        orch.shared_lobby_state().write().unwrap().errors.clear();
 
         orch.pump(vec![], vec![NetworkEvent::CharacterServerConnectionFailed {
             message: "Connection refused",
@@ -2044,8 +1999,7 @@ mod sim_state_tests {
 
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::ShowError { message } if message == "Connection refused")));
+        assert!(orch.shared_lobby_state().read().unwrap().errors.iter().any(|e| e == "Connection refused"));
     }
 
     // CharacterServerConnected sends RequestCharacterList.
@@ -2070,15 +2024,14 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
-        std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
+        orch.shared_lobby_state().write().unwrap().errors.clear();
 
         orch.pump(vec![], vec![NetworkEvent::CharacterSelectionFailed {
             message: "Rejected",
             reason: korangar_networking::UnifiedCharacterSelectionFailedReason::RejectedFromServer,
         }], &mut net);
 
-        let notifs = std::mem::take(&mut orch.shared_lobby_state().write().unwrap().notifications);
-        assert!(notifs.iter().any(|n| matches!(n, crate::SimulationNotification::ShowError { message } if message == "Rejected")));
+        assert!(orch.shared_lobby_state().read().unwrap().errors.iter().any(|e| e == "Rejected"));
     }
 
     // ══════════════════════════════════════════════════════════
@@ -2095,7 +2048,7 @@ mod sim_state_tests {
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
 
-        // Add entity, ground item, deferred event, buffered action.
+        // Add entity, ground item, buffered action.
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
         state.tick(vec![], vec![NetworkEvent::AddGroundItem {
             entity_id: EntityId(99),
@@ -2119,15 +2072,14 @@ mod sim_state_tests {
         assert!(state.buffered_action.is_none());
         assert!(state.collision_data.is_none());
         assert!(state.ground_items.is_empty());
-        assert!(state.deferred_events.is_empty());
         assert!(state.logged_out);
 
         // DisconnectFromMapServer sent.
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::DisconnectFromMapServer)));
 
         // LoggedOut is NOT forwarded and no notifications emitted (early return).
-        assert!(result.ui_effects.is_empty());
-        assert!(result.notifications.is_empty());
+        assert!(result.sim_events.is_empty());
+        assert!(!result.return_to_lobby);
     }
 
     // ── MapServerDisconnected (unexpected) emits ChangeToLobby ──
@@ -2154,10 +2106,9 @@ mod sim_state_tests {
         assert!(state.buffered_action.is_none());
         assert!(state.collision_data.is_none());
         assert!(state.ground_items.is_empty());
-        assert!(state.deferred_events.is_empty());
 
-        // ChangeToLobby notification emitted.
-        assert!(result.notifications.iter().any(|n| matches!(n, crate::SimulationNotification::ChangeToLobby)));
+        // ChangeToLobby flag set.
+        assert!(result.return_to_lobby);
     }
 
     // ── MapServerDisconnected (ClosedByClient) does NOT emit ChangeToLobby ──
@@ -2179,10 +2130,10 @@ mod sim_state_tests {
         assert!(!state.ready);
         assert!(state.collision_data.is_none());
 
-        // NO ChangeToLobby notification.
-        assert!(!result.notifications.iter().any(|n| matches!(n, crate::SimulationNotification::ChangeToLobby)));
+        // NO ChangeToLobby flag.
+        assert!(!result.return_to_lobby);
         // Not forwarded either.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
     // ── CharacterServerDisconnected during map mode is forwarded ──
@@ -2198,8 +2149,8 @@ mod sim_state_tests {
         }], &mut net);
 
         // CharacterServerDisconnected during map mode is expected (char->map transition)
-        // and produces no UIEffect.
-        assert!(result.ui_effects.is_empty());
+        // and produces no SimEvent.
+        assert!(result.sim_events.is_empty());
     }
 
     // ── LoginServerDisconnected during map mode is silently ignored ──
@@ -2215,8 +2166,8 @@ mod sim_state_tests {
         }], &mut net);
 
         // LoginServerDisconnected during map mode is expected (char->map transition)
-        // and produces no UIEffect.
-        assert!(result.ui_effects.is_empty());
+        // and produces no SimEvent.
+        assert!(result.sim_events.is_empty());
     }
 
     // ── UpdateEntityDetails updates entity state ──
@@ -2238,7 +2189,7 @@ mod sim_state_tests {
 
         assert_eq!(state.entities[0].details.as_deref(), Some("TestNPC"));
         // Not forwarded.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
     // ── UpdateEntityHealth updates entity state ──
@@ -2327,7 +2278,7 @@ mod sim_state_tests {
             entity_id: EntityId(999),
         }], &mut net);
 
-        assert!(result.notifications.is_empty());
+        assert!(!result.return_to_lobby);
     }
 
     // ── EntityMove on non-existent entity is a no-op ──
@@ -2345,9 +2296,9 @@ mod sim_state_tests {
             starting_timestamp: ragnarok_packets::ClientTick(1000),
         }], &mut net);
 
-        // No notifications, no forwarded events, no crash.
-        assert!(result.notifications.is_empty());
-        assert!(result.ui_effects.is_empty());
+        // No return_to_lobby, no forwarded events, no crash.
+        assert!(!result.return_to_lobby);
+        assert!(result.sim_events.is_empty());
     }
 
     // ── PlayerMove with no entities is a no-op ──
@@ -2360,8 +2311,8 @@ mod sim_state_tests {
 
         let result = state.tick(vec![], vec![player_move_event(0, 0, 3, 3, 1000)], &mut net);
 
-        assert!(result.notifications.is_empty());
-        assert!(result.ui_effects.is_empty());
+        assert!(!result.return_to_lobby);
+        assert!(result.sim_events.is_empty());
     }
 
     // ── DamageEffect on non-existent entity still forwards ──
@@ -2381,7 +2332,7 @@ mod sim_state_tests {
         }], &mut net);
 
         // DamageEffect is always forwarded.
-        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::DamageEffect { .. })));
+        assert!(result.sim_events.iter().any(|e| matches!(e, crate::SimEvent::DamageEffect { .. })));
     }
 
     // ── RemoveGroundItem clears buffered PickUpItem for same entity ──
@@ -2513,7 +2464,7 @@ mod sim_state_tests {
             sex: Sex::Male,
         };
 
-        let result = state.tick(vec![], vec![NetworkEvent::AddEntity { entity_data }], &mut net);
+        let _result = state.tick(vec![], vec![NetworkEvent::AddEntity { entity_data }], &mut net);
 
         assert_eq!(state.entities.len(), 1);
         assert!(!state.entities[0].idle);
@@ -2523,17 +2474,16 @@ mod sim_state_tests {
     // ── Unknown event in entity section is forwarded ──
 
     #[test]
-    fn map_unknown_event_forwarded() {
+    fn map_resurrect_player_sets_shared_flag() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        // ResurrectPlayer is not handled by map_handler explicitly -- goes to catch-all.
-        let result = state.tick(vec![], vec![NetworkEvent::ResurrectPlayer {
+        let _result = state.tick(vec![], vec![NetworkEvent::ResurrectPlayer {
             entity_id: ragnarok_packets::EntityId(999),
         }], &mut net);
 
-        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::ResurrectPlayer { .. })));
+        assert!(state.shared_state.read().unwrap().player_resurrected);
     }
 
     // ── ChatMessage updates shared state and is forwarded ──
@@ -2554,7 +2504,7 @@ mod sim_state_tests {
         assert_eq!(shared.chat_messages[0].text, "Hello world");
 
         // No longer forwarded — stored in shared state only.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
     // ── SetFriendList updates shared state ──
@@ -2582,7 +2532,7 @@ mod sim_state_tests {
         assert_eq!(shared.friend_list[0].name, "Buddy");
 
         // No longer forwarded — stored in shared state only.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
     // ── FriendAdded pushes to shared state ──
@@ -2719,9 +2669,9 @@ mod sim_state_tests {
         assert_eq!(shared.inventory[0].index, InventoryIndex(10));
         assert_eq!(shared.inventory[0].item_id, ItemId(502));
 
-        // UIEffect is emitted so the main thread can load textures.
-        assert_eq!(result.ui_effects.len(), 1);
-        assert!(matches!(result.ui_effects[0], crate::UIEffect::InventoryItemAdded { .. }));
+        // Inventory is now updated via shared state, no SimEvent emitted.
+        assert!(result.sim_events.is_empty());
+        assert!(shared.inventory_generation > 0);
     }
 
     // ── InventoryItemRemoved for equippable item removes entirely ──
@@ -2788,15 +2738,15 @@ mod sim_state_tests {
 
         let shared = state.shared_state.read().unwrap();
         assert!(shared.inventory.is_empty());
-        // UIEffect is still emitted so the main thread stays in sync.
-        assert_eq!(result.ui_effects.len(), 1);
-        assert!(matches!(result.ui_effects[0], crate::UIEffect::InventoryItemRemoved { .. }));
+        // Inventory is now updated via shared state, no SimEvent emitted.
+        assert!(result.sim_events.is_empty());
+        assert!(shared.inventory_generation > 0);
     }
 
-    // ── UpdateClientTick syncs game timer and is forwarded ──
+    // ── UpdateClientTick syncs game timer and writes to shared state ──
 
     #[test]
-    fn map_update_client_tick_syncs_timer_and_forwards() {
+    fn map_update_client_tick_syncs_timer_and_writes_shared() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -2809,43 +2759,44 @@ mod sim_state_tests {
         // Game timer should be synced.
         assert!(state.game_timer.is_synced());
 
-        // Should be forwarded.
-        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::UpdateClientTick { .. })));
+        // Should be written to shared state, not forwarded as SimEvent.
+        assert!(result.sim_events.is_empty());
+        assert!(state.shared_state.read().unwrap().client_tick_sync.is_some());
     }
 
-    // ── ChangeMap clears deferred events ──
+    // ── ChangeMap clears entities created without collision data ──
 
     #[test]
-    fn map_change_map_clears_deferred_events() {
+    fn map_change_map_clears_entities_from_loading() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
-        // No collision data: events will be deferred.
+        // No collision data: entity created with placeholder position.
 
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        assert!(!state.deferred_events.is_empty());
+        assert_eq!(state.entities.len(), 1);
 
-        // ChangeMap clears deferred events (processed before entity events).
+        // ChangeMap clears all entities.
         state.tick(vec![], vec![NetworkEvent::ChangeMap {
             map_name: "geffen".to_string(),
             position: TilePosition { x: 50, y: 50 },
         }], &mut net);
 
-        assert!(state.deferred_events.is_empty());
+        assert!(state.entities.is_empty());
     }
 
     // ── SetInventory is forwarded ──
 
     #[test]
-    fn map_set_inventory_forwarded_as_ui_effect() {
+    fn map_set_inventory_updates_shared_state() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
         let result = state.tick(vec![], vec![NetworkEvent::SetInventory { items: vec![] }], &mut net);
 
-        // UIEffect is emitted so the main thread can load item textures.
-        assert_eq!(result.ui_effects.len(), 1);
-        assert!(matches!(result.ui_effects[0], crate::UIEffect::SetInventory { .. }));
+        // Inventory is now in shared state, no SimEvent emitted.
+        assert!(result.sim_events.is_empty());
+        assert!(state.shared_state.read().unwrap().inventory_generation > 0);
     }
 
     // ── AddGroundItem is stored and forwarded ──
@@ -2868,7 +2819,7 @@ mod sim_state_tests {
 
         assert!(state.ground_items.contains_key(&EntityId(77)));
         assert_eq!(*state.ground_items.get(&EntityId(77)).unwrap(), TilePosition { x: 3, y: 3 });
-        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::AddGroundItem { .. })));
+        assert!(result.sim_events.iter().any(|e| matches!(e, crate::SimEvent::AddGroundItem { .. })));
     }
 
     // ── RemoveGroundItem is forwarded ──
@@ -2894,7 +2845,7 @@ mod sim_state_tests {
         }], &mut net);
 
         assert!(!state.ground_items.contains_key(&EntityId(77)));
-        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::RemoveGroundItem { .. })));
+        assert!(result.sim_events.iter().any(|e| matches!(e, crate::SimEvent::RemoveGroundItem { .. })));
     }
 
     // ── RemoveEntity marks entity as disappearing ──
@@ -2922,7 +2873,7 @@ mod sim_state_tests {
         assert!(vanished.unwrap().disappearing.is_some());
     }
 
-    // ── Multiple inventory events: SetFriendList forwarded ──
+    // ── SetFriendList updates shared state, not forwarded ──
 
     #[test]
     fn map_set_friend_list_not_forwarded() {
@@ -2935,10 +2886,10 @@ mod sim_state_tests {
         }], &mut net);
 
         // No longer forwarded — stored in shared state only.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
-    // ── FriendAdded is forwarded ──
+    // ── FriendAdded updates shared state, not forwarded ──
 
     #[test]
     fn map_friend_added_not_forwarded() {
@@ -2953,10 +2904,10 @@ mod sim_state_tests {
         }], &mut net);
 
         // No longer forwarded — stored in shared state only.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
-    // ── FriendRemoved is forwarded ──
+    // ── FriendRemoved updates shared state, not forwarded ──
 
     #[test]
     fn map_friend_removed_not_forwarded() {
@@ -2972,10 +2923,10 @@ mod sim_state_tests {
         }], &mut net);
 
         // No longer forwarded — stored in shared state only.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
-    // ── ChatMessage is forwarded ──
+    // ── ChatMessage updates shared state, not forwarded ──
 
     #[test]
     fn map_chat_message_not_forwarded() {
@@ -2989,13 +2940,13 @@ mod sim_state_tests {
         }], &mut net);
 
         // No longer forwarded — stored in shared state only.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
-    // ── UpdateEquippedPosition is forwarded ──
+    // ── UpdateEquippedPosition bumps inventory generation ──
 
     #[test]
-    fn map_update_equipped_position_forwarded_as_ui_effect() {
+    fn map_update_equipped_position_bumps_inventory_generation() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -3005,31 +2956,31 @@ mod sim_state_tests {
             equipped_position: ragnarok_packets::EquipPosition::HEAD_TOP,
         }], &mut net);
 
-        // UIEffect is emitted so the main thread stays in sync.
-        assert_eq!(result.ui_effects.len(), 1);
-        assert!(matches!(result.ui_effects[0], crate::UIEffect::UpdateEquippedPosition { .. }));
+        // Updated via shared state, no SimEvent emitted.
+        assert!(result.sim_events.is_empty());
+        assert!(state.shared_state.read().unwrap().inventory_generation > 0);
     }
 
-    // ── UpdateEquippedPosition on non-existent item is a no-op ──
+    // ── UpdateEquippedPosition on non-existent item bumps generation ──
 
     #[test]
-    fn map_update_equipped_position_missing_item_still_emits_ui_effect() {
+    fn map_update_equipped_position_missing_item_bumps_generation() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
         // Empty inventory.
         state.tick(vec![], vec![NetworkEvent::SetInventory { items: vec![] }], &mut net);
+        let gen_before = state.shared_state.read().unwrap().inventory_generation;
 
         // Update non-existent item -- should not crash.
-        // UIEffect is still emitted; the main thread handles the no-op gracefully.
         let result = state.tick(vec![], vec![NetworkEvent::UpdateEquippedPosition {
             index: ragnarok_packets::InventoryIndex(999),
             equipped_position: ragnarok_packets::EquipPosition::HEAD_TOP,
         }], &mut net);
 
-        assert_eq!(result.ui_effects.len(), 1);
-        assert!(matches!(result.ui_effects[0], crate::UIEffect::UpdateEquippedPosition { .. }));
+        assert!(result.sim_events.is_empty());
+        assert!(state.shared_state.read().unwrap().inventory_generation > gen_before);
     }
 
     // ── UpdateEquippedPosition on regular (non-equippable) item is a no-op ──
@@ -3138,36 +3089,35 @@ mod sim_state_tests {
         assert_eq!(shared.inventory.len(), 1);
     }
 
-    // ── LoggedOut clears deferred events ──
+    // ── LoggedOut clears entities added during loading ──
 
     #[test]
-    fn map_logged_out_clears_deferred_events() {
+    fn map_logged_out_clears_entities_from_loading() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
-        // No collision data: events will be deferred.
+        // No collision data: entity created with placeholder position.
 
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        assert!(!state.deferred_events.is_empty());
+        assert_eq!(state.entities.len(), 1);
 
         state.tick(vec![], vec![NetworkEvent::LoggedOut], &mut net);
-        assert!(state.deferred_events.is_empty());
+        assert!(state.entities.is_empty());
     }
 
-    // ── MapServerDisconnected clears deferred events ──
+    // ── MapServerDisconnected clears entities added during loading ──
 
     #[test]
-    fn map_server_disconnected_clears_deferred_events() {
+    fn map_server_disconnected_clears_entities_from_loading() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
-        // No collision data.
 
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        assert!(!state.deferred_events.is_empty());
+        assert_eq!(state.entities.len(), 1);
 
         state.tick(vec![], vec![NetworkEvent::MapServerDisconnected {
             reason: korangar_networking::DisconnectReason::ConnectionError,
         }], &mut net);
-        assert!(state.deferred_events.is_empty());
+        assert!(state.entities.is_empty());
     }
 
     // ── InitialStats writes to shared state, not forwarded ──
@@ -3196,7 +3146,7 @@ mod sim_state_tests {
         assert_eq!(shared.stat_costs.as_ref().unwrap().luck, 7);
 
         // Not forwarded.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
     // ── UpdateStat writes to shared state, not forwarded ──
@@ -3219,7 +3169,7 @@ mod sim_state_tests {
         assert_eq!(shared.player_stats.len(), 1);
 
         // Not forwarded.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
     // ── SkillTree writes to shared state, not forwarded ──
@@ -3250,17 +3200,31 @@ mod sim_state_tests {
         assert_eq!(shared.skill_tree[0].skill_name, "TestSkill");
 
         // Not forwarded.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
-    // ── UpdateSkill writes to shared state, not forwarded ──
+    // ── UpdateSkill modifies skill_tree in-place ──
 
     #[test]
-    fn map_update_skill_updates_shared_state() {
+    fn map_update_skill_modifies_skill_tree() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
+        // First, set up a skill tree with one skill.
+        state.tick(vec![], vec![NetworkEvent::SkillTree {
+            skill_information: vec![ragnarok_packets::SkillInformation {
+                skill_id: ragnarok_packets::SkillId(42),
+                skill_type: ragnarok_packets::SkillType::Passive,
+                skill_level: ragnarok_packets::SkillLevel(1),
+                spell_point_cost: 5,
+                attack_range: ragnarok_packets::AttackRange(1),
+                skill_name: "TestSkill".to_string(),
+                upgradable: 1,
+            }],
+        }], &mut net);
+
+        // Now update the skill.
         let result = state.tick(vec![], vec![NetworkEvent::UpdateSkill {
             skill_id: ragnarok_packets::SkillId(42),
             skill_level: ragnarok_packets::SkillLevel(5),
@@ -3270,33 +3234,65 @@ mod sim_state_tests {
         }], &mut net);
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.skill_updates.len(), 1);
-        assert_eq!(shared.skill_updates[0].skill_id, ragnarok_packets::SkillId(42));
-        assert_eq!(shared.skill_updates[0].skill_level, ragnarok_packets::SkillLevel(5));
-        assert!(shared.skill_updates[0].upgradable);
+        // The skill_tree should still have exactly 1 skill, updated in place.
+        assert_eq!(shared.skill_tree.len(), 1);
+        assert_eq!(shared.skill_tree[0].skill_id, ragnarok_packets::SkillId(42));
+        assert_eq!(shared.skill_tree[0].skill_level, ragnarok_packets::SkillLevel(5));
+        assert_eq!(shared.skill_tree[0].spell_point_cost, 15);
+        assert_eq!(shared.skill_tree[0].attack_range, ragnarok_packets::AttackRange(3));
+        assert_eq!(shared.skill_tree[0].upgradable, 1);
+        // Generation should have been bumped.
+        assert!(shared.skill_tree_generation >= 2);
 
         // Not forwarded.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
-    // ── RemoveSkill writes to shared state, not forwarded ──
+    // ── RemoveSkill removes from skill_tree directly ──
 
     #[test]
-    fn map_remove_skill_updates_shared_state() {
+    fn map_remove_skill_removes_from_skill_tree() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
+        // First, set up a skill tree with two skills.
+        state.tick(vec![], vec![NetworkEvent::SkillTree {
+            skill_information: vec![
+                ragnarok_packets::SkillInformation {
+                    skill_id: ragnarok_packets::SkillId(99),
+                    skill_type: ragnarok_packets::SkillType::Passive,
+                    skill_level: ragnarok_packets::SkillLevel(1),
+                    spell_point_cost: 5,
+                    attack_range: ragnarok_packets::AttackRange(1),
+                    skill_name: "SkillToRemove".to_string(),
+                    upgradable: 0,
+                },
+                ragnarok_packets::SkillInformation {
+                    skill_id: ragnarok_packets::SkillId(100),
+                    skill_type: ragnarok_packets::SkillType::Passive,
+                    skill_level: ragnarok_packets::SkillLevel(2),
+                    spell_point_cost: 10,
+                    attack_range: ragnarok_packets::AttackRange(3),
+                    skill_name: "SkillToKeep".to_string(),
+                    upgradable: 1,
+                },
+            ],
+        }], &mut net);
+
+        // Now remove one skill.
         let result = state.tick(vec![], vec![NetworkEvent::RemoveSkill {
             skill_id: ragnarok_packets::SkillId(99),
         }], &mut net);
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.removed_skills.len(), 1);
-        assert_eq!(shared.removed_skills[0], ragnarok_packets::SkillId(99));
+        // Only the kept skill should remain.
+        assert_eq!(shared.skill_tree.len(), 1);
+        assert_eq!(shared.skill_tree[0].skill_id, ragnarok_packets::SkillId(100));
+        assert_eq!(shared.skill_tree[0].skill_name, "SkillToKeep");
 
         // Not forwarded.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
     // ── ChangeJob updates entity job_id and is forwarded ──
@@ -3329,11 +3325,11 @@ mod sim_state_tests {
         assert!(ent.is_some());
         assert_eq!(ent.unwrap().job_id, JobId(2));
 
-        // ChangeJob must still be forwarded (model reload needs async_loader).
-        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::ChangeJob { .. })));
+        // ChangeJob is now reactive (no SimEvent), main thread detects via entity_states.
+        assert!(result.sim_events.is_empty());
     }
 
-    // ── ChangeHair updates entity head and is forwarded ──
+    // ── ChangeHair updates entity head (reactive, no SimEvent) ──
 
     #[test]
     fn map_change_hair_updates_entity_head() {
@@ -3348,7 +3344,7 @@ mod sim_state_tests {
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
         assert_eq!(state.entities[0].head, 1);
 
-        // Send ChangeHair for AccountId(42) → hair_id 5.
+        // Send ChangeHair for AccountId(42) -> hair_id 5.
         let result = state.tick(vec![], vec![NetworkEvent::ChangeHair {
             account_id: AccountId(42),
             hair_id: 5,
@@ -3359,8 +3355,8 @@ mod sim_state_tests {
         assert!(ent.is_some());
         assert_eq!(ent.unwrap().head, 5);
 
-        // ChangeHair must still be forwarded (animation data reload needs async_loader).
-        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::ChangeHair { .. })));
+        // ChangeHair is now reactive (no SimEvent), main thread detects via entity_states.
+        assert!(result.sim_events.is_empty());
     }
 
     // ── Disappearing entity with Died reason: visible one frame then removed ──
@@ -3452,61 +3448,62 @@ mod sim_state_tests {
         assert_eq!(shared.chat_messages[1].text, "Second message");
 
         // ChatMessage events are NOT forwarded.
-        assert!(result.ui_effects.is_empty());
+        assert!(result.sim_events.is_empty());
     }
 
-    /// Regression: UI events (inventory, hotbar, dialog, shop, effects) must be
+    /// Regression: State updates (inventory, hotbar, dialog, shop, effects) must be
     /// processed even when collision_data is None (during map load). Previously
-    /// they were trapped inside the collision_data guard and deferred, causing
-    /// missing UI data on first login.
+    /// they were trapped inside the collision_data guard, causing missing
+    /// UI data on first login. Now most write to shared state, but effects
+    /// still produce SimEvents.
     #[test]
-    fn map_ui_effects_emitted_without_collision_data() {
+    fn map_state_updates_without_collision_data() {
         let mut state = SimulationState::default();
         let mut net = new_mock_net();
         // Do NOT set collision data -- simulates during-map-load state.
         assert!(state.collision_data.is_none());
 
-        // SetInventory should produce UIEffect even without collision data.
-        let result = state.tick(vec![], vec![
+        // SetInventory should update shared state even without collision data.
+        state.tick(vec![], vec![
             NetworkEvent::SetInventory { items: vec![] },
         ], &mut net);
-        assert!(result.ui_effects.iter().any(|e| matches!(e, UIEffect::SetInventory { .. })));
+        assert!(state.shared_state.read().unwrap().inventory_generation > 0);
 
-        // SetHotkeyData should produce UIEffect even without collision data.
-        let result = state.tick(vec![], vec![
+        // SetHotkeyData should update shared state even without collision data.
+        state.tick(vec![], vec![
             NetworkEvent::SetHotkeyData {
                 tab: ragnarok_packets::HotbarTab(0),
                 hotkeys: vec![],
             },
         ], &mut net);
-        assert!(result.ui_effects.iter().any(|e| matches!(e, UIEffect::SetHotkeyData { .. })));
+        assert!(state.shared_state.read().unwrap().hotbar_generation > 0);
 
-        // Dialog events should produce UIEffect even without collision data.
-        let result = state.tick(vec![], vec![
+        // Dialog events should update shared state even without collision data.
+        state.tick(vec![], vec![
             NetworkEvent::OpenDialog {
                 text: "Hello".to_string(),
                 npc_id: ragnarok_packets::EntityId(100),
             },
         ], &mut net);
-        assert!(result.ui_effects.iter().any(|e| matches!(e, UIEffect::OpenDialog { .. })));
+        assert!(state.shared_state.read().unwrap().dialog_generation > 0);
 
-        // Shop events should produce UIEffect even without collision data.
-        let result = state.tick(vec![], vec![
+        // Shop events should update shared state even without collision data.
+        state.tick(vec![], vec![
             NetworkEvent::AskBuyOrSell { shop_id: ragnarok_packets::ShopId(1) },
         ], &mut net);
-        assert!(result.ui_effects.iter().any(|e| matches!(e, UIEffect::AskBuyOrSell { .. })));
+        assert!(state.shared_state.read().unwrap().shop_generation > 0);
 
-        // HealEffect should produce UIEffect even without collision data.
+        // HealEffect should produce SimEvent even without collision data.
         let result = state.tick(vec![], vec![
             NetworkEvent::HealEffect {
                 entity_id: ragnarok_packets::EntityId(1),
                 heal_amount: 100,
             },
         ], &mut net);
-        assert!(result.ui_effects.iter().any(|e| matches!(e, UIEffect::HealEffect { .. })));
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::HealEffect { .. })));
 
-        // Entity events SHOULD be deferred (they need collision data).
-        let result = state.tick(vec![], vec![
+        // Entity events are created with placeholder position (no collision data).
+        let _result = state.tick(vec![], vec![
             NetworkEvent::AddEntity {
                 entity_data: korangar_networking::EntityData {
                     entity_id: ragnarok_packets::EntityId(50),
@@ -3522,10 +3519,10 @@ mod sim_state_tests {
                 },
             },
         ], &mut net);
-        // AddEntity does NOT produce a UIEffect -- it only updates entity_states.
-        // And since there's no collision data, the entity is deferred.
-        assert!(state.entities.is_empty());
-        assert!(!state.deferred_events.is_empty());
+        // AddEntity does NOT produce a SimEvent -- it only updates entity_states.
+        // Without collision data, entity is created with placeholder position.
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
 
     // ── Map load boundary tests ──────────────────────────────────
@@ -3554,77 +3551,41 @@ mod sim_state_tests {
     }
 
     #[test]
-    fn map_set_collision_data_enables_entity_processing() {
+    fn map_set_collision_data_corrects_entity_positions() {
         let mut state = SimulationState::default();
         let mut net = new_mock_net();
 
-        // Without collision data, AddEntity is deferred.
-        state.tick(vec![], vec![NetworkEvent::AddEntity {
-            entity_data: EntityData {
-                entity_id: EntityId(1),
-                movement_speed: 150,
-                job_id: JobId(0),
-                head: 0,
-                position: WorldPosition { x: 1, y: 1, direction: ragnarok_packets::Direction::South },
-                destination: None,
-                health_points: 100,
-                maximum_health_points: 100,
-                head_direction: 0,
-                sex: Sex::Male,
-            },
-        }], &mut net);
-        assert!(state.entities.is_empty());
+        // Without collision data, entity is created with placeholder position.
+        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
-        // Set collision data → deferred events are replayed.
+        // Set collision data → position corrected.
         state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities[0].entity_id, EntityId(1));
     }
 
     #[test]
-    fn map_deferred_events_replayed_after_collision_data() {
+    fn map_entities_positions_corrected_on_collision_data() {
         let mut state = SimulationState::default();
         let mut net = new_mock_net();
 
-        // Defer multiple entity events that need collision data.
+        // Add entities without collision data — placeholder positions.
         state.tick(vec![], vec![
-            NetworkEvent::AddEntity {
-                entity_data: EntityData {
-                    entity_id: EntityId(10),
-                    movement_speed: 150,
-                    job_id: JobId(0),
-                    head: 0,
-                    position: WorldPosition { x: 1, y: 1, direction: ragnarok_packets::Direction::South },
-                    destination: None,
-                    health_points: 100,
-                    maximum_health_points: 100,
-                    head_direction: 0,
-                    sex: Sex::Male,
-                },
-            },
-            NetworkEvent::AddEntity {
-                entity_data: EntityData {
-                    entity_id: EntityId(20),
-                    movement_speed: 150,
-                    job_id: JobId(0),
-                    head: 0,
-                    position: WorldPosition { x: 2, y: 2, direction: ragnarok_packets::Direction::South },
-                    destination: None,
-                    health_points: 200,
-                    maximum_health_points: 200,
-                    head_direction: 0,
-                    sex: Sex::Male,
-                },
-            },
+            add_entity_event(EntityId(10), 1, 1, 150),
+            add_entity_event(EntityId(20), 2, 2, 150),
         ], &mut net);
-        assert!(state.entities.is_empty());
-        assert_eq!(state.deferred_events.len(), 2);
+        assert_eq!(state.entities.len(), 2);
+        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities[1].position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
-        // Provide collision data → both events replayed in order.
+        // Provide collision data → positions corrected.
         state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
         assert_eq!(state.entities.len(), 2);
-        assert_eq!(state.entities[0].entity_id, EntityId(10));
-        assert_eq!(state.entities[1].entity_id, EntityId(20));
+        // Positions should now be computed from collision data (not zero).
+        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_ne!(state.entities[1].position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
 
     #[test]
@@ -3644,33 +3605,20 @@ mod sim_state_tests {
     }
 
     #[test]
-    fn map_change_map_while_events_deferred_clears_them() {
+    fn map_change_map_while_loading_clears_entities() {
         let mut state = SimulationState::default();
         let mut net = new_mock_net();
 
-        // Defer some events (no collision data).
-        state.tick(vec![], vec![NetworkEvent::AddEntity {
-            entity_data: EntityData {
-                entity_id: EntityId(1),
-                movement_speed: 150,
-                job_id: JobId(0),
-                head: 0,
-                position: WorldPosition { x: 1, y: 1, direction: ragnarok_packets::Direction::South },
-                destination: None,
-                health_points: 100,
-                maximum_health_points: 100,
-                head_direction: 0,
-                sex: Sex::Male,
-            },
-        }], &mut net);
-        assert!(!state.deferred_events.is_empty());
+        // Add entity without collision data (placeholder position).
+        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
+        assert_eq!(state.entities.len(), 1);
 
-        // ChangeMap clears deferred events.
+        // ChangeMap clears all entities.
         state.tick(vec![], vec![NetworkEvent::ChangeMap {
             map_name: "other_map".to_string(),
             position: TilePosition { x: 10, y: 10 },
         }], &mut net);
-        assert!(state.deferred_events.is_empty());
+        assert!(state.entities.is_empty());
     }
 
     #[test]
@@ -3747,7 +3695,7 @@ mod sim_state_tests {
     }
 
     #[test]
-    fn map_entity_events_deferred_between_change_map_and_collision_data() {
+    fn map_entity_positions_corrected_after_change_map_and_collision_data() {
         let mut state = SimulationState::default();
         let mut net = new_mock_net();
         state.collision_data = Some(test_collision_5x5());
@@ -3760,7 +3708,7 @@ mod sim_state_tests {
         }], &mut net);
         assert!(state.collision_data.is_none());
 
-        // Entity events arrive before new collision data → deferred.
+        // Entity events arrive before new collision data → placeholder position.
         state.tick(vec![], vec![
             NetworkEvent::AddEntity {
                 entity_data: EntityData {
@@ -3777,13 +3725,651 @@ mod sim_state_tests {
                 },
             },
         ], &mut net);
-        assert!(state.entities.is_empty());
-        assert!(!state.deferred_events.is_empty());
-
-        // New collision data arrives → deferred events processed.
-        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        // Entity created with placeholder position (no collision data).
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities[0].entity_id, EntityId(50));
-        assert!(state.deferred_events.is_empty());
+        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+
+        // New collision data arrives → position corrected.
+        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Persistent shared state: data survives multiple reads
+    // ══════════════════════════════════════════════════════════════
+
+    /// Regression: stat_costs must persist across multiple tick() calls
+    /// (not drained). The main thread reads them every frame.
+    #[test]
+    fn shared_state_stat_costs_persist_across_ticks() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![NetworkEvent::InitialStats {
+            strength_stat_points_cost: 2,
+            agility_stat_points_cost: 3,
+            vitality_stat_points_cost: 4,
+            intelligence_stat_points_cost: 5,
+            dexterity_stat_points_cost: 6,
+            luck_stat_points_cost: 7,
+        }], &mut net);
+
+        // Read once.
+        {
+            let shared = state.shared_state.read().unwrap();
+            assert_eq!(shared.stat_costs.as_ref().unwrap().strength, 2);
+        }
+
+        // Tick again with no events.
+        state.tick(vec![], vec![], &mut net);
+
+        // Data must still be there (not drained).
+        let shared = state.shared_state.read().unwrap();
+        assert!(shared.stat_costs.is_some());
+        assert_eq!(shared.stat_costs.as_ref().unwrap().strength, 2);
+        assert_eq!(shared.stat_costs.as_ref().unwrap().luck, 7);
+    }
+
+    /// player_stats must persist across ticks: the main thread reads them
+    /// every frame to display the stat window.
+    #[test]
+    fn shared_state_player_stats_persist_across_ticks() {
+        use ragnarok_packets::StatType;
+
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![
+            NetworkEvent::UpdateStat { stat_type: StatType::Strength(10, 5) },
+            NetworkEvent::UpdateStat { stat_type: StatType::Agility(8, 3) },
+        ], &mut net);
+
+        // Read once.
+        {
+            let shared = state.shared_state.read().unwrap();
+            assert_eq!(shared.player_stats.len(), 2);
+        }
+
+        // Tick again with no events.
+        state.tick(vec![], vec![], &mut net);
+
+        // Stats still present.
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.player_stats.len(), 2);
+    }
+
+    /// UpdateStat replaces by discriminant: sending Strength twice should
+    /// keep only one Strength entry with the latest value.
+    #[test]
+    fn shared_state_update_stat_replaces_by_discriminant() {
+        use ragnarok_packets::StatType;
+
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![
+            NetworkEvent::UpdateStat { stat_type: StatType::Strength(10, 5) },
+        ], &mut net);
+        state.tick(vec![], vec![
+            NetworkEvent::UpdateStat { stat_type: StatType::Strength(15, 8) },
+        ], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        // Should still be 1, not 2 (replaced, not appended).
+        assert_eq!(shared.player_stats.len(), 1);
+        assert!(matches!(shared.player_stats[0], StatType::Strength(15, 8)));
+    }
+
+    /// chat_messages must persist across ticks: the main thread appends
+    /// them to a scrollback buffer and never drains them from shared state.
+    #[test]
+    fn shared_state_chat_messages_persist_across_ticks() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![NetworkEvent::ChatMessage {
+            text: "Hello".to_string(),
+            color: korangar_networking::MessageColor::Broadcast,
+        }], &mut net);
+
+        // Read once.
+        {
+            let shared = state.shared_state.read().unwrap();
+            assert_eq!(shared.chat_messages.len(), 1);
+        }
+
+        // Tick again with no events.
+        state.tick(vec![], vec![], &mut net);
+
+        // Message still present.
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.chat_messages.len(), 1);
+        assert_eq!(shared.chat_messages[0].text, "Hello");
+    }
+
+    /// skill_tree_generation increments on SkillTree, UpdateSkill, and
+    /// RemoveSkill. The main thread uses this to avoid cloning the tree
+    /// every frame.
+    #[test]
+    fn shared_state_skill_tree_generation_increments() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let gen_before = state.shared_state.read().unwrap().skill_tree_generation;
+
+        // SkillTree → bump.
+        state.tick(vec![], vec![NetworkEvent::SkillTree {
+            skill_information: vec![ragnarok_packets::SkillInformation {
+                skill_id: ragnarok_packets::SkillId(1),
+                skill_type: ragnarok_packets::SkillType::Passive,
+                skill_level: ragnarok_packets::SkillLevel(1),
+                spell_point_cost: 5,
+                attack_range: ragnarok_packets::AttackRange(1),
+                skill_name: "S".to_string(),
+                upgradable: 0,
+            }],
+        }], &mut net);
+        let gen_after_set = state.shared_state.read().unwrap().skill_tree_generation;
+        assert!(gen_after_set > gen_before);
+
+        // UpdateSkill → bump again.
+        state.tick(vec![], vec![NetworkEvent::UpdateSkill {
+            skill_id: ragnarok_packets::SkillId(1),
+            skill_level: ragnarok_packets::SkillLevel(2),
+            spell_point_cost: 10,
+            attack_range: ragnarok_packets::AttackRange(2),
+            upgradable: true,
+        }], &mut net);
+        let gen_after_update = state.shared_state.read().unwrap().skill_tree_generation;
+        assert!(gen_after_update > gen_after_set);
+
+        // RemoveSkill → bump again.
+        state.tick(vec![], vec![NetworkEvent::RemoveSkill {
+            skill_id: ragnarok_packets::SkillId(1),
+        }], &mut net);
+        let gen_after_remove = state.shared_state.read().unwrap().skill_tree_generation;
+        assert!(gen_after_remove > gen_after_update);
+    }
+
+    /// player_stats_generation increments on each UpdateStat.
+    #[test]
+    fn shared_state_player_stats_generation_increments() {
+        use ragnarok_packets::StatType;
+
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let gen0 = state.shared_state.read().unwrap().player_stats_generation;
+
+        state.tick(vec![], vec![
+            NetworkEvent::UpdateStat { stat_type: StatType::Strength(10, 5) },
+        ], &mut net);
+        let gen1 = state.shared_state.read().unwrap().player_stats_generation;
+        assert!(gen1 > gen0);
+
+        state.tick(vec![], vec![
+            NetworkEvent::UpdateStat { stat_type: StatType::Agility(8, 3) },
+        ], &mut net);
+        let gen2 = state.shared_state.read().unwrap().player_stats_generation;
+        assert!(gen2 > gen1);
+    }
+
+    /// friend_list persists across ticks (not drained).
+    #[test]
+    fn shared_state_friend_list_persists_across_ticks() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![NetworkEvent::SetFriendList {
+            friend_list: vec![ragnarok_packets::Friend {
+                account_id: ragnarok_packets::AccountId(1),
+                character_id: ragnarok_packets::CharacterId(1),
+                name: "Buddy".to_string(),
+            }],
+        }], &mut net);
+
+        // Read and drop the lock.
+        {
+            let shared = state.shared_state.read().unwrap();
+            assert_eq!(shared.friend_list.len(), 1);
+        }
+
+        // Tick with no events.
+        state.tick(vec![], vec![], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.friend_list.len(), 1);
+        assert_eq!(shared.friend_list[0].name, "Buddy");
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Full map load sequence
+    // ══════════════════════════════════════════════════════════════
+
+    /// End-to-end: ChangeMap → entity with placeholder → SetCollisionData
+    /// corrects positions → MapReady sends MapLoaded + RequestClientTick.
+    #[test]
+    fn map_full_load_sequence() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+
+        // 1. ChangeMap clears state.
+        state.tick(vec![], vec![NetworkEvent::ChangeMap {
+            map_name: "new_map".to_string(),
+            position: TilePosition { x: 50, y: 50 },
+        }], &mut net);
+        assert!(!state.ready);
+        assert!(state.collision_data.is_none());
+        assert!(state.entities.is_empty());
+
+        // 2. Entity arrives during map load → created with placeholder position.
+        state.tick(vec![], vec![add_entity_event(EntityId(10), 2, 2, 150)], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+
+        // 3. SetCollisionData arrives → positions corrected.
+        net.drain();
+        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].entity_id, EntityId(10));
+        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+
+        // 4. MapReady → sends MapLoaded and RequestClientTick.
+        net.drain();
+        state.tick(vec![SimThreadCommand::MapReady], vec![], &mut net);
+        assert!(state.ready);
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
+    }
+
+    /// Warp during map mode: second ChangeMap while already on a map
+    /// should clear entities and defer new arrivals until new collision data.
+    #[test]
+    fn map_warp_to_new_map_during_gameplay() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        // Add some entities on the current map.
+        state.tick(vec![], vec![
+            add_entity_event(EntityId(1), 1, 1, 150),
+            add_entity_event(EntityId(2), 2, 2, 150),
+        ], &mut net);
+        assert_eq!(state.entities.len(), 2);
+
+        // Warp (ChangeMap while in map mode).
+        state.tick(vec![], vec![NetworkEvent::ChangeMap {
+            map_name: "geffen".to_string(),
+            position: TilePosition { x: 30, y: 30 },
+        }], &mut net);
+        assert!(state.entities.is_empty());
+        assert!(state.collision_data.is_none());
+        assert!(!state.ready);
+
+        // New entity on new map → created with placeholder position.
+        state.tick(vec![], vec![add_entity_event(EntityId(99), 3, 3, 200)], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+
+        // New collision data → position corrected.
+        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].entity_id, EntityId(99));
+        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Orchestrator: logout during map load
+    // ══════════════════════════════════════════════════════════════
+
+    /// LoggedOut during map load (collision_data=None, ready=false) must
+    /// still transition cleanly to Lobby and clear shared state.
+    #[test]
+    fn lifecycle_logout_during_map_load() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+
+        enter_map(&mut orch, &mut net);
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+
+        // Simulate a map load in progress: collision_data is still None.
+        // (enter_map only transitions the mode, it doesn't set collision data.)
+        // Defer some entity events to prove they're cleaned up.
+        orch.pump(vec![], vec![add_entity_event(EntityId(50), 1, 1, 150)], &mut net);
+
+        // Logout while map is still loading.
+        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut net);
+
+        // Should be back in Lobby.
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+
+        // Shared game state should be cleared.
+        let shared = orch.shared_game_state().read().unwrap();
+        assert!(shared.entity_states.is_empty());
+        assert!(!shared.ready);
+    }
+
+    /// MapServerDisconnected during map load (before collision data) must
+    /// transition cleanly and clear entities.
+    #[test]
+    fn lifecycle_map_disconnect_during_map_load() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+
+        enter_map(&mut orch, &mut net);
+
+        // Defer entity events (no collision data yet).
+        orch.pump(vec![], vec![add_entity_event(EntityId(50), 1, 1, 150)], &mut net);
+
+        // Unexpected disconnect.
+        orch.pump(vec![], vec![NetworkEvent::MapServerDisconnected {
+            reason: korangar_networking::DisconnectReason::ConnectionError,
+        }], &mut net);
+
+        // Back in lobby, shared state cleared.
+        assert!(matches!(orch.mode, SimMode::Lobby(_)));
+        let shared = orch.shared_game_state().read().unwrap();
+        assert!(shared.entity_states.is_empty());
+        assert!(!shared.ready);
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // SimThreadCommand coverage
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn command_clear_entities_resets_state() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+
+        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
+        assert_eq!(state.entities.len(), 1);
+
+        state.tick(vec![SimThreadCommand::ClearEntities], vec![], &mut net);
+        assert!(state.entities.is_empty());
+        assert!(!state.ready);
+        assert!(state.buffered_action.is_none());
+    }
+
+    #[test]
+    fn command_clear_buffered_action() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.buffered_action = Some(crate::sim_thread::BufferedAction::AttackEntity {
+            entity_id: EntityId(42),
+        });
+
+        state.tick(vec![SimThreadCommand::ClearBufferedAction], vec![], &mut net);
+        assert!(state.buffered_action.is_none());
+    }
+
+    #[test]
+    fn command_set_auto_attack() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        assert!(!state.auto_attack);
+
+        state.tick(vec![SimThreadCommand::SetAutoAttack(true)], vec![], &mut net);
+        assert!(state.auto_attack);
+
+        state.tick(vec![SimThreadCommand::SetAutoAttack(false)], vec![], &mut net);
+        assert!(!state.auto_attack);
+    }
+
+    #[test]
+    fn command_set_player_entity_updates_existing() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Add player entity.
+        let player = crate::entity_state::SimEntityState {
+            entity_id: EntityId(1),
+            position: cgmath::Point3::new(5.0, 0.0, 5.0),
+            tile_position: TilePosition { x: 1, y: 1 },
+            direction: ragnarok_packets::Direction::South,
+            movement: None,
+            movement_speed: 150,
+            idle: true,
+            job_id: JobId(0),
+            head: 0,
+            sex: Sex::Male,
+            details: None,
+            health_points: 100,
+            maximum_health_points: 100,
+            disappearing: None,
+            picking_up_item: None,
+        };
+        state.tick(vec![SimThreadCommand::SetPlayerEntity(player)], vec![], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].tile_position, TilePosition { x: 1, y: 1 });
+
+        // Update same player entity with new position.
+        let updated_player = crate::entity_state::SimEntityState {
+            entity_id: EntityId(1),
+            position: cgmath::Point3::new(15.0, 0.0, 15.0),
+            tile_position: TilePosition { x: 3, y: 3 },
+            direction: ragnarok_packets::Direction::South,
+            movement: None,
+            movement_speed: 200,
+            idle: true,
+            job_id: JobId(0),
+            head: 0,
+            sex: Sex::Male,
+            details: None,
+            health_points: 100,
+            maximum_health_points: 100,
+            disappearing: None,
+            picking_up_item: None,
+        };
+        state.tick(vec![SimThreadCommand::SetPlayerEntity(updated_player)], vec![], &mut net);
+        // Still one entity, updated in place.
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].tile_position, TilePosition { x: 3, y: 3 });
+        assert_eq!(state.entities[0].movement_speed, 200);
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Edge cases: AttackFailed, PickUpItemRequest
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn map_attack_failed_unreachable_target_is_noop() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        // 3x3 map: only (0,0) walkable, everything else blocked.
+        // Target at (2,2) is unreachable with attack_range=1.
+        state.collision_data = Some(std::sync::Arc::new(crate::collision::MapCollisionData {
+            width: 3,
+            height: 3,
+            walkable: vec![
+                true,  false, false,
+                false, false, false,
+                false, false, false,
+            ],
+            heights: vec![[0.0; 4]; 9],
+        }));
+        state.ready = true;
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        // Add player at (0,0).
+        state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
+        net.drain();
+
+        // AttackFailed with unreachable target position (completely blocked).
+        state.tick(vec![], vec![NetworkEvent::AttackFailed {
+            target_entity_id: EntityId(99),
+            target_position: TilePosition { x: 2, y: 2 },
+            player_position: TilePosition { x: 0, y: 0 },
+            attack_range: ragnarok_packets::AttackRange(1),
+        }], &mut net);
+
+        // No command sent, no buffered action.
+        assert!(net.commands.is_empty());
+        assert!(state.buffered_action.is_none());
+    }
+
+    #[test]
+    fn pickup_request_no_ground_item_is_noop() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+
+        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
+        net.drain();
+
+        // Request pickup for non-existent ground item.
+        state.tick(vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(999) }], vec![], &mut net);
+        assert!(net.commands.is_empty());
+    }
+
+    #[test]
+    fn pickup_request_no_player_is_noop() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.ground_items.insert(EntityId(99), TilePosition { x: 2, y: 2 });
+
+        // No player entity → noop.
+        state.tick(vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }], vec![], &mut net);
+        assert!(net.commands.is_empty());
+    }
+
+    #[test]
+    fn pickup_request_no_collision_data_is_noop() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        // No collision data.
+        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
+        state.ground_items.insert(EntityId(99), TilePosition { x: 2, y: 2 });
+
+        state.tick(vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }], vec![], &mut net);
+        assert!(net.commands.is_empty());
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Skill tree edge cases
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn map_update_skill_unknown_id_bumps_generation() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let gen_before = state.shared_state.read().unwrap().skill_tree_generation;
+
+        // UpdateSkill for a skill_id not in the tree.
+        state.tick(vec![], vec![NetworkEvent::UpdateSkill {
+            skill_id: ragnarok_packets::SkillId(999),
+            skill_level: ragnarok_packets::SkillLevel(5),
+            spell_point_cost: 10,
+            attack_range: ragnarok_packets::AttackRange(1),
+            upgradable: false,
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        assert!(shared.skill_tree.is_empty()); // No skill added.
+        assert!(shared.skill_tree_generation > gen_before); // Generation still bumped.
+    }
+
+    #[test]
+    fn map_remove_skill_unknown_id_bumps_generation() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let gen_before = state.shared_state.read().unwrap().skill_tree_generation;
+
+        // RemoveSkill for a skill_id not in the tree.
+        state.tick(vec![], vec![NetworkEvent::RemoveSkill {
+            skill_id: ragnarok_packets::SkillId(999),
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        assert!(shared.skill_tree.is_empty());
+        assert!(shared.skill_tree_generation > gen_before);
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Friend list generation counter
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn shared_state_friend_list_generation_increments() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let gen0 = state.shared_state.read().unwrap().friend_list_generation;
+
+        // SetFriendList → bump.
+        state.tick(vec![], vec![NetworkEvent::SetFriendList {
+            friend_list: vec![ragnarok_packets::Friend {
+                account_id: ragnarok_packets::AccountId(1),
+                character_id: ragnarok_packets::CharacterId(1),
+                name: "A".to_string(),
+            }],
+        }], &mut net);
+        let gen1 = state.shared_state.read().unwrap().friend_list_generation;
+        assert!(gen1 > gen0);
+
+        // FriendAdded → bump.
+        state.tick(vec![], vec![NetworkEvent::FriendAdded {
+            friend: ragnarok_packets::Friend {
+                account_id: ragnarok_packets::AccountId(2),
+                character_id: ragnarok_packets::CharacterId(2),
+                name: "B".to_string(),
+            },
+        }], &mut net);
+        let gen2 = state.shared_state.read().unwrap().friend_list_generation;
+        assert!(gen2 > gen1);
+
+        // FriendRemoved → bump.
+        state.tick(vec![], vec![NetworkEvent::FriendRemoved {
+            account_id: ragnarok_packets::AccountId(1),
+            character_id: ragnarok_packets::CharacterId(1),
+        }], &mut net);
+        let gen3 = state.shared_state.read().unwrap().friend_list_generation;
+        assert!(gen3 > gen2);
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Orchestrator: Network command forwarding in Map mode
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn lifecycle_network_commands_forwarded_in_map_mode() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+
+        enter_map(&mut orch, &mut net);
+        net.drain();
+
+        // Send a Network command while in Map mode.
+        orch.pump(
+            vec![SimThreadCommand::Network(NetworkCommand::PlayerAttack(EntityId(42)))],
+            vec![],
+            &mut net,
+        );
+
+        // Command should be forwarded immediately.
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::PlayerAttack(id) if *id == EntityId(42))));
     }
 }

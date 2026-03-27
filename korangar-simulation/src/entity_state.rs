@@ -3,6 +3,9 @@ use ragnarok_packets::{ClientTick, Direction, EntityId, JobId, Sex, TilePosition
 
 use crate::pathing::{PathFinder, Traversable};
 
+/// Diagonal movement takes sqrt(2) times longer than orthogonal movement.
+const DIAGONAL_MULTIPLIER: f32 = std::f32::consts::SQRT_2;
+
 /// Lightweight entity state for the simulation thread.
 ///
 /// Contains all gameplay-relevant data for an entity. No GPU resources.
@@ -48,10 +51,23 @@ pub enum DisappearanceState {
 
 /// Active movement on the simulation thread.
 /// Mirrors the step-based Movement struct from the korangar crate.
+/// Invariant: steps is always non-empty (at least 2 entries).
 #[derive(Debug, Clone)]
 pub struct SimMovement {
-    /// Steps with tile positions and arrival timestamps.
-    pub steps: Vec<SimStep>,
+    steps: Vec<SimStep>,
+}
+
+impl SimMovement {
+    /// Create a new movement. Panics in debug if steps has fewer than 2 entries.
+    pub fn new(steps: Vec<SimStep>) -> Self {
+        debug_assert!(steps.len() >= 2, "SimMovement requires at least 2 steps");
+        Self { steps }
+    }
+
+    /// Access the movement steps.
+    pub fn steps(&self) -> &[SimStep] {
+        &self.steps
+    }
 }
 
 /// A single step in a movement path.
@@ -73,7 +89,7 @@ impl SimEntityState {
         let mut just_stopped = false;
 
         if let Some(movement) = self.movement.take() {
-            let last_step = movement.steps.last().unwrap();
+            let last_step = movement.steps().last().unwrap();
 
             if client_tick.0 > last_step.arrival_timestamp {
                 // Movement complete - snap to final position.
@@ -85,12 +101,12 @@ impl SimEntityState {
             } else {
                 // Find current step pair.
                 let mut last_step_index = 0;
-                while movement.steps[last_step_index + 1].arrival_timestamp < client_tick.0 {
+                while movement.steps()[last_step_index + 1].arrival_timestamp < client_tick.0 {
                     last_step_index += 1;
                 }
 
-                let from_step = &movement.steps[last_step_index];
-                let to_step = &movement.steps[last_step_index + 1];
+                let from_step = &movement.steps()[last_step_index];
+                let to_step = &movement.steps()[last_step_index + 1];
 
                 self.tile_position = to_step.arrival_position;
 
@@ -144,8 +160,6 @@ impl SimEntityState {
                 .iter()
                 .map(|&step| {
                     if let Some(position) = last_position {
-                        const DIAGONAL_MULTIPLIER: f32 = 1.4;
-
                         let speed = match position.x == step.x || position.y == step.y {
                             true => self.movement_speed as u32,
                             false => (self.movement_speed as f32 * DIAGONAL_MULTIPLIER) as u32,
@@ -171,7 +185,7 @@ impl SimEntityState {
                 .collect();
 
             if steps.len() > 1 {
-                self.movement = Some(SimMovement { steps });
+                self.movement = Some(SimMovement::new(steps));
                 self.idle = false;
             }
         }
@@ -216,12 +230,10 @@ mod tests {
             entity_id: EntityId(1),
             position: Point3::new(2.5, 0.0, 2.5),
             tile_position: TilePosition { x: 0, y: 0 },
-            movement: Some(SimMovement {
-                steps: vec![
+            movement: Some(SimMovement::new(vec![
                     SimStep { arrival_position: TilePosition { x: 0, y: 0 }, arrival_timestamp: 100 },
                     SimStep { arrival_position: TilePosition { x: 1, y: 0 }, arrival_timestamp: 300 },
-                ],
-            }),
+            ])),
             idle: false,
             movement_speed: 150,
             direction: Direction::South,
@@ -247,12 +259,10 @@ mod tests {
             entity_id: EntityId(1),
             position: Point3::new(2.5, 0.0, 2.5),
             tile_position: TilePosition { x: 0, y: 0 },
-            movement: Some(SimMovement {
-                steps: vec![
+            movement: Some(SimMovement::new(vec![
                     SimStep { arrival_position: TilePosition { x: 0, y: 0 }, arrival_timestamp: 100 },
                     SimStep { arrival_position: TilePosition { x: 1, y: 0 }, arrival_timestamp: 300 },
-                ],
-            }),
+            ])),
             idle: false,
             movement_speed: 150,
             direction: Direction::South,
@@ -281,13 +291,11 @@ mod tests {
             entity_id: EntityId(1),
             position: Point3::new(2.5, 0.0, 2.5),
             tile_position: TilePosition { x: 0, y: 0 },
-            movement: Some(SimMovement {
-                steps: vec![
+            movement: Some(SimMovement::new(vec![
                     SimStep { arrival_position: TilePosition { x: 0, y: 0 }, arrival_timestamp: 100 },
                     SimStep { arrival_position: TilePosition { x: 1, y: 0 }, arrival_timestamp: 300 },
                     SimStep { arrival_position: TilePosition { x: 2, y: 0 }, arrival_timestamp: 500 },
-                ],
-            }),
+            ])),
             idle: false,
             movement_speed: 150,
             direction: Direction::South,

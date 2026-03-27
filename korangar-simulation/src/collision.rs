@@ -3,6 +3,9 @@ use ragnarok_packets::TilePosition;
 
 use crate::pathing::Traversable;
 
+/// Size of a single GAT tile in world units. Must match the rendering engine.
+pub const GAT_TILE_SIZE: f32 = 5.0;
+
 /// Lightweight map collision data shared with the simulation thread for
 /// pathfinding and position lookups.
 ///
@@ -41,9 +44,7 @@ impl MapCollisionData {
     ///
     /// This uses the average height of the tile's four corners for the Y
     /// coordinate, matching the rendering engine's tile height calculation.
-    /// The constant 5.0 matches `GAT_TILE_SIZE` from the map loader.
     pub fn get_world_position(&self, position: TilePosition) -> Option<Point3<f32>> {
-        const GAT_TILE_SIZE: f32 = 5.0;
 
         let x = position.x as usize;
         let y = position.y as usize;

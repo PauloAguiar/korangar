@@ -8,11 +8,10 @@ use crate::collision::MapCollisionData;
 use crate::entity_state::SimEntityState;
 use crate::game_timer::GameTimer;
 use crate::network_command::NetworkCommand;
-use crate::notification::SimulationNotification;
 use crate::pathing::PathFinder;
 use crate::shared_state::SharedGameStateHandle;
 use crate::sim_thread::BufferedAction;
-use crate::ui_effect::UIEffect;
+use crate::sim_event::SimEvent;
 
 /// Result of a single simulation tick.
 #[derive(Debug)]
@@ -22,9 +21,9 @@ pub struct SimTickResult {
     /// Whether the simulation has valid data (post-MapReady).
     pub ready: bool,
     /// UI effects for the main thread (particles, dialogs, map changes, etc.).
-    pub ui_effects: Vec<UIEffect>,
-    /// Notifications for the main thread.
-    pub notifications: Vec<SimulationNotification>,
+    pub sim_events: Vec<SimEvent>,
+    /// Whether the sim thread should return to the lobby.
+    pub return_to_lobby: bool,
     /// Current buffered action target (for UI rendering).
     pub buffered_target: Option<EntityId>,
 }
@@ -45,7 +44,6 @@ pub struct SimulationState {
     pub(crate) path_finder: PathFinder,
     pub(crate) ground_items: HashMap<EntityId, TilePosition>,
     pub(crate) game_timer: GameTimer,
-    pub(crate) deferred_events: Vec<NetworkEvent>,
     /// Set when LoggedOut is received. The orchestrator uses this to
     /// transition to Lobby and reconnect to character server.
     pub(crate) logged_out: bool,
@@ -65,7 +63,6 @@ impl SimulationState {
             path_finder: PathFinder::default(),
             ground_items: HashMap::new(),
             game_timer: GameTimer::new(),
-            deferred_events: Vec::new(),
             logged_out: false,
             shared_state,
         }
@@ -83,6 +80,15 @@ impl SimulationState {
         for command in commands {
             match command {
                 SimThreadCommand::SetCollisionData(data) => {
+                    // Correct world positions for any entities that were added
+                    // before collision data was available (they have placeholder
+                    // positions). The server shouldn't send entities before
+                    // MapLoaded, but this handles edge cases gracefully.
+                    for entity in &mut self.entities {
+                        if let Some(pos) = data.get_world_position(entity.tile_position) {
+                            entity.position = pos;
+                        }
+                    }
                     self.collision_data = Some(data);
                 }
                 SimThreadCommand::SetPlayerEntity(player) => {
@@ -159,28 +165,25 @@ impl SimulationState {
         }
     }
 
-    /// Process map network events. Returns (notifications, ui_effects).
+    /// Process map network events. Returns (notifications, sim_events).
     /// Only called in Map mode -- login/character events never reach here.
-    pub fn process_network_events(&mut self, events: Vec<NetworkEvent>, net: &mut impl crate::network_command::NetworkSender) -> (Vec<SimulationNotification>, Vec<UIEffect>) {
-        let mut notifications = Vec::new();
-        let mut ui_effects = Vec::new();
+    pub fn process_network_events(&mut self, events: Vec<NetworkEvent>, net: &mut impl crate::network_command::NetworkSender) -> (bool, Vec<SimEvent>) {
+        let mut return_to_lobby = false;
+        let mut sim_events = Vec::new();
 
-        let mut all_events = std::mem::take(&mut self.deferred_events);
-        all_events.extend(events);
-
-        for event in all_events {
+        for event in events {
             // Timer sync is always processed.
             if let NetworkEvent::UpdateClientTick { client_tick, received_at } = &event {
                 self.game_timer.set_client_tick(*client_tick, *received_at);
-                ui_effects.push(UIEffect::UpdateClientTick { client_tick: *client_tick, received_at: *received_at });
+                self.shared_state.write().unwrap().client_tick_sync = Some((*client_tick, *received_at));
                 continue;
             }
 
             // Dispatch to map handler (entity simulation, inventory, etc.)
-            self.process_map_event(event, &mut notifications, &mut ui_effects, net);
+            self.process_map_event(event, &mut return_to_lobby, &mut sim_events, net);
         }
 
-        (notifications, ui_effects)
+        (return_to_lobby, sim_events)
     }
 
     /// Run one simulation update: advance tick, update entities, check buffered actions.
@@ -263,7 +266,7 @@ impl SimulationState {
         net: &mut impl crate::network_command::NetworkSender,
     ) -> SimTickResult {
         self.process_commands(commands.into_iter(), net);
-        let (notifications, ui_effects) = self.process_network_events(network_events, net);
+        let (return_to_lobby, sim_events) = self.process_network_events(network_events, net);
         let entity_states = self.update(net);
 
         let buffered_target = self.buffered_action.as_ref().map(|a| match a {
@@ -274,8 +277,8 @@ impl SimulationState {
         SimTickResult {
             entity_states,
             ready: self.ready,
-            ui_effects,
-            notifications,
+            sim_events,
+            return_to_lobby,
             buffered_target,
         }
     }

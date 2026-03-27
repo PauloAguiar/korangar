@@ -10,7 +10,7 @@ use ragnarok_packets::{ClientTick, EntityId};
 use crate::collision::MapCollisionData;
 use crate::entity_state::SimEntityState;
 use crate::network_command::NetworkCommand;
-use crate::orchestrator::{LobbyState, SimOrchestrator};
+use crate::orchestrator::SimOrchestrator;
 
 /// Buffered actions the sim thread executes when the player stops moving.
 #[derive(Debug, Clone, Copy)]
@@ -125,20 +125,16 @@ impl SimThreadHandle {
     }
 
     /// Lock shared game state for reading. Takes a write lock to allow
-    /// draining one-shot fields (ui_effects, notifications, etc.).
+    /// draining one-shot fields (sim_events, etc.).
     /// The caller reads what it needs and the lock is released on drop.
     pub fn lock_game_state(&self) -> std::sync::RwLockWriteGuard<'_, crate::shared_state::SharedGameState> {
         self.shared_game_state.write().unwrap()
     }
 
-    /// Read and drain lobby notifications.
-    pub fn read_lobby_notifications(&self) -> Vec<crate::notification::SimulationNotification> {
-        std::mem::take(&mut self.shared_lobby_state.write().unwrap().notifications)
-    }
-
-    /// Read current lobby state.
-    pub fn lobby_state(&self) -> LobbyState {
-        self.shared_lobby_state.read().unwrap().lobby.clone()
+    /// Lock shared lobby state. The main thread polls generation counters
+    /// and reads lobby state, errors, and map transition data.
+    pub fn lock_lobby_state(&self) -> std::sync::RwLockWriteGuard<'_, crate::shared_state::SharedLobbyState> {
+        self.shared_lobby_state.write().unwrap()
     }
 
     /// Shut down the simulation thread and wait for it to finish.

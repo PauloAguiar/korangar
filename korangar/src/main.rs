@@ -43,6 +43,7 @@ mod settings;
 mod system;
 mod world;
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::ops::Deref;
@@ -82,7 +83,7 @@ use state::inventory::InventoryPathExt;
 use state::localization::Localization;
 use state::skills::SkillTreePathExt;
 use state::theme::{CursorThemePathExt, IndicatorThemePathExt, InterfaceThemePathExt, WorldThemePathExt};
-use state::{ClientState, ClientStatePathExt, GameplayStatePathExt, client_state, this_entity, this_player};
+use state::{ClientState, ClientStatePathExt, client_state, this_entity, this_player};
 #[cfg(feature = "debug")]
 use wgpu::Device;
 use wgpu::util::initialize_adapter_from_env_or_default;
@@ -336,6 +337,22 @@ struct Client {
     shared_game_state: korangar_simulation::SharedGameStateHandle,
     /// Simulation thread handle. Runs entity position updates at a fixed rate.
     sim_thread: korangar_simulation::SimThreadHandle,
+    /// Last-seen stat_costs from shared state (for change detection).
+    last_lobby_generation: u64,
+    last_stat_costs: Option<korangar_simulation::StatCosts>,
+    /// Last-seen player_stats generation from shared state.
+    last_player_stats_generation: u64,
+    /// Last-seen skill_tree generation from shared state.
+    last_skill_tree_generation: u64,
+    /// Number of chat messages already processed from shared state.
+    last_friend_list_generation: u64,
+    last_chat_count: usize,
+    last_inventory_generation: u64,
+    last_hotbar_generation: u64,
+    last_dialog_generation: u64,
+    last_shop_generation: u64,
+    /// Tracks previous (job_id, head) per entity for reactive change detection.
+    entity_appearance: HashMap<ragnarok_packets::EntityId, (ragnarok_packets::JobId, u16)>,
     client_state: State<ClientState>,
     /// Side effects from gameplay event processing, consumed after each event.
     interface_effects: Vec<crate::interface::effect::InterfaceEffect>,
@@ -749,6 +766,17 @@ impl Client {
             map_collision_data: Some(Arc::new(map.extract_collision_data())),
             shared_game_state: shared_game_state.clone(),
             sim_thread: korangar_simulation::SimThreadHandle::spawn(60, networking_system, network_event_buffer, shared_game_state.clone(), shared_lobby_state),
+            last_lobby_generation: 0,
+            last_stat_costs: None,
+            last_player_stats_generation: 0,
+            last_skill_tree_generation: 0,
+            last_friend_list_generation: 0,
+            last_chat_count: 0,
+            last_inventory_generation: 0,
+            last_hotbar_generation: 0,
+            last_dialog_generation: 0,
+            last_shop_generation: 0,
+            entity_appearance: HashMap::new(),
             map: Some(map),
             client_state,
             interface_effects: Vec::new(),
@@ -829,28 +857,89 @@ impl Client {
         // TODO: Rename
         let input_report = self.input_system.update_delta(client_tick);
 
-        // Read from shared game state. Take a write lock so we can drain
-        // one-shot fields (ui_effects, notifications, chat, etc.).
+        // Read from shared game state. Take a write lock to drain one-shot
+        // fields (sim_events). Persistent fields are cloned.
         let mut sim_state = self.sim_thread.lock_game_state();
         let sim_ready = sim_state.ready;
         let sim_entity_states = sim_state.entity_states.clone();
         let _sim_tick = sim_state.tick;
         let sim_buffered_target = sim_state.buffered_target;
         let _sim_is_map_connected = sim_state.is_map_server_connected;
-        let sim_ui_effects = std::mem::take(&mut sim_state.ui_effects);
-        let sim_notifications = std::mem::take(&mut sim_state.notifications);
-        let sim_stat_costs = sim_state.stat_costs.take();
-        let sim_player_stats = std::mem::take(&mut sim_state.player_stats);
-        let sim_skill_tree = std::mem::take(&mut sim_state.skill_tree);
-        let sim_skill_updates = std::mem::take(&mut sim_state.skill_updates);
-        let sim_removed_skills = std::mem::take(&mut sim_state.removed_skills);
-        let sim_chat_messages = std::mem::take(&mut sim_state.chat_messages);
+        // Drain one-shot events.
+        let sim_sim_events = std::mem::take(&mut sim_state.sim_events);
+        // Read and reset return-to-lobby flag.
+        let sim_return_to_lobby = std::mem::take(&mut sim_state.return_to_lobby);
+        // Clone persistent state (never drained).
+        let sim_stat_costs = sim_state.stat_costs.clone();
+        let sim_player_stats_generation = sim_state.player_stats_generation;
+        let sim_player_stats = if sim_player_stats_generation != self.last_player_stats_generation {
+            Some(sim_state.player_stats.clone())
+        } else {
+            None
+        };
+        let sim_skill_tree_generation = sim_state.skill_tree_generation;
+        let sim_skill_tree = if sim_skill_tree_generation != self.last_skill_tree_generation {
+            Some(sim_state.skill_tree.clone())
+        } else {
+            None
+        };
+        let sim_friend_list_generation = sim_state.friend_list_generation;
+        let sim_friend_list = if sim_friend_list_generation != self.last_friend_list_generation {
+            Some(sim_state.friend_list.clone())
+        } else {
+            None
+        };
+        let sim_chat_count = sim_state.chat_messages.len();
+        let new_chat_messages: Vec<_> = if sim_chat_count > self.last_chat_count {
+            sim_state.chat_messages[self.last_chat_count..].to_vec()
+        } else {
+            Vec::new()
+        };
+        // Inventory generation polling.
+        let sim_inventory_generation = sim_state.inventory_generation;
+        let sim_inventory = if sim_inventory_generation != self.last_inventory_generation {
+            Some(sim_state.inventory.clone())
+        } else {
+            None
+        };
+        // Hotbar generation polling.
+        let sim_hotbar_generation = sim_state.hotbar_generation;
+        let sim_hotbar = if sim_hotbar_generation != self.last_hotbar_generation {
+            Some(sim_state.hotbar_slots.clone())
+        } else {
+            None
+        };
+        // Dialog generation polling.
+        let sim_dialog_generation = sim_state.dialog_generation;
+        let sim_dialog = if sim_dialog_generation != self.last_dialog_generation {
+            Some(sim_state.dialog.clone())
+        } else {
+            None
+        };
+        // Shop generation polling.
+        let sim_shop_generation = sim_state.shop_generation;
+        let sim_shop = if sim_shop_generation != self.last_shop_generation {
+            Some(sim_state.shop.clone())
+        } else {
+            None
+        };
+        // Client tick sync polling.
+        let sim_client_tick_sync = sim_state.client_tick_sync.take();
+        // Map change polling.
+        let sim_pending_map_change = sim_state.pending_map_change.take();
+        // Misc flags polling.
+        let sim_player_resurrected = std::mem::take(&mut sim_state.player_resurrected);
+        let sim_pending_friend_request = sim_state.pending_friend_request.take();
         drop(sim_state); // Release lock immediately.
 
         // Reactive entity sync: read entity_states from shared state and
         // create/update/remove rendering entities as needed.
+        // Collect job changes that need skill tree reload (deferred to avoid borrow conflict).
+        let mut player_job_changed: Option<ragnarok_packets::JobId> = None;
+
         if sim_ready && !sim_entity_states.is_empty() {
-            let gameplay = self.client_state.follow_mut(client_state().gameplay());
+            let client = self.client_state.follow_mut(client_state());
+            let player_entity_id = client.entities.first().map(|e| e.get_entity_id());
 
             for sim_entity in &sim_entity_states {
                 // Handle disappearing entities first.
@@ -858,24 +947,59 @@ impl Client {
                     // Find the rendering entity and trigger death/fade.
                     match disappearing {
                         korangar_simulation::DisappearanceState::Died => {
-                            let player_died = gameplay.handle_entity_death(sim_entity.entity_id, client_tick);
+                            let player_died = client.handle_entity_death(sim_entity.entity_id, client_tick);
                             if player_died.is_some() {
                                 self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
                             }
                         }
                         korangar_simulation::DisappearanceState::Vanished => {
-                            gameplay.handle_entity_disappear(sim_entity.entity_id, ragnarok_packets::DisappearanceReason::OutOfSight, client_tick);
+                            client.handle_entity_disappear(sim_entity.entity_id, ragnarok_packets::DisappearanceReason::OutOfSight, client_tick);
                         }
                     }
                     continue;
                 }
 
                 // Check if we already have a rendering entity for this ID.
-                let existing = gameplay.entities.iter_mut().find(|e| e.get_entity_id() == sim_entity.entity_id);
+                let existing = client.entities.iter_mut().find(|e| e.get_entity_id() == sim_entity.entity_id);
 
                 if let Some(entity) = existing {
                     // Update existing entity.
                     entity.apply_sim_result(sim_entity, client_tick);
+
+                    // Detect job_id / head changes for model/animation reload.
+                    let prev = self.entity_appearance.get(&sim_entity.entity_id).copied();
+                    let current = (sim_entity.job_id, sim_entity.head);
+                    if let Some((prev_job, prev_head)) = prev {
+                        if prev_job != sim_entity.job_id {
+                            // Job changed: reload animation.
+                            entity.set_job(&self.library, sim_entity.job_id);
+
+                            if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                                entity.get_entity_id(),
+                                entity.get_entity_type(),
+                                entity.get_entity_part_files(&self.library),
+                            ) {
+                                entity.set_animation_data(animation_data);
+                            }
+
+                            // If this is the player, defer skill tree reload.
+                            if player_entity_id == Some(sim_entity.entity_id) {
+                                player_job_changed = Some(sim_entity.job_id);
+                            }
+                        } else if prev_head != sim_entity.head {
+                            // Head changed: reload animation.
+                            entity.set_hair(sim_entity.head as usize);
+
+                            if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                                entity.get_entity_id(),
+                                entity.get_entity_type(),
+                                entity.get_entity_part_files(&self.library),
+                            ) {
+                                entity.set_animation_data(animation_data);
+                            }
+                        }
+                    }
+                    self.entity_appearance.insert(sim_entity.entity_id, current);
 
                     // Update details if changed.
                     if let Some(name) = &sim_entity.details {
@@ -935,11 +1059,24 @@ impl Client {
                                 npc.set_details(name.clone());
                             }
 
-                            gameplay.replace_or_add_entity(npc, client_tick);
+                            client.replace_or_add_entity(npc, client_tick);
+
+                            // Store initial appearance for change detection.
+                            self.entity_appearance.insert(sim_entity.entity_id, (sim_entity.job_id, sim_entity.head));
                         }
                     }
                 }
             }
+        }
+
+        // Deferred skill tree reload after entity sync (avoids borrow conflict).
+        if let Some(job_id) = player_job_changed {
+            let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
+            *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
+            self.client_state.follow_mut(client_state()).skill_tree.set_layout(layout);
+            self.client_state
+                .follow_mut(client_state().skill_tree_window().chosen_skill_level())
+                .clear();
         }
 
         #[cfg(feature = "debug")]
@@ -948,7 +1085,7 @@ impl Client {
         if let PickerTarget::Entity(entity_id) = input_report.mouse_target
             && let Some(entity) = self
                 .client_state
-                .follow_mut(client_state().gameplay()).entities
+                .follow_mut(client_state()).entities
                 .iter_mut()
                 .find(|entity| entity.get_entity_id() == entity_id)
             && entity.are_details_unavailable()
@@ -965,85 +1102,251 @@ impl Client {
         #[cfg(feature = "debug")]
         let network_event_measurement = Profiler::start_measurement("process ui effects");
 
-        if !sim_ui_effects.is_empty() {
-        }
-        for effect in sim_ui_effects {
-            self.process_ui_effect(effect, client_tick);
+        for effect in sim_sim_events {
+            self.process_sim_event(effect, client_tick);
         }
 
-        // Apply stats & skills from shared state (migrated from forwarded events).
+        // Apply persistent state from SharedGameState. Only apply when changed.
         {
-            let gameplay = self.client_state.follow_mut(client_state().gameplay());
+            let client = self.client_state.follow_mut(client_state());
 
-            // Stat costs (InitialStats) -- only apply when received.
-            if let Some(costs) = &sim_stat_costs {
-                gameplay.set_stat_costs(
-                    costs.strength,
-                    costs.agility,
-                    costs.vitality,
-                    costs.intelligence,
-                    costs.dexterity,
-                    costs.luck,
+            // Stat costs (InitialStats) -- only apply when changed.
+            if sim_stat_costs != self.last_stat_costs {
+                if let Some(costs) = &sim_stat_costs {
+                    client.set_stat_costs(
+                        costs.strength,
+                        costs.agility,
+                        costs.vitality,
+                        costs.intelligence,
+                        costs.dexterity,
+                        costs.luck,
+                    );
+                }
+                self.last_stat_costs = sim_stat_costs;
+            }
+
+            // Player stat updates -- only re-apply when generation changed.
+            if let Some(stats) = sim_player_stats {
+                for stat_type in stats {
+                    client.update_player_stat(stat_type);
+                }
+                self.last_player_stats_generation = sim_player_stats_generation;
+            }
+
+            // Skill tree -- only re-apply when generation changed.
+            // The sim thread applies UpdateSkill/RemoveSkill directly to
+            // skill_tree, so it always reflects current state.
+            if let Some(skills) = sim_skill_tree {
+                client.skill_tree.set_skills(
+                    skills.into_iter().map(LearnedSkill::new).collect(),
                 );
+                self.last_skill_tree_generation = sim_skill_tree_generation;
             }
 
-            // Player stat updates (UpdateStat).
-            for stat_type in sim_player_stats {
-                gameplay.update_player_stat(stat_type);
-            }
-
-            // Skill tree (SkillTree).
-            if !sim_skill_tree.is_empty() {
-                gameplay.skill_tree.set_skills(
-                    sim_skill_tree.into_iter().map(LearnedSkill::new).collect(),
-                );
-            }
-
-            // Skill updates (UpdateSkill).
-            for update in sim_skill_updates {
-                gameplay.update_skill(
-                    update.skill_id,
-                    update.skill_level,
-                    update.spell_point_cost,
-                    update.attack_range,
-                    update.upgradable,
-                );
-            }
-
-            // Removed skills (RemoveSkill) -- remove from skill tree.
-            for &skill_id in &sim_removed_skills {
-                gameplay.skill_tree.remove_skill(skill_id);
+            // Friend list -- only re-apply when generation changed.
+            if let Some(friends) = sim_friend_list {
+                client.set_friend_list(friends);
+                self.last_friend_list_generation = sim_friend_list_generation;
             }
         }
 
-        // Remove from chosen_skill_level (separate borrow scope).
-        if !sim_removed_skills.is_empty() {
-            let chosen = self.client_state
-                .follow_mut(client_state().skill_tree_window().chosen_skill_level());
-            for skill_id in sim_removed_skills {
-                chosen.remove(&skill_id);
-            }
-        }
-
-        // Chat messages from shared state.
-        if !sim_chat_messages.is_empty() {
-            let chat = self.client_state.follow_mut(client_state().gameplay().chat_messages());
-            for msg in sim_chat_messages {
+        // Chat messages -- only process new ones since last frame.
+        if !new_chat_messages.is_empty() {
+            let chat = self.client_state.follow_mut(client_state().chat_messages());
+            for msg in new_chat_messages {
                 chat.push(crate::state::ChatMessage::new(msg.text, msg.color));
             }
+            self.last_chat_count = sim_chat_count;
+        }
+
+        // Inventory -- reload from shared state when generation changes.
+        if let Some(items) = sim_inventory {
+            self.client_state
+                .follow_mut(client_state())
+                .inventory
+                .fill(&self.async_loader, items);
+            self.last_inventory_generation = sim_inventory_generation;
+        }
+
+        // Hotbar -- rebuild from shared state when generation changes.
+        if let Some(hotkeys) = sim_hotbar {
+            if let Some(job_id) = self.client_state.try_follow(this_entity()).map(Entity::get_job_id) {
+                for (index, hotkey) in hotkeys.into_iter().take(10).enumerate() {
+                    match hotkey {
+                        HotkeyState::Bound(hotkey) => {
+                            let skill_id = SkillId(hotkey.item_or_skill_id as u16);
+                            let mut skill = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick);
+                            skill.maximum_level.0 = hotkey.quantity_or_skill_level;
+                            self.client_state
+                                .follow_mut(client_state()).hotbar
+                                .set_slot(HotbarSlot(index as u16), skill);
+                        }
+                        HotkeyState::Unbound => self
+                            .client_state
+                            .follow_mut(client_state()).hotbar
+                            .unset_slot(HotbarSlot(index as u16)),
+                    }
+                }
+            }
+            self.last_hotbar_generation = sim_hotbar_generation;
+        }
+
+        // Dialog -- apply from shared state when generation changes.
+        if let Some(dialog) = sim_dialog {
+            if let Some(npc_id) = dialog.npc_id {
+                let dw = self.client_state.follow_mut(client_state().dialog_window());
+                dw.initialize(npc_id);
+                // Replace all text in the dialog window.
+                // The shared dialog state accumulates text blocks.
+                for text in dialog.text {
+                    dw.add_text(text);
+                }
+                if dialog.has_next_button {
+                    dw.add_next_button();
+                }
+                if dialog.has_close_button {
+                    dw.add_close_button();
+                }
+                if !dialog.choices.is_empty() {
+                    dw.add_choice_buttons(dialog.choices);
+                }
+                self.interface_effects.push(InterfaceEffect::OpenDialogWindow);
+            }
+            self.last_dialog_generation = sim_dialog_generation;
+        }
+
+        // Shop -- apply from shared state when generation changes.
+        if let Some(shop) = sim_shop {
+            use korangar_simulation::shared_state::SharedShopState;
+            match shop {
+                SharedShopState::Closed => {}
+                SharedShopState::AskBuyOrSell { shop_id } => {
+                    self.interface_effects.push(InterfaceEffect::OpenBuyOrSellWindow(shop_id));
+                }
+                SharedShopState::Buying { items } => {
+                    // Close the dialog. Some NPCs don't use the BuyOrSellPacket.
+                    self.client_state.follow_mut(client_state().dialog_window()).end();
+                    self.interface.close_window_with_class(WindowClass::Dialog);
+
+                    self.client_state.follow_mut(client_state()).shop_items = items
+                        .into_iter()
+                        .map(|item| self.async_loader.request_shop_item_metadata_load(item))
+                        .collect();
+
+                    self.interface_effects.push(InterfaceEffect::OpenBuyWindow);
+                    self.interface_effects.push(InterfaceEffect::OpenBuyCartWindow);
+                }
+                SharedShopState::BuyResult(result) => match result {
+                    BuyShopItemsResult::Success => {
+                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CloseShop));
+                        self.client_state.follow_mut(client_state()).clear_buy_cart();
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Buy));
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyCart));
+                    }
+                    BuyShopItemsResult::Error => {
+                        self.client_state
+                            .follow_mut(client_state())
+                            .add_chat_message("Failed to buy items".to_owned(), MessageColor::Error);
+                    }
+                },
+                SharedShopState::Selling { items } => {
+                    // Close the dialog. Some NPCs don't use the BuyOrSellPacket.
+                    self.client_state.follow_mut(client_state().dialog_window()).end();
+                    self.interface.close_window_with_class(WindowClass::Dialog);
+
+                    let inventory_items = self.client_state.follow(client_state().inventory().items());
+                    let sell_items = items
+                        .into_iter()
+                        .map(|item| {
+                            let inventory_item = inventory_items
+                                .iter()
+                                .find(|inventory_item| inventory_item.index == item.inventory_index)
+                                .expect("item not in inventory");
+
+                            let name = inventory_item.metadata.name.clone();
+                            let texture = inventory_item.metadata.texture.clone();
+                            let quantity = match &inventory_item.details {
+                                korangar_networking::InventoryItemDetails::Regular { amount, .. } => *amount,
+                                korangar_networking::InventoryItemDetails::Equippable { .. } => 1,
+                            };
+
+                            SellItem {
+                                metadata: (ResourceMetadata { name, texture }, quantity),
+                                inventory_index: item.inventory_index,
+                                price: item.price,
+                                overcharge_price: item.overcharge_price,
+                            }
+                        })
+                        .collect();
+
+                    self.client_state.follow_mut(client_state()).sell_items = sell_items;
+
+                    self.interface_effects.push(InterfaceEffect::OpenSellWindow);
+                    self.interface_effects.push(InterfaceEffect::OpenSellCartWindow);
+                }
+                SharedShopState::SellResult(result) => match result {
+                    SellItemsResult::Success => {
+                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CloseShop));
+                        self.client_state.follow_mut(client_state()).clear_sell_cart();
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Sell));
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
+                    }
+                    SellItemsResult::Error => {
+                        self.client_state
+                            .follow_mut(client_state())
+                            .add_chat_message("Failed to sell items".to_owned(), MessageColor::Error);
+                    }
+                },
+            }
+            self.last_shop_generation = sim_shop_generation;
+        }
+
+        // Client tick sync -- apply from shared state.
+        if let Some((tick, received_at)) = sim_client_tick_sync {
+            self.game_timer.set_client_tick(tick, received_at);
+        }
+
+        // Map change -- from shared state.
+        if let Some(map_change) = sim_pending_map_change {
+            // Sim thread already cleared its entities when it saw this event.
+            self.map = None;
+            self.map_collision_data = None;
+
+            self.particle_holder.clear();
+            self.effect_holder.clear();
+            self.point_light_manager.clear();
+            self.audio_engine.clear_ambient_sound();
+
+            // Only the player must stay alive between map changes.
+            self.client_state.follow_mut(client_state()).clear_for_map_change();
+
+            // Close any remaining dialogs.
+            self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
+
+            self.async_loader.request_map_load(map_change.map_name, Some(map_change.position));
+        }
+
+        // Player resurrected -- close respawn window.
+        if sim_player_resurrected {
+            self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
+        }
+
+        // Friend request -- open friend request window.
+        if let Some(requestee) = sim_pending_friend_request {
+            self.interface_effects.push(InterfaceEffect::OpenFriendRequestWindow(requestee));
+        }
+
+        // Poll shared state for transitions AFTER SimEvents and persistent
+        // state so that SetInventory, stats, skills from the same frame are
+        // applied first. ChangeToMap resets generation counters, forcing
+        // re-application on the next frame.
+        self.poll_lobby_state(client_tick);
+
+        if sim_return_to_lobby {
+            self.handle_return_to_lobby(client_tick);
         }
 
         self.process_interface_effects();
-
-        // Process simulation notifications (entity lifecycle, effects).
-        for notification in sim_notifications {
-            self.process_simulation_notification(notification, client_tick);
-        }
-
-        // Process lobby notifications (connection state changes, UI actions).
-        for notification in self.sim_thread.read_lobby_notifications() {
-            self.process_simulation_notification(notification, client_tick);
-        }
 
         #[cfg(feature = "debug")]
         network_event_measurement.stop();
@@ -1088,21 +1391,21 @@ impl Client {
                 (LoaderId::AnimationData(entity_id), LoadableResource::AnimationData(animation_data)) => {
                     if let Some(entity) = self
                         .client_state
-                        .follow_mut(client_state().gameplay()).entities
+                        .follow_mut(client_state()).entities
                         .iter_mut()
                         .find(|entity| entity.get_entity_id() == entity_id)
                     {
                         entity.set_animation_data(animation_data);
                     } else if let Some(entity) = self
                         .client_state
-                        .follow_mut(client_state().gameplay()).dead_entities
+                        .follow_mut(client_state()).dead_entities
                         .iter_mut()
                         .find(|entity| entity.get_entity_id() == entity_id)
                     {
                         entity.set_animation_data(animation_data);
                     } else if let Some(item) = self
                         .client_state
-                        .follow_mut(client_state().gameplay()).ground_items
+                        .follow_mut(client_state()).ground_items
                         .iter_mut()
                         .find(|item| item.get_entity_id() == entity_id)
                     {
@@ -1111,13 +1414,13 @@ impl Client {
                 }
                 (LoaderId::ItemSprite(item_id), LoadableResource::ItemSprite { texture }) => {
                     self.client_state
-                        .follow_mut(client_state().gameplay()).shop_items
+                        .follow_mut(client_state()).shop_items
                         .iter_mut()
                         .filter(|item| item.item_id == item_id)
                         .for_each(|item| item.metadata.texture = Some(texture.clone()));
 
                     self.client_state
-                        .follow_mut(client_state().gameplay()).inventory
+                        .follow_mut(client_state()).inventory
                         .update_item_sprite(item_id, texture);
                 }
                 (LoaderId::Map(..), LoadableResource::Map { map, position }) => {
@@ -1174,7 +1477,7 @@ impl Client {
                 }
                 (LoaderId::SkillSprite(skill_id), LoadableResource::SkillSprite { sprite }) => {
                     self.client_state
-                        .follow_mut(client_state().gameplay()).hotbar.skills_mut()
+                        .follow_mut(client_state()).hotbar.skills_mut()
                         .iter_mut()
                         .filter_map(|slot| slot.as_mut())
                         .filter(|skill| skill.skill_id == skill_id)
@@ -1184,7 +1487,7 @@ impl Client {
 
                     if let Some(skill) = self
                         .client_state
-                        .follow_mut(client_state().gameplay()).skill_tree.layout_mut().tabs
+                        .follow_mut(client_state()).skill_tree.layout_mut().tabs
                         .iter_mut()
                         .flat_map(|tab| tab.skills.values_mut())
                         .find(|skill| skill.skill_id == skill_id)
@@ -1194,7 +1497,7 @@ impl Client {
                 }
                 (LoaderId::SkillActions(skill_id), LoadableResource::SkillActions { actions }) => {
                     self.client_state
-                        .follow_mut(client_state().gameplay()).hotbar.skills_mut()
+                        .follow_mut(client_state()).hotbar.skills_mut()
                         .iter_mut()
                         .filter_map(|slot| slot.as_mut())
                         .filter(|skill| skill.skill_id == skill_id)
@@ -1204,7 +1507,7 @@ impl Client {
 
                     if let Some(skill) = self
                         .client_state
-                        .follow_mut(client_state().gameplay()).skill_tree.layout_mut().tabs
+                        .follow_mut(client_state()).skill_tree.layout_mut().tabs
                         .iter_mut()
                         .flat_map(|tab| tab.skills.values_mut())
                         .find(|skill| skill.skill_id == skill_id)
@@ -1392,7 +1695,7 @@ impl Client {
 
             self.particle_holder.update(delta_time as f32);
             self.effect_holder
-                .update(&self.client_state.follow(client_state().gameplay()).entities, delta_time as f32);
+                .update(&self.client_state.follow(client_state()).entities, delta_time as f32);
 
             self.mouse_cursor.update(client_tick);
 
@@ -1444,7 +1747,7 @@ impl Client {
                     &mut self.debug_marker_renderer,
                     current_camera,
                     &render_options,
-                    &self.client_state.follow(client_state().gameplay()).entities,
+                    &self.client_state.follow(client_state()).entities,
                     &point_light_set,
                     hovered_marker_identifier,
                 );
@@ -1454,7 +1757,7 @@ impl Client {
                     &mut self.middle_interface_renderer,
                     current_camera,
                     &render_options,
-                    &self.client_state.follow(client_state().gameplay()).entities,
+                    &self.client_state.follow(client_state()).entities,
                     &point_light_set,
                     hovered_marker_identifier,
                 );
@@ -1510,14 +1813,14 @@ impl Client {
                     map.render_entity_pathing(
                         &mut self.directional_shadow_model_instructions,
                         model_batches,
-                        &self.client_state.follow(client_state().gameplay()).entities,
+                        &self.client_state.follow(client_state()).entities,
                         &self.pathing_texture_set,
                     );
 
                     #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_ground_items))]
                     map.render_ground_items(
                         entity_instructions,
-                        &self.client_state.follow(client_state().gameplay()).ground_items,
+                        &self.client_state.follow(client_state()).ground_items,
                         &partition_camera,
                         client_tick,
                     );
@@ -1525,7 +1828,7 @@ impl Client {
                     #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_entities))]
                     map.render_entities(
                         entity_instructions,
-                        &self.client_state.follow(client_state().gameplay()).entities,
+                        &self.client_state.follow(client_state()).entities,
                         &partition_camera,
                         client_tick,
                     );
@@ -1533,7 +1836,7 @@ impl Client {
                     #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_entities))]
                     map.render_dead_entities(
                         entity_instructions,
-                        &self.client_state.follow(client_state().gameplay()).dead_entities,
+                        &self.client_state.follow(client_state()).dead_entities,
                         &partition_camera,
                         client_tick,
                     );
@@ -1594,7 +1897,7 @@ impl Client {
                 map.render_entity_pathing(
                     &mut self.model_instructions,
                     &mut self.model_batches,
-                    &self.client_state.follow(client_state().gameplay()).entities,
+                    &self.client_state.follow(client_state()).entities,
                     &self.pathing_texture_set,
                 );
 
@@ -1607,7 +1910,7 @@ impl Client {
                 #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_ground_items))]
                 map.render_ground_items(
                     &mut self.entity_instructions,
-                    &self.client_state.follow(client_state().gameplay()).ground_items,
+                    &self.client_state.follow(client_state()).ground_items,
                     entity_camera,
                     client_tick,
                 );
@@ -1615,7 +1918,7 @@ impl Client {
                 #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_entities))]
                 map.render_entities(
                     &mut self.entity_instructions,
-                    &self.client_state.follow(client_state().gameplay()).entities,
+                    &self.client_state.follow(client_state()).entities,
                     entity_camera,
                     client_tick,
                 );
@@ -1623,7 +1926,7 @@ impl Client {
                 #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_entities))]
                 map.render_dead_entities(
                     &mut self.entity_instructions,
-                    &self.client_state.follow(client_state().gameplay()).dead_entities,
+                    &self.client_state.follow(client_state()).dead_entities,
                     entity_camera,
                     client_tick,
                 );
@@ -1632,13 +1935,13 @@ impl Client {
                 if render_options.show_entities_debug {
                     map.render_entities_debug(
                         &mut self.rectangle_instructions,
-                        &self.client_state.follow(client_state().gameplay()).entities,
+                        &self.client_state.follow(client_state()).entities,
                         entity_camera,
                     );
 
                     map.render_entities_debug(
                         &mut self.rectangle_instructions,
-                        &self.client_state.follow(client_state().gameplay()).dead_entities,
+                        &self.client_state.follow(client_state()).dead_entities,
                         entity_camera,
                     );
                 }
@@ -1683,7 +1986,7 @@ impl Client {
                     current_camera,
                     screen_size,
                     scaling,
-                    &self.client_state.follow(client_state().gameplay()).entities,
+                    &self.client_state.follow(client_state()).entities,
                 );
 
                 self.effect_holder.render(&mut self.effect_renderer, current_camera);
@@ -1727,14 +2030,14 @@ impl Client {
                         PickerTarget::Entity(entity_id) if !is_interface_hovered => {
                             if self
                                 .client_state
-                                .follow(client_state().gameplay()).ground_items
+                                .follow(client_state()).ground_items
                                 .iter()
                                 .any(|item| item.get_entity_id() == entity_id)
                             {
                                 MouseCursorState::HoverItem
                             } else {
                                 self.client_state
-                                    .follow(client_state().gameplay()).entities
+                                    .follow(client_state()).entities
                                     .iter()
                                     .find(|entity| entity.get_entity_id() == entity_id)
                                     .map(|entity| match entity.get_entity_type() {
@@ -1762,7 +2065,7 @@ impl Client {
                                     PickerTarget::Entity(entity_id) => {
                                         let is_ground_item = self
                                             .client_state
-                                            .follow(client_state().gameplay()).ground_items
+                                            .follow(client_state()).ground_items
                                             .iter()
                                             .any(|item| item.get_entity_id() == entity_id);
 
@@ -1835,7 +2138,7 @@ impl Client {
                 if let Some(target_id) = buffered_target
                     && let Some(entity) = self
                         .client_state
-                        .follow(client_state().gameplay()).entities
+                        .follow(client_state()).entities
                         .iter()
                         .find(|entity| entity.get_entity_id() == target_id)
                 {
@@ -1862,7 +2165,7 @@ impl Client {
                         if !interface_frame.is_interface_hovered() && is_mouse_mode_default {
                             if let Some(entity) = self
                                 .client_state
-                                .follow(client_state().gameplay()).entities
+                                .follow(client_state()).entities
                                 .iter()
                                 .find(|entity| entity.get_entity_id() == entity_id)
                             {
@@ -1884,7 +2187,7 @@ impl Client {
                                 }
                             } else if let Some(item) = self
                                 .client_state
-                                .follow(client_state().gameplay()).ground_items
+                                .follow(client_state()).ground_items
                                 .iter()
                                 .find(|item| item.get_entity_id() == entity_id)
                             {
@@ -2129,146 +2432,166 @@ impl Client {
         }
     }
 
-    fn process_simulation_notification(
-        &mut self,
-        notification: korangar_simulation::SimulationNotification,
-        client_tick: ClientTick,
-    ) {
-        use korangar_simulation::SimulationNotification;
+    /// Poll shared lobby state for changes. Detects lobby state transitions,
+    /// map transitions, and error messages via generation counters and flags
+    /// instead of notification queues.
+    fn poll_lobby_state(&mut self, client_tick: ClientTick) {
+        let mut lobby = self.sim_thread.lock_lobby_state();
 
-        match notification {
-            // ── Lobby transitions ───────────────────────────────
-            SimulationNotification::LobbyStateChanged => {
-                self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
+        // Drain error messages.
+        for error in std::mem::take(&mut lobby.errors) {
+            self.interface_effects.push(InterfaceEffect::ShowError(error));
+        }
 
-                // Close all windows first.
-                #[cfg(not(feature = "debug"))]
-                self.interface.close_all_windows();
-                #[cfg(feature = "debug")]
-                self.interface.close_all_windows_except(DEBUG_WINDOWS);
+        // Check for map transition (CharacterSelected → enter game).
+        if let Some(transition) = lobby.map_transition.take() {
+            drop(lobby); // Release lock before heavy work.
+            self.handle_map_transition(transition, client_tick);
+            return;
+        }
 
-                // Read the current lobby state and show the appropriate window.
-                match self.sim_thread.lobby_state() {
-                    korangar_simulation::LobbyState::Disconnected => {
-                        // Show login window.
-                        self.interface_effects.push(InterfaceEffect::OpenLoginWindow);
-                    }
-                    korangar_simulation::LobbyState::LoginServer { login_data, character_servers } => {
-                        // Strip _m/_f suffix from username after first login.
-                        {
-                            let selected_service_path =
-                                SelectedServicePath::new(client_state().login_window(), client_state().login_settings());
-                            let username_path = selected_service_path.username();
-                            let username = self.client_state.follow_mut(username_path);
-                            if let Some(stripped) = username.strip_suffix("_m") {
-                                *username = stripped.to_owned();
-                            } else if let Some(stripped) = username.strip_suffix("_f") {
-                                *username = stripped.to_owned();
-                            }
-                        }
+        // Check for lobby state change (login, server select, character list, etc.).
+        let lobby_gen = lobby.lobby_generation;
+        if lobby_gen != self.last_lobby_generation {
+            let lobby_state = lobby.lobby.clone();
+            drop(lobby); // Release lock before UI work.
+            self.last_lobby_generation = lobby_gen;
+            self.handle_lobby_state_changed(lobby_state);
+        }
+    }
 
-                        self.connection.saved_login_data = Some(login_data);
-                        self.client_state.follow_mut(client_state().gameplay()).set_character_servers(character_servers);
+    fn handle_lobby_state_changed(&mut self, lobby_state: korangar_simulation::LobbyState) {
+        self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
 
-                        self.interface
-                            .open_window(ServerSelectionWindow::new(client_state().gameplay().character_servers()));
-                    }
-                    korangar_simulation::LobbyState::CharacterServer { characters, normal_slot_count, .. } => {
-                        self.client_state.follow_mut(client_state().gameplay()).character_slots
-                            .set_slot_count(normal_slot_count);
-                        self.client_state.follow_mut(client_state().gameplay()).set_characters(characters);
+        #[cfg(not(feature = "debug"))]
+        self.interface.close_all_windows();
+        #[cfg(feature = "debug")]
+        self.interface.close_all_windows_except(DEBUG_WINDOWS);
 
-                        self.interface.open_window(CharacterSelectionWindow::new(
-                            client_state().gameplay().character_slots(),
-                            client_state().gameplay().switch_request(),
-                        ));
-                    }
-                }
+        match lobby_state {
+            korangar_simulation::LobbyState::Disconnected => {
+                self.interface_effects.push(InterfaceEffect::OpenLoginWindow);
             }
-            SimulationNotification::ChangeToMap { login_data: _, character_information, login_server_login_data } => {
-                self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
-
-                // Clear the login background map immediately so it doesn't
-                // render during the transition (prevents camera flying through
-                // the old map to the new position).
-                self.map = None;
-                self.map_collision_data = None;
-
-                // Save connection data for reconnects.
-                self.connection.saved_login_data = Some(login_server_login_data);
-
-                // Create the player entity.
-                let mut player = Entity::Player(Player::new(
-                    &self.library,
-                    login_server_login_data.account_id,
-                    &character_information,
-                    client_tick,
-                ));
-
-                self.client_state.follow_mut(client_state().gameplay()).player_name = character_information.name;
-
-                let entity_id = player.get_entity_id();
-                let entity_type = player.get_entity_type();
-                let entity_part_files = player.get_entity_part_files(&self.library);
-
-                if let Some(animation_data) = self
-                    .async_loader
-                    .request_animation_data_load(entity_id, entity_type, entity_part_files)
+            korangar_simulation::LobbyState::LoginServer { login_data, character_servers } => {
+                // Strip _m/_f suffix from username after first login.
                 {
-                    player.set_animation_data(animation_data);
+                    let selected_service_path =
+                        SelectedServicePath::new(client_state().login_window(), client_state().login_settings());
+                    let username_path = selected_service_path.username();
+                    let username = self.client_state.follow_mut(username_path);
+                    if let Some(stripped) = username.strip_suffix("_m") {
+                        *username = stripped.to_owned();
+                    } else if let Some(stripped) = username.strip_suffix("_f") {
+                        *username = stripped.to_owned();
+                    }
                 }
 
-                let layout = self.async_loader.request_skill_tree_layout_load(player.get_job_id(), client_tick);
-                *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
-                self.client_state.follow_mut(client_state().gameplay()).skill_tree.set_layout(layout);
-                self.client_state
-                    .follow_mut(client_state().skill_tree_window().chosen_skill_level())
-                    .clear();
+                self.connection.saved_login_data = Some(login_data);
+                self.client_state.follow_mut(client_state()).set_character_servers(character_servers);
 
-                self.client_state.follow_mut(client_state().gameplay()).add_entity(player);
-
-                // Put the dialog system in a well-defined state.
-                self.client_state.follow_mut(client_state().dialog_window()).end();
-
-                // Close all lobby windows directly (not deferred -- must happen before opens).
-                #[cfg(not(feature = "debug"))]
-                self.interface.close_all_windows();
-                #[cfg(feature = "debug")]
-                self.interface.close_all_windows_except(DEBUG_WINDOWS);
-
-                self.interface_effects.push(InterfaceEffect::OpenCharacterOverviewWindow);
-                self.interface_effects.push(InterfaceEffect::OpenChatWindow);
-                self.interface_effects.push(InterfaceEffect::OpenHotbarWindow);
+                self.interface
+                    .open_window(ServerSelectionWindow::new(client_state().character_servers()));
             }
-            // CharacterCreated, CharacterDeleted, CharacterSlotSwitched all
-            // emit LobbyStateChanged which refreshes the character list above.
-            SimulationNotification::ChangeToLobby => {
-                // Close all windows immediately to prevent rendering
-                // against cleared gameplay state (would crash on unwrap).
-                #[cfg(not(feature = "debug"))]
-                self.interface.close_all_windows();
-                #[cfg(feature = "debug")]
-                self.interface.close_all_windows_except(DEBUG_WINDOWS);
+            korangar_simulation::LobbyState::CharacterServer { characters, normal_slot_count, .. } => {
+                self.client_state.follow_mut(client_state()).character_slots
+                    .set_slot_count(normal_slot_count);
+                self.client_state.follow_mut(client_state()).set_characters(characters);
 
-                // Clean up rendering state. LobbyStateChanged will
-                // open the appropriate lobby window.
-                self.map = None;
-                self.map_collision_data = None;
-                self.particle_holder.clear();
-                self.effect_holder.clear();
-                self.point_light_manager.clear();
-                self.audio_engine.clear_ambient_sound();
-                self.audio_engine.play_background_music_track(None);
-
-                self.client_state.follow_mut(client_state().gameplay()).clear_on_disconnect();
-
-                self.async_loader
-                    .request_map_load(DEFAULT_MAP.to_string(), Some(TilePosition::new(0, 0)));
-            }
-            SimulationNotification::ShowError { message } => {
-                self.interface_effects.push(InterfaceEffect::ShowError(message));
+                self.interface.open_window(CharacterSelectionWindow::new(
+                    client_state().character_slots(),
+                    client_state().switch_request(),
+                ));
             }
         }
+    }
+
+    fn handle_map_transition(&mut self, transition: korangar_simulation::MapTransitionData, client_tick: ClientTick) {
+        self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
+
+        // Clear the login background map immediately.
+        self.map = None;
+        self.map_collision_data = None;
+
+        // Save connection data for reconnects.
+        self.connection.saved_login_data = Some(transition.login_server_login_data);
+
+        // Create the player entity.
+        let mut player = Entity::Player(Player::new(
+            &self.library,
+            transition.login_server_login_data.account_id,
+            &transition.character_information,
+            client_tick,
+        ));
+
+        self.client_state.follow_mut(client_state()).player_name = transition.character_information.name;
+
+        let entity_id = player.get_entity_id();
+        let entity_type = player.get_entity_type();
+        let entity_part_files = player.get_entity_part_files(&self.library);
+
+        if let Some(animation_data) = self
+            .async_loader
+            .request_animation_data_load(entity_id, entity_type, entity_part_files)
+        {
+            player.set_animation_data(animation_data);
+        }
+
+        let layout = self.async_loader.request_skill_tree_layout_load(player.get_job_id(), client_tick);
+        *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
+        self.client_state.follow_mut(client_state()).skill_tree.set_layout(layout);
+        self.client_state
+            .follow_mut(client_state().skill_tree_window().chosen_skill_level())
+            .clear();
+
+        self.client_state.follow_mut(client_state()).add_entity(player);
+
+        // Reset generation counters so persistent state (stats, skills,
+        // friends) is re-applied on the next frame after map transition.
+        self.last_stat_costs = None;
+        self.last_player_stats_generation = 0;
+        self.last_skill_tree_generation = 0;
+        self.last_friend_list_generation = 0;
+        self.last_chat_count = 0;
+        self.last_inventory_generation = 0;
+        self.last_hotbar_generation = 0;
+        self.last_dialog_generation = 0;
+        self.last_shop_generation = 0;
+
+        // Put the dialog system in a well-defined state.
+        self.client_state.follow_mut(client_state().dialog_window()).end();
+
+        // Close all lobby windows directly (not deferred -- must happen before opens).
+        #[cfg(not(feature = "debug"))]
+        self.interface.close_all_windows();
+        #[cfg(feature = "debug")]
+        self.interface.close_all_windows_except(DEBUG_WINDOWS);
+
+        self.interface_effects.push(InterfaceEffect::OpenCharacterOverviewWindow);
+        self.interface_effects.push(InterfaceEffect::OpenChatWindow);
+        self.interface_effects.push(InterfaceEffect::OpenHotbarWindow);
+    }
+
+    fn handle_return_to_lobby(&mut self, _client_tick: ClientTick) {
+        // Close all windows immediately to prevent rendering
+        // against cleared gameplay state.
+        #[cfg(not(feature = "debug"))]
+        self.interface.close_all_windows();
+        #[cfg(feature = "debug")]
+        self.interface.close_all_windows_except(DEBUG_WINDOWS);
+
+        // Clean up rendering state.
+        self.map = None;
+        self.map_collision_data = None;
+        self.particle_holder.clear();
+        self.effect_holder.clear();
+        self.point_light_manager.clear();
+        self.audio_engine.clear_ambient_sound();
+        self.audio_engine.play_background_music_track(None);
+
+        self.client_state.follow_mut(client_state()).clear_on_disconnect();
+
+        self.async_loader
+            .request_map_load(DEFAULT_MAP.to_string(), Some(TilePosition::new(0, 0)));
     }
 
     fn process_interface_effects(&mut self) {
@@ -2302,13 +2625,13 @@ impl Client {
                 }
                 InterfaceEffect::OpenCharacterSelectionWindow => {
                     self.interface.open_window(CharacterSelectionWindow::new(
-                        client_state().gameplay().character_slots(),
-                        client_state().gameplay().switch_request(),
+                        client_state().character_slots(),
+                        client_state().switch_request(),
                     ));
                 }
                 InterfaceEffect::OpenCharacterOverviewWindow => {
                     self.interface.open_window(CharacterOverviewWindow::new(
-                        client_state().gameplay().player_name(),
+                        client_state().player_name(),
                         // TODO: Check that manually asserting is fine. Technically this window should only
                         // be open while the player is selected.
                         this_player().manually_asserted().base_level(),
@@ -2319,8 +2642,8 @@ impl Client {
                 }
                 InterfaceEffect::OpenHotbarWindow => {
                     self.interface.open_window(HotbarWindow::new(
-                        client_state().gameplay().hotbar().skills(),
-                        client_state().gameplay().skill_tree().skills(),
+                        client_state().hotbar().skills(),
+                        client_state().skill_tree().skills(),
                     ));
                 }
                 InterfaceEffect::OpenRespawnWindow => {
@@ -2333,28 +2656,28 @@ impl Client {
                     self.interface.open_window(FriendRequestWindow::new(friend));
                 }
                 InterfaceEffect::OpenBuyCartWindow => {
-                    self.interface.open_window(BuyCartWindow::new(client_state().gameplay().buy_cart()));
+                    self.interface.open_window(BuyCartWindow::new(client_state().buy_cart()));
                 }
                 InterfaceEffect::OpenBuyOrSellWindow(shop_id) => {
                     self.interface.open_window(BuyOrSellWindow::new(shop_id));
                 }
                 InterfaceEffect::OpenSellCartWindow => {
-                    self.interface.open_window(SellCartWindow::new(client_state().gameplay().sell_cart()));
+                    self.interface.open_window(SellCartWindow::new(client_state().sell_cart()));
                 }
                 InterfaceEffect::OpenMenuWindow => {
                     self.interface.open_window(MenuWindow);
                 }
                 InterfaceEffect::OpenInventoryWindow => {
-                    self.interface.open_window(InventoryWindow::new(client_state().gameplay().inventory().items()));
+                    self.interface.open_window(InventoryWindow::new(client_state().inventory().items()));
                 }
                 InterfaceEffect::OpenEquipmentWindow => {
-                    self.interface.open_window(EquipmentWindow::new(client_state().gameplay().inventory().items()));
+                    self.interface.open_window(EquipmentWindow::new(client_state().inventory().items()));
                 }
                 InterfaceEffect::OpenSkillTreeWindow => {
                     self.interface.open_window(SkillTreeWindow::new(
                         client_state().skill_tree_window(),
-                        client_state().gameplay().skill_tree().layout(),
-                        client_state().gameplay().skill_tree().skills(),
+                        client_state().skill_tree().layout(),
+                        client_state().skill_tree().skills(),
                         this_player().manually_asserted().skill_points(),
                     ));
                 }
@@ -2364,7 +2687,7 @@ impl Client {
                 InterfaceEffect::OpenFriendListWindow => {
                     self.interface.open_window(FriendListWindow::new(
                         client_state().friend_list_window(),
-                        client_state().gameplay().friend_list(),
+                        client_state().friend_list(),
                     ));
                 }
                 InterfaceEffect::OpenGameSettingsWindow => {
@@ -2388,19 +2711,19 @@ impl Client {
                 }
                 InterfaceEffect::OpenBuyWindow => {
                     self.interface
-                        .open_window(BuyWindow::new(client_state().gameplay().shop_items(), client_state().gameplay().buy_cart()));
+                        .open_window(BuyWindow::new(client_state().shop_items(), client_state().buy_cart()));
                 }
                 InterfaceEffect::OpenChatWindow => {
                     self.interface
-                        .open_window(ChatWindow::new(client_state().chat_window(), client_state().gameplay().chat_messages()));
+                        .open_window(ChatWindow::new(client_state().chat_window(), client_state().chat_messages()));
                 }
                 InterfaceEffect::OpenSellWindow => {
                     self.interface
-                        .open_window(SellWindow::new(client_state().gameplay().sell_items(), client_state().gameplay().sell_cart()));
+                        .open_window(SellWindow::new(client_state().sell_items(), client_state().sell_cart()));
                 }
                 InterfaceEffect::OpenCharacterCreationWindow(slot) => {
                     self.interface
-                        .open_window(CharacterCreationWindow::new(client_state().gameplay().create_character_name(), slot));
+                        .open_window(CharacterCreationWindow::new(client_state().create_character_name(), slot));
                 }
                 #[cfg(feature = "debug")]
                 InterfaceEffect::OpenMapsWindow => {
@@ -2453,23 +2776,23 @@ impl Client {
         // Movement interpolation is handled by the simulation thread.
         // Positions have already been applied from sim_output above.
         {
-            let gameplay = self.client_state.follow_mut(client_state().gameplay());
+            let client = self.client_state.follow_mut(client_state());
 
-            gameplay.entities.iter_mut().for_each(|entity| entity.update_animation_and_fade(client_tick));
-            gameplay.dead_entities.iter_mut().for_each(|entity| entity.update_animation_and_fade(client_tick));
-            gameplay.process_dead_entity_fades(client_tick);
-            gameplay.cleanup_faded(client_tick);
+            client.entities.iter_mut().for_each(|entity| entity.update_animation_and_fade(client_tick));
+            client.dead_entities.iter_mut().for_each(|entity| entity.update_animation_and_fade(client_tick));
+            client.process_dead_entity_fades(client_tick);
+            client.cleanup_faded(client_tick);
         }
 
         // Phase 2: Interface updates (need camera + audio).
         // These stay on the main thread.
         {
-            let gameplay = self.client_state.follow_mut(client_state().gameplay());
+            let client = self.client_state.follow_mut(client_state());
 
-            gameplay.entities.iter_mut().for_each(|entity| {
+            client.entities.iter_mut().for_each(|entity| {
                 entity.update_interface(&self.audio_engine, current_camera, client_tick);
             });
-            gameplay.dead_entities.iter_mut().for_each(|entity| {
+            client.dead_entities.iter_mut().for_each(|entity| {
                 entity.update_interface(&self.audio_engine, current_camera, client_tick);
             });
         }
@@ -2479,21 +2802,11 @@ impl Client {
         // executes the buffered action directly.
     }
 
-    fn process_ui_effect(&mut self, effect: korangar_simulation::UIEffect, client_tick: ClientTick) {
-            use korangar_simulation::UIEffect;
+    fn process_sim_event(&mut self, effect: korangar_simulation::SimEvent, client_tick: ClientTick) {
+            use korangar_simulation::SimEvent;
 
             match effect {
-                UIEffect::ResurrectPlayer { entity_id } => {
-                    // If the resurrected player is us, close the resurrect window.
-                    if self
-                        .client_state
-                        .try_follow(this_entity())
-                        .is_some_and(|player| player.get_entity_id() == entity_id)
-                    {
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
-                    }
-                }
-                UIEffect::AddGroundItem {
+                SimEvent::AddGroundItem {
                     entity_id,
                     item_id,
                     is_identified,
@@ -2515,7 +2828,7 @@ impl Client {
                             client_tick,
                         )
                     {
-                        let gameplay = self.client_state.follow_mut(client_state().gameplay()); let ground_items = &mut gameplay.ground_items;
+                        let client = self.client_state.follow_mut(client_state()); let ground_items = &mut client.ground_items;
                         let entity_part_files = ground_item.get_entity_part_files(&self.library);
 
                         if let Some(animation_data) = self
@@ -2534,33 +2847,12 @@ impl Client {
                         print_debug!("[{}] failed to spawn item", "error".red());
                     }
                 }
-                UIEffect::RemoveGroundItem { entity_id } => {
+                SimEvent::RemoveGroundItem { entity_id } => {
                     self.client_state
-                        .follow_mut(client_state().gameplay())
+                        .follow_mut(client_state())
                         .remove_ground_item(entity_id, client_tick);
                 }
-                UIEffect::ChangeMap { map_name, position } => {
-                    // Sim thread already cleared its entities when it saw this event.
-                    self.map = None;
-                    self.map_collision_data = None;
-
-                    self.particle_holder.clear();
-                    self.effect_holder.clear();
-                    self.point_light_manager.clear();
-                    self.audio_engine.clear_ambient_sound();
-
-                    // Only the player must stay alive between map changes.
-                    self.client_state.follow_mut(client_state().gameplay()).clear_for_map_change();
-
-                    // Close any remaining dialogs.
-                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
-
-                    self.async_loader.request_map_load(map_name, Some(position));
-                }
-                UIEffect::UpdateClientTick { client_tick, received_at } => {
-                    self.game_timer.set_client_tick(client_tick, received_at);
-                }
-                UIEffect::DamageEffect {
+                SimEvent::DamageEffect {
                     source_entity_id,
                     destination_entity_id,
                     damage_amount,
@@ -2570,7 +2862,7 @@ impl Client {
                     // Gameplay: rotate source entity and set attack animation.
                     let target_world_position = self
                         .client_state
-                        .follow_mut(client_state().gameplay())
+                        .follow_mut(client_state())
                         .handle_damage_effect(
                             source_entity_id,
                             destination_entity_id,
@@ -2595,64 +2887,25 @@ impl Client {
                         self.particle_holder.spawn_particle(particle);
                     }
                 }
-                UIEffect::HealEffect { entity_id, heal_amount } => {
+                SimEvent::HealEffect { entity_id, heal_amount } => {
                     if let Some(position) = self
                         .client_state
-                        .follow(client_state().gameplay())
+                        .follow(client_state())
                         .get_entity_position(entity_id)
                     {
                         self.particle_holder
                             .spawn_particle(Box::new(HealNumber::new(position, heal_amount.to_string())));
                     }
                 }
-                UIEffect::OpenDialog { text, npc_id } => {
-                    self.client_state
-                        .follow_mut(client_state().dialog_window())
-                        .initialize(npc_id)
-                        .add_text(text);
-
-                    self.interface_effects.push(InterfaceEffect::OpenDialogWindow);
-                }
-                UIEffect::AddNextButton { npc_id } => {
-                    self.client_state
-                        .follow_mut(client_state().dialog_window())
-                        // An NPCs could start the dialog with this packet so we want to make sure it's initialized.
-                        .initialize(npc_id)
-                        .add_next_button();
-
-                    self.interface_effects.push(InterfaceEffect::OpenDialogWindow);
-                }
-                UIEffect::AddCloseButton { npc_id } => {
-                    // Some NPCs send the `CloseButtonPacket` after the dialog
-                    // has been closed. We want to filter these out because otherwise we get a
-                    // close button at the start of the next dialog.
-                    if self.interface.is_window_with_class_open(WindowClass::Dialog) {
-                        self.client_state
-                            .follow_mut(client_state().dialog_window())
-                            // Technically this call is redundant since the window is already open
-                            // but we keep it for consistency.
-                            .initialize(npc_id)
-                            .add_close_button();
-                    }
-                }
-                UIEffect::AddChoiceButtons { choices, npc_id } => {
-                    self.client_state
-                        .follow_mut(client_state().dialog_window())
-                        // Some NPCs start the dialog with this packet so we need to make sure it's initialized.
-                        .initialize(npc_id)
-                        .add_choice_buttons(choices);
-
-                    self.interface_effects.push(InterfaceEffect::OpenDialogWindow);
-                }
-                UIEffect::AddQuestEffect { quest_effect } => {
+                SimEvent::AddQuestEffect { quest_effect } => {
                     if let Some(collision) = self.map_collision_data.as_ref() {
                         let collision = collision.clone();
                         self.particle_holder
                             .add_quest_icon(&self.texture_loader, move |pos| collision.get_world_position(pos), quest_effect);
                     }
                 }
-                UIEffect::RemoveQuestEffect { entity_id } => self.particle_holder.remove_quest_icon(entity_id),
-                UIEffect::ItemObtained {
+                SimEvent::RemoveQuestEffect { entity_id } => self.particle_holder.remove_quest_icon(entity_id),
+                SimEvent::ItemObtained {
                     item_id,
                     quantity,
                     is_identified,
@@ -2660,82 +2913,10 @@ impl Client {
                     let name = self.library.get::<ItemName>(ItemNameKey { item_id, is_identified }).to_string();
                     let message = format!("You got {name} ({quantity}).");
                     self.client_state
-                        .follow_mut(client_state().gameplay())
+                        .follow_mut(client_state())
                         .add_chat_message(message, MessageColor::Information);
                 }
-                UIEffect::SetInventory { items } => {
-                    self.client_state
-                        .follow_mut(client_state().gameplay())
-                        .inventory
-                        .fill(&self.async_loader, items);
-                }
-                UIEffect::InventoryItemAdded { item } => {
-                    self.client_state
-                        .follow_mut(client_state().gameplay())
-                        .inventory
-                        .add_item(&self.async_loader, item);
-                }
-                UIEffect::InventoryItemRemoved { index, amount } => {
-                    self.client_state
-                        .follow_mut(client_state().gameplay())
-                        .remove_inventory_item(index, amount);
-                }
-                UIEffect::UpdateEquippedPosition { index, equipped_position } => {
-                    self.client_state
-                        .follow_mut(client_state().gameplay())
-                        .update_equipped_position(index, equipped_position);
-                }
-                UIEffect::ChangeJob { account_id, job_id } => {
-                    let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
-                    *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
-                    self.client_state.follow_mut(client_state().gameplay()).skill_tree.set_layout(layout);
-                    self.client_state
-                        .follow_mut(client_state().skill_tree_window().chosen_skill_level())
-                        .clear();
-
-                    let entity = self
-                        .client_state
-                        .follow_mut(client_state().gameplay()).entities
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id().0 == account_id.0)
-                        .unwrap();
-
-                    // FIX: A job change does not automatically send packets for the
-                    // inventory and for unequipping items. We should probably manually
-                    // request a full list of items and the hotbar.
-
-                    entity.set_job(&self.library, job_id);
-
-                    if let Some(animation_data) = self.async_loader.request_animation_data_load(
-                        entity.get_entity_id(),
-                        entity.get_entity_type(),
-                        entity.get_entity_part_files(&self.library),
-                    ) {
-                        entity.set_animation_data(animation_data);
-                    }
-                }
-                UIEffect::ChangeHair { account_id, hair_id } => {
-                    let entity = self
-                        .client_state
-                        .follow_mut(client_state().gameplay()).entities
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id().0 == account_id.0)
-                        .unwrap();
-
-                    entity.set_hair(hair_id as usize);
-
-                    if let Some(animation_data) = self.async_loader.request_animation_data_load(
-                        entity.get_entity_id(),
-                        entity.get_entity_type(),
-                        entity.get_entity_part_files(&self.library),
-                    ) {
-                        entity.set_animation_data(animation_data);
-                    }
-                }
-                UIEffect::FriendRequest { requestee } => {
-                    self.interface_effects.push(InterfaceEffect::OpenFriendRequestWindow(requestee));
-                }
-                UIEffect::VisualEffect { effect_path, entity_id } => {
+                SimEvent::VisualEffect { effect_path, entity_id } => {
                     let effect = self.effect_loader.get_or_load(effect_path, &self.texture_loader).unwrap();
                     let frame_timer = effect.new_frame_timer();
 
@@ -2756,7 +2937,7 @@ impl Client {
                         false,
                     )));
                 }
-                UIEffect::AddSkillUnit {
+                SimEvent::AddSkillUnit {
                     entity_id,
                     unit_id,
                     position,
@@ -2819,123 +3000,9 @@ impl Client {
                         _ => {}
                     }
                 }
-                UIEffect::RemoveSkillUnit { entity_id } => {
+                SimEvent::RemoveSkillUnit { entity_id } => {
                     self.effect_holder.remove_unit(entity_id);
                 }
-                UIEffect::SetHotkeyData { tab, hotkeys } => {
-                    // FIX: Since we only have one hotbar at the moment, we ignore
-                    // everything but 0.
-                    if tab.0 != 0 {
-                        return;
-                    }
-
-                    if let Some(job_id) = self.client_state.try_follow(this_entity()).map(Entity::get_job_id) {
-                        for (index, hotkey) in hotkeys.into_iter().take(10).enumerate() {
-                            match hotkey {
-                                HotkeyState::Bound(hotkey) => {
-                                    // TODO: Properly distinguish between skill and item.
-                                    let skill_id = SkillId(hotkey.item_or_skill_id as u16);
-
-                                    let mut skill = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick);
-                                    skill.maximum_level.0 = hotkey.quantity_or_skill_level;
-
-                                    self.client_state
-                                        .follow_mut(client_state().gameplay()).hotbar
-                                        .set_slot(HotbarSlot(index as u16), skill);
-                                }
-                                HotkeyState::Unbound => self
-                                    .client_state
-                                    .follow_mut(client_state().gameplay()).hotbar
-                                    .unset_slot(HotbarSlot(index as u16)),
-                            }
-                        }
-                    }
-                }
-                UIEffect::OpenShop { items } => {
-                    // Close the dialog. Some NPCs don't use the `BuyOrSellPacket` and instead use
-                    // the regular `DialogMenuPacket`. When opening the shop that dialog should be
-                    // closed.
-                    self.client_state.follow_mut(client_state().dialog_window()).end();
-                    self.interface.close_window_with_class(WindowClass::Dialog);
-
-                    self.client_state.follow_mut(client_state().gameplay()).shop_items = items
-                        .into_iter()
-                        .map(|item| self.async_loader.request_shop_item_metadata_load(item))
-                        .collect();
-
-                    self.interface_effects.push(InterfaceEffect::OpenBuyWindow);
-                    self.interface_effects.push(InterfaceEffect::OpenBuyCartWindow);
-                }
-                UIEffect::AskBuyOrSell { shop_id } => {
-                    self.interface_effects.push(InterfaceEffect::OpenBuyOrSellWindow(shop_id));
-                }
-                UIEffect::BuyingCompleted { result } => match result {
-                    BuyShopItemsResult::Success => {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CloseShop));
-
-                        // Clear the cart.
-                        self.client_state.follow_mut(client_state().gameplay()).clear_buy_cart();
-
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Buy));
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyCart));
-                    }
-                    BuyShopItemsResult::Error => {
-                        self.client_state
-                            .follow_mut(client_state().gameplay())
-                            .add_chat_message("Failed to buy items".to_owned(), MessageColor::Error);
-                    }
-                },
-                UIEffect::SellItemList { items } => {
-                    // Close the dialog. Some NPCs don't use the `BuyOrSellPacket` and instead use
-                    // the regular `DialogMenuPacket`. When opening the shop that dialog should be
-                    // closed.
-                    self.client_state.follow_mut(client_state().dialog_window()).end();
-                    self.interface.close_window_with_class(WindowClass::Dialog);
-
-                    let inventory_items = self.client_state.follow(client_state().gameplay().inventory().items());
-                    let sell_items = items
-                        .into_iter()
-                        .map(|item| {
-                            let inventory_item = inventory_items
-                                .iter()
-                                .find(|inventory_item| inventory_item.index == item.inventory_index)
-                                .expect("item not in inventory");
-
-                            let name = inventory_item.metadata.name.clone();
-                            let texture = inventory_item.metadata.texture.clone();
-                            let quantity = match &inventory_item.details {
-                                korangar_networking::InventoryItemDetails::Regular { amount, .. } => *amount,
-                                korangar_networking::InventoryItemDetails::Equippable { .. } => 1,
-                            };
-
-                            SellItem {
-                                metadata: (ResourceMetadata { name, texture }, quantity),
-                                inventory_index: item.inventory_index,
-                                price: item.price,
-                                overcharge_price: item.overcharge_price,
-                            }
-                        })
-                        .collect();
-
-                    self.client_state.follow_mut(client_state().gameplay()).sell_items = sell_items;
-
-                    self.interface_effects.push(InterfaceEffect::OpenSellWindow);
-                    self.interface_effects.push(InterfaceEffect::OpenSellCartWindow);
-                }
-                UIEffect::SellingCompleted { result } => match result {
-                    SellItemsResult::Success => {
-                        // Clear the cart.
-                        self.client_state.follow_mut(client_state().gameplay()).clear_buy_cart();
-
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Sell));
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
-                    }
-                    SellItemsResult::Error => {
-                        self.client_state
-                            .follow_mut(client_state().gameplay())
-                            .add_chat_message("Failed to sell items".to_owned(), MessageColor::Error);
-                    }
-                },
             }
     }
 
@@ -3088,7 +3155,7 @@ impl Client {
                 }
                 InputEvent::OpenCharacterCreationWindow { slot } => {
                     // Clear the name before opening the window.
-                    self.client_state.follow_mut(client_state().gameplay()).create_character_name.clear();
+                    self.client_state.follow_mut(client_state()).create_character_name.clear();
 
                     self.interface.close_window_with_class(WindowClass::CharacterSelection);
                     self.interface_effects.push(InterfaceEffect::OpenCharacterCreationWindow(slot));
@@ -3097,15 +3164,15 @@ impl Client {
                     self.interface.close_window_with_class(WindowClass::CharacterCreation);
 
                     // Reopen character selection from current lobby state.
-                    let state = self.sim_thread.lobby_state();
+                    let state = self.sim_thread.lock_lobby_state().lobby.clone();
                     if let korangar_simulation::LobbyState::CharacterServer { characters, normal_slot_count, .. } = state {
-                        self.client_state.follow_mut(client_state().gameplay()).character_slots
+                        self.client_state.follow_mut(client_state()).character_slots
                             .set_slot_count(normal_slot_count);
-                        self.client_state.follow_mut(client_state().gameplay()).set_characters(characters);
+                        self.client_state.follow_mut(client_state()).set_characters(characters);
 
                         self.interface.open_window(CharacterSelectionWindow::new(
-                            client_state().gameplay().character_slots(),
-                            client_state().gameplay().switch_request(),
+                            client_state().character_slots(),
+                            client_state().switch_request(),
                         ));
                     }
                 }
@@ -3113,10 +3180,10 @@ impl Client {
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CreateCharacter { slot, name }));
                 }
                 InputEvent::DeleteCharacter { character_id } => {
-                    let gameplay = self.client_state.follow_mut(client_state().gameplay());
-                    if !gameplay.is_deletion_in_progress() {
+                    let client = self.client_state.follow_mut(client_state());
+                    if !client.is_deletion_in_progress() {
                         self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::DeleteCharacter(character_id)));
-                        gameplay.start_character_deletion(character_id);
+                        client.start_character_deletion(character_id);
                     }
                 }
                 InputEvent::SwitchCharacterSlot {
@@ -3140,7 +3207,7 @@ impl Client {
                 InputEvent::PlayerInteract { entity_id } => {
                     let entity = self
                         .client_state
-                        .follow_mut(client_state().gameplay()).entities
+                        .follow_mut(client_state()).entities
                         .iter_mut()
                         .find(|entity| entity.get_entity_id() == entity_id);
 
@@ -3193,7 +3260,7 @@ impl Client {
                         return;
                     }
 
-                    let player_name = self.client_state.follow(client_state().gameplay()).player_name.clone();
+                    let player_name = self.client_state.follow(client_state()).player_name.clone();
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::SendChatMessage {
                         player_name,
                         text,
@@ -3236,16 +3303,16 @@ impl Client {
                     match (source, destination) {
                         (SkillSource::SkillTree, SkillSource::Hotbar { slot }) => {
                             self.client_state
-                                .follow_mut(client_state().gameplay()).hotbar
+                                .follow_mut(client_state()).hotbar
                                 .update_slot(&send_hotkey, slot, skill);
                         }
                         (SkillSource::Hotbar { slot }, SkillSource::SkillTree) => {
                             self.client_state
-                                .follow_mut(client_state().gameplay()).hotbar
+                                .follow_mut(client_state()).hotbar
                                 .clear_slot(&send_hotkey, slot);
                         }
                         (SkillSource::Hotbar { slot: source_slot }, SkillSource::Hotbar { slot: destination_slot }) => {
-                            self.client_state.follow_mut(client_state().gameplay()).hotbar.swap_slot(
+                            self.client_state.follow_mut(client_state()).hotbar.swap_slot(
                                 &send_hotkey,
                                 source_slot,
                                 destination_slot,
@@ -3255,10 +3322,10 @@ impl Client {
                     }
                 }
                 InputEvent::CastSkill { slot } => {
-                    if let Some(learnable_skill) = self.client_state.follow(client_state().gameplay()).hotbar.get_skill_in_slot(slot).as_ref()
+                    if let Some(learnable_skill) = self.client_state.follow(client_state()).hotbar.get_skill_in_slot(slot).as_ref()
                         && let Some(learned_skill) =
                             self.client_state
-                                .follow(client_state().gameplay()).skill_tree.skills()
+                                .follow(client_state()).skill_tree.skills()
                                 .iter()
                                 .find(|learned_skill| {
                                     learned_skill.skill_id == learnable_skill.skill_id
@@ -3320,7 +3387,7 @@ impl Client {
                     }
                 }
                 InputEvent::StopSkill { slot } => {
-                    if let Some(skill) = self.client_state.follow(client_state().gameplay()).hotbar.get_skill_in_slot(slot).as_ref()
+                    if let Some(skill) = self.client_state.follow(client_state()).hotbar.get_skill_in_slot(slot).as_ref()
                         && skill.skill_id == ROLLING_CUTTER_ID
                     {
                         self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::StopChannelingSkill(skill.skill_id)));
@@ -3351,7 +3418,7 @@ impl Client {
                 InputEvent::CloseShop => {
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CloseShop));
 
-                    self.client_state.follow_mut(client_state().gameplay()).clear_shop_carts();
+                    self.client_state.follow_mut(client_state()).clear_shop_carts();
 
                     self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Buy));
                     self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyCart));
@@ -3378,7 +3445,7 @@ impl Client {
                         let available_skill_points = (available_skill_points as usize).saturating_sub(pending_skill_points);
 
                         let skill_information = self.library.get::<SkillListInformation>(skill_id);
-                        let learned_skills = self.client_state.follow(client_state().gameplay()).skill_tree.skills();
+                        let learned_skills = self.client_state.follow(client_state()).skill_tree.skills();
 
                         let mut new_skill_points = self
                             .client_state
@@ -3469,13 +3536,13 @@ impl Client {
                             MarkerIdentifier::Entity(index) => {
                                 let entity_id = self
                                     .client_state
-                                    .try_follow(client_state().gameplay().entities().index(index as usize))
+                                    .try_follow(client_state().entities().index(index as usize))
                                     .expect("entity should exist")
                                     .get_entity_id();
 
                                 // This can technically still be `None`, violating the API but we handle this
                                 // case in the state window.
-                                let entity_path = client_state().gameplay().entities().lookup(entity_id).manually_asserted();
+                                let entity_path = client_state().entities().lookup(entity_id).manually_asserted();
 
                                 self.interface.open_state_window(entity_path);
                             }

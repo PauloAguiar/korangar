@@ -82,12 +82,16 @@ impl ChatMessage {
 
 // BufferedAction removed -- now in korangar_simulation::sim_thread::BufferedAction.
 
-/// Gameplay state that will eventually move to the simulation thread.
-/// Contains all state related to the game world, player data, and
-/// server communication -- everything that is NOT purely a UI/rendering
-/// concern.
-#[derive(RustState, StateElement)]
-pub struct GameplayState {
+// GameplayState removed -- fields flattened into ClientState.
+
+/// Internal state of the client. Everything that can be viewed or modified via
+/// the user interface should be in here. State that takes care of managing OS
+/// or rendering resources should be in [`Client`](super::Client).
+#[derive(RustState, StateElement, StateWindow)]
+#[cfg_attr(feature = "debug", window_class(WindowClass::ClientStateInspector))]
+#[window_title("Client State Inspector")]
+#[state_root]
+pub struct ClientState {
     /// All entities on the map.
     pub entities: Vec<Entity>,
     /// All dead entities on the map.
@@ -137,21 +141,6 @@ pub struct GameplayState {
     pub switch_request: Option<usize>,
     /// Name of the character being created currently.
     pub create_character_name: String,
-
-    // buffered_action removed -- owned by the sim thread (SimulationState).
-}
-
-/// Internal state of the client. Everything that can be viewed or modified via
-/// the user interface should be in here. State that takes care of managing OS
-/// or rendering resources should be in [`Client`](super::Client).
-#[derive(RustState, StateElement, StateWindow)]
-#[cfg_attr(feature = "debug", window_class(WindowClass::ClientStateInspector))]
-#[window_title("Client State Inspector")]
-#[state_root]
-pub struct ClientState {
-    /// Gameplay state (entities, inventory, skills, etc.) that will eventually
-    /// move to the simulation thread.
-    pub gameplay: GameplayState,
 
     /// Localization for the selected language.
     localization: Localization,
@@ -363,7 +352,7 @@ impl ClientState {
         #[cfg(feature = "debug")]
         debug_timer.stop();
 
-        let gameplay = GameplayState {
+        ClientState {
             entities: Vec::new(),
             dead_entities: Vec::new(),
             ground_items: Vec::new(),
@@ -382,10 +371,6 @@ impl ClientState {
             currently_deleting,
             switch_request,
             create_character_name,
-        };
-
-        ClientState {
-            gameplay,
             localization,
             login_settings,
             audio_settings,
@@ -553,7 +538,7 @@ pub fn this_player() -> impl Path<ClientState, Player, false> {
     impl Path<ClientState, Player, false> for CustomPath {
         fn follow<'a>(&self, state: &'a ClientState) -> Option<&'a Player> {
             // TODO: Select our player better.
-            match state.gameplay.entities.first()? {
+            match state.entities.first()? {
                 Entity::Player(player) => Some(player),
                 _ => unreachable!(),
             }
@@ -561,7 +546,7 @@ pub fn this_player() -> impl Path<ClientState, Player, false> {
 
         fn follow_mut<'a>(&self, state: &'a mut ClientState) -> Option<&'a mut Player> {
             // TODO: Select our player better.
-            match state.gameplay.entities.first_mut()? {
+            match state.entities.first_mut()? {
                 Entity::Player(player) => Some(player),
                 _ => unreachable!(),
             }
@@ -585,12 +570,12 @@ pub fn this_entity() -> impl Path<ClientState, Entity, false> {
     impl Path<ClientState, Entity, false> for CustomPath {
         fn follow<'a>(&self, state: &'a ClientState) -> Option<&'a Entity> {
             // TODO: Select our player better.
-            state.gameplay.entities.first()
+            state.entities.first()
         }
 
         fn follow_mut<'a>(&self, state: &'a mut ClientState) -> Option<&'a mut Entity> {
             // TODO: Select our player better.
-            state.gameplay.entities.first_mut()
+            state.entities.first_mut()
         }
     }
 

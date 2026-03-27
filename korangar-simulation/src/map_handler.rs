@@ -4,22 +4,27 @@ use ragnarok_packets::Direction;
 
 use crate::entity_state::SimEntityState;
 use crate::network_command::NetworkCommand;
-use crate::notification::SimulationNotification;
 use crate::simulation_state::SimulationState;
 use crate::sim_thread::BufferedAction;
-use crate::ui_effect::UIEffect;
+use crate::sim_event::SimEvent;
 
 impl SimulationState {
+    /// Reset all map-specific state. Called on logout, disconnect, and map change.
+    fn clear_map_state(&mut self) {
+        self.entities.clear();
+        self.ready = false;
+        self.buffered_action = None;
+        self.collision_data = None;
+        self.ground_items.clear();
+    }
+
     /// Process a single map network event. Updates simulation state,
-    /// pushes UIEffects for the main thread, emits notifications.
-    ///
-    /// The sim thread loop handles mode transitions (Map -> Lobby)
-    /// based on forwarded disconnect/logout events.
+    /// pushes SimEvents for the main thread.
     pub(crate) fn process_map_event(
         &mut self,
         event: NetworkEvent,
-        notifications: &mut Vec<SimulationNotification>,
-        ui_effects: &mut Vec<UIEffect>,
+        return_to_lobby: &mut bool,
+        sim_events: &mut Vec<SimEvent>,
         net: &mut impl crate::network_command::NetworkSender,
     ) {
         // Session events: clean up state if needed.
@@ -27,50 +32,29 @@ impl SimulationState {
             NetworkEvent::LoggedOut => {
                 // Intentional logout: clean up map state, disconnect map server.
                 // The orchestrator will reconnect to the character server.
-                // Don't emit ChangeToLobby here -- wait until CharacterListReceived
-                // so the UI goes directly to character selection without flashing login.
-                self.entities.clear();
-                self.ready = false;
-                self.buffered_action = None;
-                self.collision_data = None;
-                self.ground_items.clear();
-                self.deferred_events.clear();
+                self.clear_map_state();
                 net.send(crate::NetworkCommand::DisconnectFromMapServer);
                 // Signal the orchestrator to transition to Lobby.
                 self.logged_out = true;
                 return;
             }
             NetworkEvent::MapServerDisconnected { reason } => {
-                // Clean up simulation state.
-                self.entities.clear();
-                self.ready = false;
-                self.buffered_action = None;
-                self.collision_data = None;
-                self.ground_items.clear();
-                self.deferred_events.clear();
-
+                self.clear_map_state();
                 if reason != korangar_networking::DisconnectReason::ClosedByClient {
-                    // Unexpected disconnect: return to lobby.
-                    notifications.push(crate::SimulationNotification::ChangeToLobby);
+                    *return_to_lobby = true;
                 }
                 return;
             }
             // Expected during char->map transition. No UI effect needed.
             NetworkEvent::CharacterServerDisconnected { .. }
             | NetworkEvent::LoginServerDisconnected { .. } => {
-                // These disconnections are expected during the character->map
-                // server transition. No UI effect needed; the sim thread
-                // already tracks connection state.
                 return;
             }
             NetworkEvent::ChangeMap { map_name, position } => {
-                self.entities.clear();
-                self.ready = false;
-                self.buffered_action = None;
-                self.collision_data = None;
-                self.ground_items.clear();
-                self.deferred_events.clear();
-                ui_effects.push(UIEffect::ChangeMap { map_name, position });
+                self.clear_map_state();
+                self.shared_state.write().unwrap().pending_map_change = Some(
+                    crate::shared_state::PendingMapChange { map_name, position },
+                );
                 return;
             }
             _ => {}
@@ -79,13 +63,12 @@ impl SimulationState {
         // Inventory events: don't need collision data, update shared state.
         match &event {
             NetworkEvent::SetInventory { items } => {
-                ui_effects.push(UIEffect::SetInventory { items: items.clone() });
                 let mut state = self.shared_state.write().unwrap();
                 state.inventory = items.clone();
+                state.inventory_generation += 1;
                 return;
             }
             NetworkEvent::IventoryItemAdded { item } => {
-                ui_effects.push(UIEffect::InventoryItemAdded { item: item.clone() });
                 let mut state = self.shared_state.write().unwrap();
                 if let Some(existing) = state.inventory.iter_mut().find(|i| i.index == item.index) {
                     if let (
@@ -98,10 +81,10 @@ impl SimulationState {
                 } else {
                     state.inventory.push(item.clone());
                 }
+                state.inventory_generation += 1;
                 return;
             }
             NetworkEvent::InventoryItemRemoved { index, amount, .. } => {
-                ui_effects.push(UIEffect::InventoryItemRemoved { index: *index, amount: *amount });
                 let mut state = self.shared_state.write().unwrap();
                 if let Some(pos) = state.inventory.iter().position(|i| i.index == *index) {
                     if let korangar_networking::InventoryItemDetails::Regular { amount: current, .. } = &mut state.inventory[pos].details {
@@ -114,30 +97,37 @@ impl SimulationState {
                         state.inventory.remove(pos);
                     }
                 }
+                state.inventory_generation += 1;
                 return;
             }
             NetworkEvent::UpdateEquippedPosition { index, equipped_position } => {
-                ui_effects.push(UIEffect::UpdateEquippedPosition { index: *index, equipped_position: *equipped_position });
                 let mut state = self.shared_state.write().unwrap();
                 if let Some(item) = state.inventory.iter_mut().find(|i| i.index == *index) {
                     if let korangar_networking::InventoryItemDetails::Equippable { equipped_position: pos, .. } = &mut item.details {
                         *pos = *equipped_position;
                     }
                 }
+                state.inventory_generation += 1;
                 return;
             }
             NetworkEvent::SetFriendList { friend_list } => {
-                self.shared_state.write().unwrap().friend_list = friend_list.clone();
+                let mut state = self.shared_state.write().unwrap();
+                state.friend_list = friend_list.clone();
+                state.friend_list_generation += 1;
                 return;
             }
             NetworkEvent::FriendAdded { friend } => {
-                self.shared_state.write().unwrap().friend_list.push(friend.clone());
+                let mut state = self.shared_state.write().unwrap();
+                state.friend_list.push(friend.clone());
+                state.friend_list_generation += 1;
                 return;
             }
             NetworkEvent::FriendRemoved { account_id, character_id } => {
-                self.shared_state.write().unwrap().friend_list.retain(|f| {
+                let mut state = self.shared_state.write().unwrap();
+                state.friend_list.retain(|f| {
                     !(f.account_id == *account_id && f.character_id == *character_id)
                 });
+                state.friend_list_generation += 1;
                 return;
             }
             NetworkEvent::ChatMessage { text, color } => {
@@ -169,11 +159,21 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::UpdateStat { stat_type } => {
-                self.shared_state.write().unwrap().player_stats.push(stat_type.clone());
+                let mut state = self.shared_state.write().unwrap();
+                // Replace existing entry with the same discriminant, or add if new.
+                let discriminant = std::mem::discriminant(stat_type);
+                if let Some(existing) = state.player_stats.iter_mut().find(|s| std::mem::discriminant(*s) == discriminant) {
+                    *existing = stat_type.clone();
+                } else {
+                    state.player_stats.push(stat_type.clone());
+                }
+                state.player_stats_generation += 1;
                 return;
             }
             NetworkEvent::SkillTree { skill_information } => {
-                self.shared_state.write().unwrap().skill_tree = skill_information.clone();
+                let mut state = self.shared_state.write().unwrap();
+                state.skill_tree = skill_information.clone();
+                state.skill_tree_generation += 1;
                 return;
             }
             NetworkEvent::UpdateSkill {
@@ -183,107 +183,138 @@ impl SimulationState {
                 attack_range,
                 upgradable,
             } => {
-                self.shared_state.write().unwrap().skill_updates.push(
-                    crate::shared_state::SkillUpdate {
-                        skill_id: *skill_id,
-                        skill_level: *skill_level,
-                        spell_point_cost: *spell_point_cost,
-                        attack_range: *attack_range,
-                        upgradable: *upgradable,
-                    }
-                );
+                let mut state = self.shared_state.write().unwrap();
+                // Apply update directly to skill_tree.
+                if let Some(skill) = state.skill_tree.iter_mut().find(|s| s.skill_id == *skill_id) {
+                    skill.skill_level = *skill_level;
+                    skill.spell_point_cost = *spell_point_cost;
+                    skill.attack_range = *attack_range;
+                    skill.upgradable = if *upgradable { 1 } else { 0 };
+                }
+                state.skill_tree_generation += 1;
                 return;
             }
             NetworkEvent::RemoveSkill { skill_id } => {
-                self.shared_state.write().unwrap().removed_skills.push(*skill_id);
+                let mut state = self.shared_state.write().unwrap();
+                state.skill_tree.retain(|s| s.skill_id != *skill_id);
+                state.skill_tree_generation += 1;
                 return;
             }
             _ => {}
         }
 
         // UI-only events and entity events: handle in a consuming match.
-        self.process_map_event_owned(event, notifications, ui_effects, net);
+        self.process_map_event_owned(event, sim_events, net);
     }
 
     fn process_map_event_owned(
         &mut self,
         event: NetworkEvent,
-        _notifications: &mut Vec<SimulationNotification>,
-        ui_effects: &mut Vec<UIEffect>,
+        sim_events: &mut Vec<SimEvent>,
         net: &mut impl crate::network_command::NetworkSender,
     ) {
         // UI-only events: don't need collision data, process immediately.
         match event {
             NetworkEvent::OpenDialog { text, npc_id } => {
-                ui_effects.push(UIEffect::OpenDialog { text, npc_id });
+                let mut state = self.shared_state.write().unwrap();
+                state.dialog.npc_id = Some(npc_id);
+                state.dialog.text.push(text);
+                state.dialog.has_next_button = false;
+                state.dialog.has_close_button = false;
+                state.dialog.choices.clear();
+                state.dialog_generation += 1;
                 return;
             }
             NetworkEvent::AddNextButton { npc_id } => {
-                ui_effects.push(UIEffect::AddNextButton { npc_id });
+                let mut state = self.shared_state.write().unwrap();
+                state.dialog.npc_id = Some(npc_id);
+                state.dialog.has_next_button = true;
+                state.dialog_generation += 1;
                 return;
             }
             NetworkEvent::AddCloseButton { npc_id } => {
-                ui_effects.push(UIEffect::AddCloseButton { npc_id });
+                let mut state = self.shared_state.write().unwrap();
+                state.dialog.npc_id = Some(npc_id);
+                state.dialog.has_close_button = true;
+                state.dialog_generation += 1;
                 return;
             }
             NetworkEvent::AddChoiceButtons { choices, npc_id } => {
-                ui_effects.push(UIEffect::AddChoiceButtons { choices, npc_id });
+                let mut state = self.shared_state.write().unwrap();
+                state.dialog.npc_id = Some(npc_id);
+                state.dialog.choices = choices;
+                state.dialog_generation += 1;
                 return;
             }
             NetworkEvent::OpenShop { items } => {
-                ui_effects.push(UIEffect::OpenShop { items });
+                let mut state = self.shared_state.write().unwrap();
+                state.shop = crate::shared_state::SharedShopState::Buying { items };
+                state.shop_generation += 1;
                 return;
             }
             NetworkEvent::AskBuyOrSell { shop_id } => {
-                ui_effects.push(UIEffect::AskBuyOrSell { shop_id });
+                let mut state = self.shared_state.write().unwrap();
+                state.shop = crate::shared_state::SharedShopState::AskBuyOrSell { shop_id };
+                state.shop_generation += 1;
                 return;
             }
             NetworkEvent::BuyingCompleted { result } => {
-                ui_effects.push(UIEffect::BuyingCompleted { result });
+                let mut state = self.shared_state.write().unwrap();
+                state.shop = crate::shared_state::SharedShopState::BuyResult(result);
+                state.shop_generation += 1;
                 return;
             }
             NetworkEvent::SellItemList { items } => {
-                ui_effects.push(UIEffect::SellItemList { items });
+                let mut state = self.shared_state.write().unwrap();
+                state.shop = crate::shared_state::SharedShopState::Selling { items };
+                state.shop_generation += 1;
                 return;
             }
             NetworkEvent::SellingCompleted { result } => {
-                ui_effects.push(UIEffect::SellingCompleted { result });
+                let mut state = self.shared_state.write().unwrap();
+                state.shop = crate::shared_state::SharedShopState::SellResult(result);
+                state.shop_generation += 1;
                 return;
             }
             NetworkEvent::SetHotkeyData { tab, hotkeys } => {
-                ui_effects.push(UIEffect::SetHotkeyData { tab, hotkeys });
+                // Only store tab 0 (current single hotbar).
+                if tab.0 == 0 {
+                    let mut state = self.shared_state.write().unwrap();
+                    state.hotbar_slots = hotkeys;
+                    state.hotbar_generation += 1;
+                }
                 return;
             }
             NetworkEvent::FriendRequest { requestee } => {
-                ui_effects.push(UIEffect::FriendRequest { requestee });
+                self.shared_state.write().unwrap().pending_friend_request = Some(requestee);
                 return;
             }
             NetworkEvent::ItemObtained { item_id, quantity, is_identified } => {
-                ui_effects.push(UIEffect::ItemObtained { item_id, quantity, is_identified });
+                sim_events.push(SimEvent::ItemObtained { item_id, quantity, is_identified });
                 return;
             }
             NetworkEvent::HealEffect { entity_id, heal_amount } => {
-                ui_effects.push(UIEffect::HealEffect { entity_id, heal_amount });
+                sim_events.push(SimEvent::HealEffect { entity_id, heal_amount });
                 return;
             }
             NetworkEvent::VisualEffect { effect_path, entity_id } => {
-                ui_effects.push(UIEffect::VisualEffect { effect_path, entity_id });
+                sim_events.push(SimEvent::VisualEffect { effect_path, entity_id });
                 return;
             }
             NetworkEvent::AddQuestEffect { quest_effect } => {
-                ui_effects.push(UIEffect::AddQuestEffect { quest_effect });
+                sim_events.push(SimEvent::AddQuestEffect { quest_effect });
                 return;
             }
             NetworkEvent::RemoveQuestEffect { entity_id } => {
-                ui_effects.push(UIEffect::RemoveQuestEffect { entity_id });
+                sim_events.push(SimEvent::RemoveQuestEffect { entity_id });
                 return;
             }
             NetworkEvent::AddSkillUnit { entity_id, unit_id, position } => {
-                ui_effects.push(UIEffect::AddSkillUnit { entity_id, unit_id, position });
+                sim_events.push(SimEvent::AddSkillUnit { entity_id, unit_id, position });
                 return;
             }
             NetworkEvent::RemoveSkillUnit { entity_id } => {
-                ui_effects.push(UIEffect::RemoveSkillUnit { entity_id });
+                sim_events.push(SimEvent::RemoveSkillUnit { entity_id });
                 return;
             }
             _ => {}
@@ -341,7 +372,7 @@ impl SimulationState {
             }
             NetworkEvent::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset } => {
                 self.ground_items.insert(entity_id, position);
-                ui_effects.push(UIEffect::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset });
+                sim_events.push(SimEvent::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset });
                 return;
             }
             NetworkEvent::RemoveGroundItem { entity_id } => {
@@ -351,7 +382,7 @@ impl SimulationState {
                         self.buffered_action = None;
                     }
                 }
-                ui_effects.push(UIEffect::RemoveGroundItem { entity_id });
+                sim_events.push(SimEvent::RemoveGroundItem { entity_id });
                 return;
             }
             NetworkEvent::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical } => {
@@ -359,7 +390,7 @@ impl SimulationState {
                     entity.movement = None;
                     entity.idle = true;
                 }
-                ui_effects.push(UIEffect::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical });
+                sim_events.push(SimEvent::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical });
                 return;
             }
             NetworkEvent::ChangeJob { account_id, job_id } => {
@@ -368,8 +399,6 @@ impl SimulationState {
                 if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id.0 == account_id.0) {
                     entity.job_id = job_id;
                 }
-                // Push UIEffect for skill tree layout reload (needs async_loader).
-                ui_effects.push(UIEffect::ChangeJob { account_id, job_id });
                 return;
             }
             NetworkEvent::ChangeHair { account_id, hair_id } => {
@@ -377,13 +406,10 @@ impl SimulationState {
                 if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id.0 == account_id.0) {
                     entity.head = hair_id as u16;
                 }
-                // Push UIEffect for animation data reload (needs async_loader).
-                ui_effects.push(UIEffect::ChangeHair { account_id, hair_id });
                 return;
             }
-            NetworkEvent::ResurrectPlayer { entity_id } => {
-                // Main thread needs this to close respawn window.
-                ui_effects.push(UIEffect::ResurrectPlayer { entity_id });
+            NetworkEvent::ResurrectPlayer { entity_id: _ } => {
+                self.shared_state.write().unwrap().player_resurrected = true;
                 return;
             }
             _ => {}
@@ -479,8 +505,40 @@ impl SimulationState {
                 _ => {}
             }
         } else {
-            // No collision data yet -- defer map events until next tick.
-            self.deferred_events.push(event);
+            // No collision data yet. Entity events that need pathfinding or
+            // world position conversion are dropped. The server shouldn't send
+            // entity events before receiving the MapLoaded confirmation, so
+            // this is a rare edge case. If entities do arrive early, they'll
+            // be re-announced by the server after MapLoaded.
+            match event {
+                NetworkEvent::AddEntity { entity_data } => {
+                    // Create entity with tile position but placeholder world position.
+                    // Position will be corrected when collision data arrives.
+                    let tile_pos = entity_data.position.tile_position();
+                    if self.entities.iter().all(|e| e.entity_id != entity_data.entity_id) {
+                        self.entities.push(SimEntityState {
+                            entity_id: entity_data.entity_id,
+                            position: Point3::new(0.0, 0.0, 0.0),
+                            tile_position: tile_pos,
+                            direction: Direction::South,
+                            movement: None,
+                            idle: true,
+                            movement_speed: entity_data.movement_speed as usize,
+                            job_id: entity_data.job_id,
+                            head: entity_data.head,
+                            sex: entity_data.sex,
+                            details: None,
+                            health_points: entity_data.health_points as i64,
+                            maximum_health_points: entity_data.maximum_health_points as i64,
+                            disappearing: None,
+                            picking_up_item: None,
+                        });
+                    }
+                }
+                // Movement and pathfinding events are dropped without collision
+                // data — can't compute paths. Server will resend after MapLoaded.
+                _ => {}
+            }
         }
     }
 }
