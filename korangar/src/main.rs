@@ -65,9 +65,9 @@ use korangar_networking::{
     DisconnectReason, HotkeyState, LoginServerLoginData, MessageColor, NetworkEvent, NetworkingSystem, SellItem, SupportedPacketVersion,
 };
 #[cfg(feature = "debug")]
-use networking::{PacketHistory, PacketHistoryCallback};
+use networking::PacketHistory;
 use ragnarok_packets::{
-    AttackRange, BuyShopItemsResult, CharacterServerInformation, ClientTick, Direction, DisappearanceReason, HotbarSlot, SellItemsResult,
+    BuyShopItemsResult, CharacterServerInformation, ClientTick, Direction, DisappearanceReason, HotbarSlot, SellItemsResult,
     SkillId, SkillLevel, SkillType, TilePosition, UnitId, WorldPosition,
 };
 use renderer::InterfaceRenderer;
@@ -114,7 +114,7 @@ use crate::settings::{
 };
 use crate::state::skills::{LearnedSkill, bring_skill_to_level};
 use crate::state::theme::{InterfaceTheme, InterfaceThemeType, WorldTheme};
-use crate::state::{BufferedAction, SelectedServicePath};
+use crate::state::SelectedServicePath;
 use crate::system::GameTimer;
 #[cfg(feature = "debug")]
 use crate::world::MarkerIdentifier;
@@ -126,7 +126,7 @@ const DEFAULT_MAP: &str = "geffen";
 const START_CAMERA_FOCUS_POINT: Point3<f32> = Point3::new(600.0, 0.0, 240.0);
 const DEFAULT_BACKGROUND_MUSIC: Option<&str> = Some("bgm\\01.mp3");
 const MAIN_MENU_CLICK_SOUND_EFFECT: &str = "버튼소리.wav";
-const ITEM_PICKUP_RANGE: AttackRange = AttackRange(1);
+// ITEM_PICKUP_RANGE removed -- sim thread handles pickup distance checks.
 // TODO: The number of point lights that can cast shadows should be configurable
 // through the graphics settings. For now I just chose an arbitrary smaller
 // number that should be playable on most devices.
@@ -230,8 +230,7 @@ fn initialize_shutdown_signal() {
 /// thread: the networking system, saved connection data, and the path finder.
 /// This is separate from the `rust_state::State<ClientState>` system because
 /// these types don't need reactive UI bindings.
-struct SimulationContext {
-    path_finder: PathFinder,
+struct ConnectionState {
     saved_login_data: Option<LoginServerLoginData>,
     saved_character_server: Option<CharacterServerInformation>,
     saved_login_server_address: Option<SocketAddr>,
@@ -300,7 +299,7 @@ struct Client {
 
     /// Simulation context: networking, connection state, path finder.
     /// Will move to the simulation thread in a future phase.
-    sim: SimulationContext,
+    connection: ConnectionState,
 
     particle_holder: ParticleHolder,
     point_light_manager: PointLightManager,
@@ -335,12 +334,8 @@ struct Client {
     map_collision_data: Option<Arc<korangar_simulation::MapCollisionData>>,
     /// Latest simulation snapshot. Produced each frame after entity updates.
     /// The rendering code reads this instead of reaching into GameplayState.
-    latest_snapshot: Option<korangar_simulation::SimulationSnapshot>,
     /// Simulation thread handle. Runs entity position updates at a fixed rate.
     sim_thread: korangar_simulation::SimThreadHandle,
-    /// Set when ClearEntities is sent. Prevents applying sim output until the
-    /// sim thread confirms it has fresh data (ready=true in output).
-    sim_awaiting_ready: bool,
     client_state: State<ClientState>,
     /// Side effects from gameplay event processing, consumed after each event.
     interface_effects: Vec<crate::interface::effect::InterfaceEffect>,
@@ -599,8 +594,6 @@ impl Client {
             let particle_holder = ParticleHolder::default();
             let point_light_manager = PointLightManager::new();
             let effect_holder = EffectHolder::default();
-            let path_finder = PathFinder::default();
-
             let point_light_set_buffer = ResourceSetBuffer::default();
             let directional_shadow_object_set_buffer = ResourceSetBuffer::default();
             let point_shadow_object_set_buffer = ResourceSetBuffer::default();
@@ -719,14 +712,13 @@ impl Client {
             directional_shadow_partitions,
             point_shadow_camera,
             input_event_buffer,
-            sim: SimulationContext {
+            connection: ConnectionState {
                 saved_login_data,
                 saved_character_server,
                 saved_login_server_address,
                 saved_password,
                 saved_username,
                 saved_packet_version,
-                path_finder,
             },
             particle_holder,
             point_light_manager,
@@ -752,9 +744,7 @@ impl Client {
             window: None,
 
             map_collision_data: Some(Arc::new(map.extract_collision_data())),
-            latest_snapshot: None,
             sim_thread: korangar_simulation::SimThreadHandle::spawn(60, networking_system, network_event_buffer),
-            sim_awaiting_ready: true, // Wait for initial MapReady
             map: Some(map),
             client_state,
             interface_effects: Vec::new(),
@@ -835,8 +825,19 @@ impl Client {
         // TODO: Rename
         let input_report = self.input_system.update_delta(client_tick);
 
-        // Read network events from the simulation thread (which owns the NetworkingSystem).
+        // Read output from the simulation thread (which owns the NetworkingSystem).
         let early_sim_output = self.sim_thread.read_output();
+
+        // Apply sim thread entity positions BEFORE processing network events.
+        // Only apply when the sim thread has valid data (ready=true after MapReady).
+        if early_sim_output.ready && !early_sim_output.entity_states.is_empty() {
+            let gameplay = self.client_state.follow_mut(client_state().gameplay());
+            for output in &early_sim_output.entity_states {
+                if let Some(entity) = gameplay.entities.iter_mut().find(|e| e.get_entity_id() == output.entity_id) {
+                    entity.apply_sim_result(output, client_tick);
+                }
+            }
+        }
 
         #[cfg(feature = "debug")]
         let picker_measurement = Profiler::start_measurement("update picker target");
@@ -865,6 +866,11 @@ impl Client {
             self.process_network_event(event, client_tick);
         }
         self.process_interface_effects();
+
+        // Process simulation notifications (entity lifecycle, effects).
+        for notification in early_sim_output.notifications {
+            self.process_simulation_notification(notification, client_tick);
+        }
 
         #[cfg(feature = "debug")]
         network_event_measurement.stop();
@@ -976,11 +982,16 @@ impl Client {
 
                                 player.set_position(map, position, client_tick);
                                 self.player_camera.set_focus_point(player.get_position());
+
+                                // Tell the sim thread about the player entity.
+                                self.sim_thread.send(korangar_simulation::SimThreadCommand::SetPlayerEntity(
+                                    player.to_sim_state(),
+                                ));
                             }
 
                             self.directional_shadow_camera.set_level_bound(map.get_level_bound());
                             // Signal the sim thread that map data is current.
-                            // This is sent AFTER SetCollisionData and set_position,
+                            // This is sent AFTER SetCollisionData and SetPlayerEntity,
                             // so the sim thread processes them first (commands are sequential).
                             self.sim_thread.send(korangar_simulation::SimThreadCommand::MapReady);
                             self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::MapLoaded));
@@ -1064,13 +1075,10 @@ impl Client {
 
         let currently_playing = self.client_state.try_follow(this_player()).is_some();
 
-        // Feed the simulation thread entity states and current tick.
-        {
-            let gameplay = self.client_state.follow(client_state().gameplay());
-            let sim_entities: Vec<_> = gameplay.entities.iter().map(|e| e.to_sim_state()).collect();
-            self.sim_thread.send(korangar_simulation::SimThreadCommand::SyncEntities(sim_entities));
-            self.sim_thread.send(korangar_simulation::SimThreadCommand::Tick(client_tick));
-        }
+        // Send the current tick to the simulation thread.
+        // Entity management is handled by the sim thread from network events
+        // (AddEntity, RemoveEntity, EntityMove, PlayerMove). No SyncEntities needed.
+        self.sim_thread.send(korangar_simulation::SimThreadCommand::Tick(client_tick));
 
         // Update entities (before borrowing map for rendering).
         if self.map.is_some() {
@@ -1091,30 +1099,11 @@ impl Client {
             update_entities_measurement.stop();
         }
 
-        // The sim thread is the sole authority for entity positions.
-        // When it confirms ready (fresh data after map load), apply its output.
-        // When not ready (during map loads), entities stay at their last known position.
-        // The main thread NEVER runs movement interpolation.
-        if self.sim_awaiting_ready && early_sim_output.ready {
-            self.sim_awaiting_ready = false;
-        }
+        // Entity positions already applied above (before network events).
 
-        if !self.sim_awaiting_ready && early_sim_output.ready && !early_sim_output.entity_states.is_empty() {
-            let gameplay = self.client_state.follow_mut(client_state().gameplay());
-            for output in &early_sim_output.entity_states {
-                if let Some(entity) = gameplay.entities.iter_mut().find(|e| e.get_entity_id() == output.entity_id) {
-                    entity.apply_sim_result(output, client_tick);
-                }
-            }
-        }
-
-        // Produce snapshot after entity updates so positions are current.
-        // Store it on Client so rendering code can read from it.
-        let snapshot = self
-            .client_state
-            .follow(client_state().gameplay())
-            .create_snapshot(client_tick.0);
-        self.latest_snapshot = Some(snapshot);
+        // TODO: Snapshot production was removed (never consumed by rendering).
+        // When GameplayState moves to the sim thread, the snapshot will be
+        // produced there and consumed by the main thread for UI windows.
 
         // Main map update and render loop
         if let Some(map) = self.map.as_ref() {
@@ -1669,14 +1658,14 @@ impl Client {
                     interface_frame
                 };
 
-                let buffered_action = self.client_state.follow(client_state().gameplay()).buffered_action;
+                let buffered_target = early_sim_output.buffered_target;
 
-                if let Some(BufferedAction::AttackEntity { entity_id }) = buffered_action
+                if let Some(target_id) = buffered_target
                     && let Some(entity) = self
                         .client_state
                         .follow(client_state().gameplay()).entities
                         .iter()
-                        .find(|entity| entity.get_entity_id() == entity_id)
+                        .find(|entity| entity.get_entity_id() == target_id)
                 {
                     entity.render_status(
                         &self.middle_interface_renderer,
@@ -1707,7 +1696,7 @@ impl Client {
                             {
                                 // Since the buffered attack entity will render its status anyway,
                                 // we make sure not to render it here again if it's the same.
-                                if !buffered_action.is_some_and(|buffered_action| buffered_action.is_attack_entity(entity_id)) {
+                                if buffered_target != Some(entity_id) {
                                     entity.render_status(
                                         &self.middle_interface_renderer,
                                         current_camera,
@@ -1968,6 +1957,91 @@ impl Client {
         }
     }
 
+    fn process_simulation_notification(
+        &mut self,
+        notification: korangar_simulation::SimulationNotification,
+        client_tick: ClientTick,
+    ) {
+        use korangar_simulation::SimulationNotification;
+
+        match notification {
+            SimulationNotification::EntityCreated { entity_data } => {
+                if let Some(collision) = self.map_collision_data.as_ref()
+                    && let Some(npc) = Npc::new(
+                        &self.library,
+                        |pos| collision.get_world_position(pos),
+                        entity_data,
+                        client_tick,
+                    )
+                {
+                    let mut npc = Entity::Npc(npc);
+
+                    let entity_id = npc.get_entity_id();
+                    let entity_type = npc.get_entity_type();
+                    let entity_part_files = npc.get_entity_part_files(&self.library);
+
+                    if let Some(animation_data) =
+                        self.async_loader
+                            .request_animation_data_load(entity_id, entity_type, entity_part_files)
+                    {
+                        npc.set_animation_data(animation_data);
+                    }
+
+                    #[cfg(feature = "debug")]
+                    if let Some(map) = self.map.as_deref() {
+                        npc.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
+                    }
+
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .replace_or_add_entity(npc, client_tick);
+                }
+            }
+            SimulationNotification::EntityRemoved { entity_id, reason } => {
+                if reason == DisappearanceReason::Died {
+                    let player_died = self
+                        .client_state
+                        .follow_mut(client_state().gameplay())
+                        .handle_entity_death(entity_id, client_tick);
+
+                    if player_died.is_some() {
+                        self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
+                    }
+                } else {
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .handle_entity_disappear(entity_id, reason, client_tick);
+                }
+
+                // Buffered action clearing is handled by the sim thread
+                // (only clears if the removed entity matches the target).
+            }
+            SimulationNotification::EntityDetailsUpdated { entity_id, name } => {
+                self.client_state
+                    .follow_mut(client_state().gameplay())
+                    .set_entity_details(entity_id, name);
+            }
+            SimulationNotification::EntityStoodUp { entity_id } => {
+                self.client_state
+                    .follow_mut(client_state().gameplay())
+                    .set_entity_idle(entity_id, client_tick);
+            }
+            SimulationNotification::EntityHealthUpdated { entity_id, health_points, maximum_health_points } => {
+                self.client_state
+                    .follow_mut(client_state().gameplay())
+                    .update_entity_health(entity_id, health_points, maximum_health_points);
+            }
+            SimulationNotification::EntityPickedUpItem { entity_id, item_entity_id } => {
+                self.client_state
+                    .follow_mut(client_state().gameplay())
+                    .entity_pick_up_item(entity_id, item_entity_id, client_tick);
+            }
+            _ => {
+                // Other notifications (effects, etc.) -- TODO: handle in future batches.
+            }
+        }
+    }
+
     fn process_interface_effects(&mut self) {
 
         let effects: Vec<_> = self.interface_effects.drain(..).collect();
@@ -2171,29 +2245,9 @@ impl Client {
             });
         }
 
-        // Buffered action (the player tried attacking/picking up while out of range).
-        let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
-
-        if let Some(action) = self
-            .client_state
-            .follow_mut(client_state().gameplay())
-            .take_buffered_action_if_stopped()
-        {
-            match action {
-                BufferedAction::AttackEntity { entity_id } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerAttack(entity_id)));
-
-                    if auto_attack {
-                        self.client_state.follow_mut(client_state().gameplay()).buffer_attack(entity_id);
-                    }
-                }
-                BufferedAction::PickUpItem { entity_id } => {
-                    if self.client_state.follow(client_state().gameplay()).has_ground_item(entity_id) {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PickUpItem(entity_id)));
-                    }
-                }
-            }
-        }
+        // Buffered actions (attack/pickup after walk) are handled entirely
+        // by the sim thread. It detects when the player stops moving and
+        // executes the buffered action directly.
     }
 
     fn process_network_event(&mut self, event: NetworkEvent, client_tick: ClientTick) {
@@ -2221,7 +2275,7 @@ impl Client {
                         }
                     }
 
-                    self.sim.saved_login_data = Some(login_data);
+                    self.connection.saved_login_data = Some(login_data);
 
                     self.client_state.follow_mut(client_state().gameplay()).set_character_servers(character_servers);
 
@@ -2245,12 +2299,12 @@ impl Client {
                         #[cfg(feature = "debug")]
                         print_debug!("Disconnection from the character server with error");
 
-                        let socket_address = self.sim.saved_login_server_address.unwrap();
+                        let socket_address = self.connection.saved_login_server_address.unwrap();
                         self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::ConnectToLoginServer {
                             address: socket_address,
-                            username: self.sim.saved_username.clone(),
-                            password: self.sim.saved_password.clone(),
-                            version: self.sim.saved_packet_version,
+                            username: self.connection.saved_username.clone(),
+                            password: self.connection.saved_password.clone(),
+                            version: self.connection.saved_packet_version,
                         }));
                     }
                 }
@@ -2271,10 +2325,10 @@ impl Client {
                         #[cfg(feature = "debug")]
                         print_debug!("Disconnection from the character server with error");
 
-                        let login_data = *self.sim.saved_login_data.as_ref().unwrap();
-                        let server = self.sim.saved_character_server.clone().unwrap();
+                        let login_data = *self.connection.saved_login_data.as_ref().unwrap();
+                        let server = self.connection.saved_character_server.clone().unwrap();
                         self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::ConnectToCharacterServer {
-                            packet_version: self.sim.saved_packet_version,
+                            packet_version: self.connection.saved_packet_version,
                             login_data,
                             server,
                         }));
@@ -2302,17 +2356,17 @@ impl Client {
                         print_debug!("Disconnection from the map server with error");
                     }
 
-                    let login_data = *self.sim.saved_login_data.as_ref().unwrap();
-                    let server = self.sim.saved_character_server.clone().unwrap();
+                    let login_data = *self.connection.saved_login_data.as_ref().unwrap();
+                    let server = self.connection.saved_character_server.clone().unwrap();
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::ConnectToCharacterServer {
-                        packet_version: self.sim.saved_packet_version,
+                        packet_version: self.connection.saved_packet_version,
                         login_data,
                         server,
                     }));
 
                     self.map = None;
                     self.map_collision_data = None;
-                    self.sim_awaiting_ready = true;
+
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::ClearEntities);
 
                     self.particle_holder.clear();
@@ -2356,11 +2410,6 @@ impl Client {
                         self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
                     }
                 }
-                NetworkEvent::PlayerStandUp { entity_id } => {
-                    self.client_state
-                        .follow_mut(client_state().gameplay())
-                        .set_entity_idle(entity_id, client_tick);
-                }
                 NetworkEvent::AccountId { .. } => {}
                 NetworkEvent::CharacterList { characters } => {
                     self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
@@ -2394,10 +2443,10 @@ impl Client {
                 NetworkEvent::CharacterSelected { login_data, .. } => {
                     self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
 
-                    let saved_login_data = *self.sim.saved_login_data.as_ref().unwrap();
+                    let saved_login_data = *self.connection.saved_login_data.as_ref().unwrap();
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::DisconnectFromCharacterServer));
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::ConnectToMapServer {
-                        packet_version: self.sim.saved_packet_version,
+                        packet_version: self.connection.saved_packet_version,
                         login_server_login_data: saved_login_data,
                         character_server_login_data: login_data,
                     }));
@@ -2463,7 +2512,7 @@ impl Client {
 
                     self.map = None;
                     self.map_collision_data = None;
-                    self.sim_awaiting_ready = true;
+
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::ClearEntities);
 
                     self.particle_holder.clear();
@@ -2485,64 +2534,17 @@ impl Client {
                     self.interface
                         .open_window(ErrorWindow::new("Failed to switch character slots".to_owned()));
                 }
-                NetworkEvent::AddEntity { entity_data } => {
-                    if let Some(collision) = self.map_collision_data.as_ref()
-                        && let Some(npc) = Npc::new(
-                            &self.library,
-                            collision.as_ref(),
-                            |pos| collision.get_world_position(pos),
-                            &mut self.sim.path_finder,
-                            entity_data,
-                            client_tick,
-                        )
-                    {
-                        let mut npc = Entity::Npc(npc);
-
-                        let entity_id = npc.get_entity_id();
-                        let entity_type = npc.get_entity_type();
-                        let entity_part_files = npc.get_entity_part_files(&self.library);
-
-                        if let Some(animation_data) =
-                            self.async_loader
-                                .request_animation_data_load(entity_id, entity_type, entity_part_files)
-                        {
-                            npc.set_animation_data(animation_data);
-                        }
-
-                        #[cfg(feature = "debug")]
-                        if let Some(map) = self.map.as_deref() {
-                            npc.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
-                        }
-
-                        self.client_state
-                            .follow_mut(client_state().gameplay())
-                            .replace_or_add_entity(npc, client_tick);
-                    }
-                }
-                NetworkEvent::RemoveEntity { entity_id, reason } => {
-                    if reason == DisappearanceReason::Died {
-                        let player_died = self
-                            .client_state
-                            .follow_mut(client_state().gameplay())
-                            .handle_entity_death(entity_id, client_tick);
-
-                        if player_died.is_some() {
-                            self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
-                        }
-                    } else {
-                        self.client_state
-                            .follow_mut(client_state().gameplay())
-                            .handle_entity_disappear(entity_id, reason, client_tick);
-                    }
-
-                    // If the entity that was removed had an attack buffered we remove it.
-                    {
-                        let gameplay = self.client_state.follow_mut(client_state().gameplay());
-                        if gameplay.buffered_action.as_ref().is_some_and(|a| a.is_attack_entity(entity_id)) {
-                            gameplay.clear_buffered_action();
-                        }
-                    }
-                }
+                // These are consumed by the sim thread and never forwarded.
+                // These events are consumed by the sim thread and never forwarded.
+                // The main thread receives notifications instead.
+                NetworkEvent::AddEntity { .. }
+                | NetworkEvent::RemoveEntity { .. }
+                | NetworkEvent::EntityMove { .. }
+                | NetworkEvent::PlayerMove { .. }
+                | NetworkEvent::PlayerStandUp { .. }
+                | NetworkEvent::UpdateEntityDetails { .. }
+                | NetworkEvent::UpdateEntityHealth { .. }
+                | NetworkEvent::EntityPickUpItem { .. } => unreachable!("handled by sim thread"),
                 NetworkEvent::AddGroundItem {
                     entity_id,
                     item_id,
@@ -2589,57 +2591,11 @@ impl Client {
                         .follow_mut(client_state().gameplay())
                         .remove_ground_item(entity_id, client_tick);
                 }
-                NetworkEvent::EntityMove {
-                    entity_id,
-                    origin,
-                    destination,
-                    starting_timestamp,
-                } => {
-                    let gameplay = self.client_state.follow_mut(client_state().gameplay()); let entities = &mut gameplay.entities;
-                    let entity = entities.iter_mut().find(|entity| entity.get_entity_id() == entity_id);
-
-                    if let Some(entity) = entity
-                        && let Some(collision) = self.map_collision_data.as_deref()
-                    {
-                        entity.move_from_to(
-                            collision,
-                            &mut self.sim.path_finder,
-                            origin.tile_position(),
-                            destination.tile_position(),
-                            starting_timestamp,
-                        );
-                        #[cfg(feature = "debug")]
-                        if let Some(map) = self.map.as_deref() {
-                            entity.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
-                        }
-                    }
-                }
-                NetworkEvent::PlayerMove {
-                    origin,
-                    destination,
-                    starting_timestamp,
-                } => {
-                    if let Some(collision) = self.map_collision_data.as_deref()
-                        && let Some(player) = self.client_state.try_follow_mut(this_entity())
-                    {
-                        player.move_from_to(
-                            collision,
-                            &mut self.sim.path_finder,
-                            origin.tile_position(),
-                            destination.tile_position(),
-                            starting_timestamp,
-                        );
-                        #[cfg(feature = "debug")]
-                        if let Some(map) = self.map.as_deref() {
-                            player.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
-                        }
-                    }
-                }
                 NetworkEvent::ChangeMap { map_name, position } => {
+                    // Sim thread already cleared its entities when it saw this event.
                     self.map = None;
                     self.map_collision_data = None;
-                    self.sim_awaiting_ready = true;
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::ClearEntities);
+
                     self.particle_holder.clear();
                     self.effect_holder.clear();
                     self.point_light_manager.clear();
@@ -2659,11 +2615,6 @@ impl Client {
                 NetworkEvent::ChatMessage { text, color } => {
                     self.client_state.follow_mut(client_state().gameplay()).add_chat_message(text, color);
                 }
-                NetworkEvent::UpdateEntityDetails { entity_id, name } => {
-                    self.client_state
-                        .follow_mut(client_state().gameplay())
-                        .set_entity_details(entity_id, name);
-                }
                 NetworkEvent::DamageEffect {
                     source_entity_id,
                     destination_entity_id,
@@ -2671,24 +2622,6 @@ impl Client {
                     attack_duration,
                     is_critical,
                 } => {
-                    let is_own_player = self
-                        .client_state
-                        .try_follow(this_entity())
-                        .is_some_and(|player| player.get_entity_id() == source_entity_id);
-                    let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
-
-                    // Auto attack: send the next attack packet if we have a buffered attack.
-                    if is_own_player {
-                        let gameplay = self.client_state.follow_mut(client_state().gameplay());
-                        if let Some(BufferedAction::AttackEntity { entity_id }) = gameplay.buffered_action {
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerAttack(entity_id)));
-
-                            if !auto_attack {
-                                gameplay.clear_buffered_action();
-                            }
-                        }
-                    }
-
                     // Gameplay: rotate source entity and set attack animation.
                     let target_world_position = self
                         .client_state
@@ -2698,8 +2631,6 @@ impl Client {
                             destination_entity_id,
                             attack_duration,
                             is_critical,
-                            is_own_player,
-                            auto_attack,
                             client_tick,
                         );
 
@@ -2719,11 +2650,6 @@ impl Client {
                         self.particle_holder.spawn_particle(particle);
                     }
                 }
-                NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
-                    self.client_state
-                        .follow_mut(client_state().gameplay())
-                        .entity_pick_up_item(entity_id, item_entity_id, client_tick);
-                }
                 NetworkEvent::HealEffect { entity_id, heal_amount } => {
                     if let Some(position) = self
                         .client_state
@@ -2733,15 +2659,6 @@ impl Client {
                         self.particle_holder
                             .spawn_particle(Box::new(HealNumber::new(position, heal_amount.to_string())));
                     }
-                }
-                NetworkEvent::UpdateEntityHealth {
-                    entity_id,
-                    health_points,
-                    maximum_health_points,
-                } => {
-                    self.client_state
-                        .follow_mut(client_state().gameplay())
-                        .update_entity_health(entity_id, health_points, maximum_health_points);
                 }
                 NetworkEvent::UpdateStat { stat_type } => {
                     self.client_state.follow_mut(client_state().gameplay()).update_player_stat(stat_type);
@@ -3098,35 +3015,8 @@ impl Client {
                             .add_chat_message("Failed to sell items".to_owned(), MessageColor::Error);
                     }
                 },
-                NetworkEvent::AttackFailed {
-                    target_entity_id,
-                    target_position,
-                    player_position,
-                    attack_range,
-                } => {
-                    if let Some(collision) = self.map_collision_data.as_deref()
-                        && self.client_state.try_follow_mut(this_entity()).is_some()
-                        // Make sure that the entity is on screen.
-                        && self
-                            .client_state
-                            .follow(client_state().gameplay()).entities
-                            .iter()
-                            .any(|entity| entity.get_entity_id() == target_entity_id)
-                        && let Some(path) =
-                            self.sim.path_finder
-                                .find_walkable_path_in_range(collision, player_position, target_position, attack_range)
-                    {
-                        let nearest_tile = path.last().unwrap();
-
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerMove(WorldPosition {
-                            x: nearest_tile.x,
-                            y: nearest_tile.y,
-                            direction: Direction::North,
-                        })));
-
-                        self.client_state.follow_mut(client_state().gameplay()).buffer_attack(target_entity_id);
-                    }
-                }
+                // AttackFailed is handled by the sim thread (pathfinding + buffered action).
+                NetworkEvent::AttackFailed { .. } => unreachable!("handled by sim thread"),
                 NetworkEvent::UpdateSkill {
                     skill_id,
                     skill_level,
@@ -3181,10 +3071,10 @@ impl Client {
                         None => FALLBACK_PACKET_VERSION,
                     };
 
-                    self.sim.saved_login_server_address = Some(socket_address);
-                    self.sim.saved_username = username.clone();
-                    self.sim.saved_password = password.clone();
-                    self.sim.saved_packet_version = packet_version;
+                    self.connection.saved_login_server_address = Some(socket_address);
+                    self.connection.saved_username = username.clone();
+                    self.connection.saved_password = password.clone();
+                    self.connection.saved_packet_version = packet_version;
 
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::ConnectToLoginServer {
                         address: socket_address,
@@ -3196,16 +3086,16 @@ impl Client {
                 InputEvent::SelectServer {
                     character_server_information,
                 } => {
-                    self.sim.saved_character_server = Some(character_server_information.clone());
+                    self.connection.saved_character_server = Some(character_server_information.clone());
 
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::DisconnectFromLoginServer));
 
                     // Korangar should never attempt to connect to the character
                     // server before it logged in to the login server, so it's fine to
                     // unwrap here.
-                    let login_data = *self.sim.saved_login_data.as_ref().unwrap();
+                    let login_data = *self.connection.saved_login_data.as_ref().unwrap();
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::ConnectToCharacterServer {
-                        packet_version: self.sim.saved_packet_version,
+                        packet_version: self.connection.saved_packet_version,
                         login_data,
                         server: character_server_information,
                     }));
@@ -3326,7 +3216,7 @@ impl Client {
                     }
 
                     // Unbuffer any buffered action.
-                    self.client_state.follow_mut(client_state().gameplay()).clear_buffered_action();
+                    self.sim_thread.send(korangar_simulation::SimThreadCommand::ClearBufferedAction);
                 }
                 InputEvent::PlayerInteract { entity_id } => {
                     let entity = self
@@ -3343,11 +3233,17 @@ impl Client {
                             EntityType::Monster => {
                                 let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
 
+                                // Send continuous attack if auto-attack is on.
+                                // The server handles the attack loop natively with action type 7.
                                 if auto_attack {
-                                    self.client_state.follow_mut(client_state().gameplay()).buffer_attack(entity_id);
+                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::SetAutoAttack(true));
+                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::SetBufferedAction(
+                                        korangar_simulation::BufferedAction::AttackEntity { entity_id },
+                                    ));
+                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerContinuousAttack(entity_id)));
+                                } else {
+                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerAttack(entity_id)));
                                 }
-
-                                self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerAttack(entity_id)));
                             }
                             EntityType::Warp => {
                                 let position = entity.get_tile_position();
@@ -3363,43 +3259,8 @@ impl Client {
                 }
                 InputEvent::PickUpItem { entity_id } => {
                     self.mouse_cursor.set_state(MouseCursorState::PickUpItem, client_tick);
-
-                    if let Some(collision) = self.map_collision_data.as_deref() {
-                        let player_position = self.client_state.try_follow(this_entity()).map(|player| player.get_tile_position());
-                        let item_position = self
-                            .client_state
-                            .follow(client_state().gameplay()).ground_items
-                            .iter()
-                            .find(|item| item.get_entity_id() == entity_id)
-                            .map(|item| item.get_tile_position());
-
-                        if let (Some(player_position), Some(item_position)) = (player_position, item_position) {
-                            if player_position
-                                .x
-                                .abs_diff(item_position.x)
-                                .max(player_position.y.abs_diff(item_position.y))
-                                <= ITEM_PICKUP_RANGE.0
-                            {
-                                self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PickUpItem(entity_id)));
-
-                                self.client_state.follow_mut(client_state().gameplay()).clear_buffered_action();
-                            } else if let Some(path) =
-                                self.sim.path_finder
-                                    .find_walkable_path_in_range(collision, player_position, item_position, ITEM_PICKUP_RANGE)
-                                && let Some(nearest_tile) = path.last()
-                            {
-                                self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerMove(WorldPosition {
-                                    x: nearest_tile.x,
-                                    y: nearest_tile.y,
-                                    direction: Direction::North,
-                                })));
-
-                                self.client_state.follow_mut(client_state().gameplay()).buffer_pickup(entity_id);
-                            } else {
-                                self.client_state.follow_mut(client_state().gameplay()).clear_buffered_action();
-                            }
-                        }
-                    }
+                    // Sim thread handles distance check, pathfinding, and pickup.
+                    self.sim_thread.send(korangar_simulation::SimThreadCommand::PickUpItemRequest { entity_id });
                 }
                 #[cfg(feature = "debug")]
                 InputEvent::WarpToMap { map_name, position } => {

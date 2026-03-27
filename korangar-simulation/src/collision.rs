@@ -1,6 +1,8 @@
 use cgmath::Point3;
 use ragnarok_packets::TilePosition;
 
+use crate::pathing::Traversable;
+
 /// Lightweight map collision data shared with the simulation thread for
 /// pathfinding and position lookups.
 ///
@@ -58,5 +60,16 @@ impl MapCollisionData {
             height,
             y as f32 * GAT_TILE_SIZE + (GAT_TILE_SIZE / 2.0),
         ))
+    }
+}
+
+impl Traversable for MapCollisionData {
+    fn is_walkable(&self, position: TilePosition) -> bool {
+        self.is_walkable(position)
+    }
+
+    fn is_snipeable(&self, _position: TilePosition) -> bool {
+        // MapCollisionData doesn't track snipeable flags yet.
+        true
     }
 }

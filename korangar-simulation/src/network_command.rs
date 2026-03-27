@@ -16,6 +16,9 @@ pub enum NetworkCommand {
     // -- Player movement & combat --
     PlayerMove(WorldPosition),
     PlayerAttack(EntityId),
+    /// Send continuous attack (action type 7). The server handles auto-attack
+    /// natively and will keep attacking until the target dies or moves out of range.
+    PlayerContinuousAttack(EntityId),
     PickUpItem(EntityId),
 
     // -- Skills --

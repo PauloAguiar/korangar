@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 cgmath = { workspace = true }
+hashbrown = { workspace = true }
 korangar-networking = { workspace = true }
 ragnarok-packets = { workspace = true }
 

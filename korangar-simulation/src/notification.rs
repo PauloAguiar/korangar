@@ -1,4 +1,5 @@
-use ragnarok_packets::{EntityId, TilePosition, UnitId};
+use korangar_networking::EntityData;
+use ragnarok_packets::{DisappearanceReason, EntityId, TilePosition, UnitId};
 
 /// One-shot events sent from the simulation to the interface layer via an
 /// `mpsc` channel.
@@ -12,7 +13,51 @@ use ragnarok_packets::{EntityId, TilePosition, UnitId};
 /// number needs the damage amount and critical flag. These aren't persistent
 /// state -- they're event-specific data the interface needs to create the
 /// correct visual.
+#[derive(Debug)]
 pub enum SimulationNotification {
+    // ── Entity lifecycle (Batch 1) ──────────────────────────────
+
+    /// A new entity appeared. The main thread should create the rendering
+    /// Entity (model, textures, animation) from the provided data.
+    EntityCreated {
+        entity_data: EntityData,
+    },
+
+    /// An entity was removed. The main thread should handle fade/death
+    /// animation and cleanup the rendering Entity.
+    EntityRemoved {
+        entity_id: EntityId,
+        reason: DisappearanceReason,
+    },
+
+    // ── Entity state (Batch 2) ────────────────────────────────
+
+    /// Entity details (name) were set. Main thread updates rendering entity.
+    EntityDetailsUpdated {
+        entity_id: EntityId,
+        name: String,
+    },
+
+    /// Entity stopped moving (server command). Main thread sets idle animation.
+    EntityStoodUp {
+        entity_id: EntityId,
+    },
+
+    /// Entity health was updated. Main thread updates health bar rendering.
+    EntityHealthUpdated {
+        entity_id: EntityId,
+        health_points: usize,
+        maximum_health_points: usize,
+    },
+
+    /// Entity picked up an item. Main thread plays pickup animation.
+    EntityPickedUpItem {
+        entity_id: EntityId,
+        item_entity_id: EntityId,
+    },
+
+    // ── Transient visual effects ────────────────────────────────
+
     /// Error message to display (transient text, not persistent state).
     ShowError {
         message: String,

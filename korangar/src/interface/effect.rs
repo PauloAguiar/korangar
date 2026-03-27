@@ -12,6 +12,7 @@ use crate::interface::windows::WindowClass;
 /// This decouples gameplay logic from direct interface calls, which is
 /// required for moving gameplay to a simulation thread.
 #[derive(Debug)]
+#[allow(dead_code)] // Some variants defined for future event migration batches.
 pub enum InterfaceEffect {
     /// Close a window by its class.
     CloseWindowClass(WindowClass),

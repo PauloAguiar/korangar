@@ -1981,6 +1981,7 @@ name = "korangar-simulation"
 version = "0.1.0"
 dependencies = [
  "cgmath",
+ "hashbrown 0.16.1",
  "korangar-networking",
  "ragnarok-packets",
 ]

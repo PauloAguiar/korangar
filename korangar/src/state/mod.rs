@@ -6,7 +6,6 @@ pub mod hotbar;
 pub mod inventory;
 pub mod localization;
 pub mod skills;
-mod snapshot;
 pub mod theme;
 
 use std::cell::Cell;
@@ -28,7 +27,7 @@ use korangar_networking::{MessageColor, SellItem, ShopItem};
 use localization::Localization;
 #[cfg(feature = "debug")]
 use ragnarok_formats::map::{EffectSource, LightSource, MapData, SoundSource};
-use ragnarok_packets::{CharacterId, CharacterServerInformation, EntityId, Friend};
+use ragnarok_packets::{CharacterId, CharacterServerInformation, Friend};
 #[cfg(feature = "debug")]
 use rust_state::{ManuallyAssertExt, VecIndexExt};
 use rust_state::{Path, PathExt, RustState, Selector};
@@ -81,21 +80,7 @@ impl ChatMessage {
     }
 }
 
-#[derive(Debug, Clone, Copy, RustState, StateElement)]
-pub enum BufferedAction {
-    AttackEntity { entity_id: EntityId },
-    PickUpItem { entity_id: EntityId },
-}
-
-impl BufferedAction {
-    pub fn is_attack_entity(&self, entity_id: EntityId) -> bool {
-        matches!(self, BufferedAction::AttackEntity { entity_id: buffered_entity_id } if *buffered_entity_id == entity_id)
-    }
-
-    pub fn is_pick_up_item(&self, entity_id: EntityId) -> bool {
-        matches!(self, BufferedAction::PickUpItem { entity_id: buffered_entity_id } if *buffered_entity_id == entity_id)
-    }
-}
+// BufferedAction removed -- now in korangar_simulation::sim_thread::BufferedAction.
 
 /// Gameplay state that will eventually move to the simulation thread.
 /// Contains all state related to the game world, player data, and
@@ -153,9 +138,7 @@ pub struct GameplayState {
     /// Name of the character being created currently.
     pub create_character_name: String,
 
-    /// Buffered player action. For example, attacking a target that is out of
-    /// range.
-    pub buffered_action: Option<BufferedAction>,
+    // buffered_action removed -- owned by the sim thread (SimulationState).
 }
 
 /// Internal state of the client. Everything that can be viewed or modified via
@@ -352,8 +335,6 @@ impl ClientState {
             let graphics_settings_capabilities = GraphicsSettingsCapabilities::default();
         });
 
-        let buffered_action = None;
-
         #[cfg(feature = "debug")]
         let debug_timer = korangar_debug::logging::Timer::new("creating debug resources");
 
@@ -401,7 +382,6 @@ impl ClientState {
             currently_deleting,
             switch_request,
             create_character_name,
-            buffered_action,
         };
 
         ClientState {

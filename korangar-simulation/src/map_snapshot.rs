@@ -3,6 +3,8 @@ use std::sync::Arc;
 use cgmath::Point3;
 use ragnarok_packets::{Direction, EntityId, Friend, ItemId, Sex, TilePosition};
 
+use crate::sim_thread::BufferedAction;
+
 /// Snapshot of the map simulation. Produced each tick while the player is on a
 /// map. Contains everything the interface layer needs to render the game world
 /// and populate UI windows.
@@ -205,9 +207,4 @@ pub enum FadeDirection {
     Out,
 }
 
-/// Buffered player action awaiting completion of movement.
-#[derive(Debug, Clone, Copy)]
-pub enum BufferedAction {
-    AttackEntity { entity_id: EntityId },
-    PickUpItem { entity_id: EntityId },
-}
+// BufferedAction is defined in sim_thread.rs and re-exported from lib.rs

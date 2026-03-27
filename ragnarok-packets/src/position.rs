@@ -93,7 +93,7 @@ impl FromBytes for WorldPosition {
         let x = (coordinates[1] >> 6) | (coordinates[0] << 2);
         let y = (coordinates[2] >> 4) | ((coordinates[1] & 0b111111) << 4);
         let mut direction = coordinates[2] & 0b1111;
-        direction = (8 - direction + 4) & 7;
+        direction = (8u16.wrapping_sub(direction).wrapping_add(4)) & 7;
 
         Ok(Self {
             x,

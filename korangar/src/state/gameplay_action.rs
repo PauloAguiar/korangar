@@ -130,22 +130,14 @@ impl GameplayState {
         self.inventory.update_equipped_position(index, equipped_position);
     }
 
-    /// Set a buffered attack action.
-    pub fn buffer_attack(&mut self, entity_id: EntityId) {
-        self.buffered_action = Some(super::BufferedAction::AttackEntity { entity_id });
-    }
-
-    /// Set a buffered pickup action.
-    pub fn buffer_pickup(&mut self, entity_id: EntityId) {
-        self.buffered_action = Some(super::BufferedAction::PickUpItem { entity_id });
-    }
+    // buffer_attack, buffer_pickup, clear_buffered_action removed --
+    // buffered actions are owned by the sim thread (SimulationState).
 
     /// Clear all gameplay state on disconnect (map server disconnect).
     pub fn clear_on_disconnect(&mut self) {
         self.entities.clear();
         self.dead_entities.clear();
         self.ground_items.clear();
-        self.buffered_action = None;
     }
 
     /// Clear non-player state for map change. Keeps the player entity
@@ -154,31 +146,9 @@ impl GameplayState {
         self.entities.truncate(1);
         self.dead_entities.clear();
         self.ground_items.clear();
-        self.buffered_action = None;
     }
 
-    /// Handle player move command -- clear buffered action.
-    pub fn clear_buffered_action(&mut self) {
-        self.buffered_action = None;
-    }
-
-    /// Check if the player has stopped moving and take the buffered action
-    /// if any. Returns the action that should be executed (caller handles
-    /// networking).
-    pub fn take_buffered_action_if_stopped(&mut self) -> Option<super::BufferedAction> {
-        let player_stopped = self.entities.first().is_some_and(|e| e.stopped_moving());
-
-        if player_stopped {
-            self.buffered_action.take()
-        } else {
-            None
-        }
-    }
-
-    /// Check if a ground item with the given entity ID exists.
-    pub fn has_ground_item(&self, entity_id: EntityId) -> bool {
-        self.ground_items.iter().any(|item| item.get_entity_id() == entity_id)
-    }
+    // has_ground_item removed -- sim thread tracks ground items.
 
     /// Start deleting a character (tracks which one is being deleted).
     pub fn start_character_deletion(&mut self, character_id: ragnarok_packets::CharacterId) {
@@ -289,7 +259,7 @@ impl GameplayState {
         if entity_type == crate::world::EntityType::Monster {
             let mut dead = entity.clone();
             dead.set_dead(client_tick);
-            dead.stop_movement();
+            // Movement is already cleared by the sim thread on RemoveEntity.
 
             self.entities.retain(|e| e.get_entity_id() != entity_id);
             self.dead_entities.push(dead);
@@ -318,9 +288,7 @@ impl GameplayState {
             item.fade_out(client_tick);
         }
 
-        if self.buffered_action.as_ref().is_some_and(|a| a.is_pick_up_item(entity_id)) {
-            self.buffered_action = None;
-        }
+        // Buffered action clearing for removed items is handled by the sim thread.
     }
 
     /// Handle an entity picking up an item. Rotates the entity toward the
@@ -382,22 +350,9 @@ impl GameplayState {
         destination_entity_id: EntityId,
         attack_duration: u32,
         is_critical: bool,
-        is_own_player: bool,
-        auto_attack: bool,
         client_tick: ClientTick,
     ) -> Option<cgmath::Point3<f32>> {
-        // Auto attack logic: if we're the source and have a buffered attack, repeat it.
-        if is_own_player {
-            if let Some(super::BufferedAction::AttackEntity { entity_id: _ }) = self.buffered_action {
-                // Return the entity_id so the caller can send the attack packet.
-                // We handle the buffered action state here.
-                if !auto_attack {
-                    self.buffered_action = None;
-                }
-                // Note: the caller needs to send the attack packet for entity_id.
-                // We can't do it here because we don't have networking_system.
-            }
-        }
+        // Auto attack logic is handled by the sim thread's buffered action.
 
         let target_position = self
             .entities

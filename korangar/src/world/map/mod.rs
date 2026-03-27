@@ -910,14 +910,4 @@ impl Traversable for Map {
     }
 }
 
-impl Traversable for korangar_simulation::MapCollisionData {
-    fn is_walkable(&self, position: TilePosition) -> bool {
-        self.is_walkable(position)
-    }
-
-    fn is_snipeable(&self, _position: TilePosition) -> bool {
-        // MapCollisionData doesn't track snipeable flags yet.
-        // For simulation purposes, default to true (can be refined later).
-        true
-    }
-}
+// Traversable for MapCollisionData is now in korangar-simulation/src/collision.rs

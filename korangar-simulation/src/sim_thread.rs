@@ -12,14 +12,22 @@ use crate::collision::MapCollisionData;
 use crate::entity_state::SimEntityState;
 use crate::network_command::NetworkCommand;
 
+/// Buffered actions the sim thread executes when the player stops moving.
+#[derive(Debug, Clone, Copy)]
+pub enum BufferedAction {
+    AttackEntity { entity_id: EntityId },
+    PickUpItem { entity_id: EntityId },
+}
+
 /// Commands sent from the main thread to the simulation thread.
 pub enum SimThreadCommand {
     /// Update the collision data (when changing maps).
     SetCollisionData(Arc<MapCollisionData>),
 
-    /// Sync entity states from the main thread.
-    /// Sent each frame so the sim thread has up-to-date movement data.
-    SyncEntities(Vec<SimEntityState>),
+    /// Add or update the player entity on the sim thread.
+    /// Sent when the player spawns on a map (after CharacterSelected + map load).
+    /// The player is always at index 0 in the entity list.
+    SetPlayerEntity(SimEntityState),
 
     /// Update the client tick.
     Tick(ClientTick),
@@ -30,12 +38,26 @@ pub enum SimThreadCommand {
     ClearEntities,
 
     /// Signal that the map has loaded and all entity/collision data is current.
-    /// The sim thread processes this after SetCollisionData and SyncEntities,
+    /// The sim thread processes this after SetCollisionData and SetPlayerEntity,
     /// guaranteeing it has fresh data before producing output.
     MapReady,
 
+    /// Request to pick up a ground item. The sim thread checks distance,
+    /// pathfinds if needed, and either sends PickUpItem directly or
+    /// PlayerMove + buffered pickup.
+    PickUpItemRequest { entity_id: EntityId },
+
     /// Execute a network operation through the sim thread's NetworkingSystem.
     Network(NetworkCommand),
+
+    /// Buffer an action to execute when the player stops moving.
+    SetBufferedAction(BufferedAction),
+
+    /// Clear the buffered action (e.g. target died, item picked up).
+    ClearBufferedAction,
+
+    /// Update the auto-attack setting.
+    SetAutoAttack(bool),
 
     /// Shut down the simulation thread.
     Shutdown,
@@ -58,6 +80,12 @@ pub struct SimThreadOutput {
     /// Whether the map server connection is active. Used by the main thread
     /// to decide whether a character server disconnect should return to login.
     pub is_map_server_connected: bool,
+    /// The entity currently targeted by a buffered action (attack/pickup).
+    /// Used by the main thread for rendering the target indicator.
+    pub buffered_target: Option<EntityId>,
+    /// Notifications for the main thread (entity created, effects, etc.).
+    /// Accumulated like network_events -- taken with mem::take on read.
+    pub notifications: Vec<crate::notification::SimulationNotification>,
 }
 
 /// Per-entity output from the simulation thread.
@@ -67,7 +95,8 @@ pub struct SimEntityOutput {
     pub position: Point3<f32>,
     pub tile_position: TilePosition,
     pub direction: Direction,
-    pub stopped_moving: bool,
+    /// True if the entity has no active movement.
+    pub idle: bool,
 }
 
 impl Default for SimThreadOutput {
@@ -78,6 +107,8 @@ impl Default for SimThreadOutput {
             ready: false,
             network_events: Vec::new(),
             is_map_server_connected: false,
+            buffered_target: None,
+            notifications: Vec::new(),
         }
     }
 }
@@ -149,9 +180,11 @@ impl SimThreadHandle {
             entity_states: locked.entity_states.clone(),
             tick: locked.tick,
             ready: locked.ready,
-            // Take network events so they're only processed once.
+            // Take network events and notifications so they're only processed once.
             network_events: std::mem::take(&mut locked.network_events),
             is_map_server_connected: locked.is_map_server_connected,
+            buffered_target: locked.buffered_target,
+            notifications: std::mem::take(&mut locked.notifications),
         }
     }
 
@@ -181,10 +214,7 @@ fn sim_thread_main<Callback>(
 ) where
     Callback: PacketCallback + Send,
 {
-    let mut collision_data: Option<Arc<MapCollisionData>> = None;
-    let mut entities: Vec<SimEntityState> = Vec::new();
-    let mut current_tick = ClientTick(0);
-    let mut ready = false;
+    let mut state = crate::simulation_state::SimulationState::new();
 
     loop {
         let tick_start = Instant::now();
@@ -197,75 +227,41 @@ fn sim_thread_main<Callback>(
         networking_system.get_events(&mut network_event_buffer);
         let network_events: Vec<NetworkEvent> = network_event_buffer.drain().collect();
 
-        // Drain all pending commands (non-blocking).
+        // Drain commands. Network commands go directly to the networking system;
+        // everything else goes to SimulationState.
+        let mut sim_commands = Vec::new();
         while let Ok(command) = commands.try_recv() {
             match command {
-                SimThreadCommand::SetCollisionData(data) => {
-                    collision_data = Some(data);
-                }
-                SimThreadCommand::SyncEntities(new_entities) => {
-                    entities = new_entities;
-                }
-                SimThreadCommand::Tick(tick) => {
-                    current_tick = tick;
-                }
-                SimThreadCommand::ClearEntities => {
-                    entities.clear();
-                    ready = false;
-                    let mut out = output.lock().unwrap();
-                    out.entity_states.clear();
-                    out.ready = false;
-                    // Don't clear network_events -- they may not have been read yet.
-                }
-                SimThreadCommand::MapReady => {
-                    ready = true;
-                }
-                SimThreadCommand::Network(command) => {
-                    execute_network_command(&mut networking_system, command);
+                SimThreadCommand::Network(net_cmd) => {
+                    execute_network_command(&mut networking_system, net_cmd);
                 }
                 SimThreadCommand::Shutdown => return,
+                other => sim_commands.push(other),
             }
         }
 
-        // Run simulation tick.
-        if let Some(ref cd) = collision_data {
-            let get_pos = |pos: TilePosition| -> Point3<f32> {
-                cd.get_world_position(pos).unwrap_or(Point3::new(0.0, 0.0, 0.0))
-            };
+        // Run one simulation tick.
+        let result = state.tick(sim_commands, network_events);
 
-            for entity in entities.iter_mut() {
-                entity.update(&get_pos, current_tick);
+        // Execute outgoing network commands (e.g. buffered action fires).
+        for cmd in result.outgoing_commands {
+            execute_network_command(&mut networking_system, cmd);
+        }
+
+        // Publish to shared output.
+        {
+            let mut out = output.lock().unwrap();
+            if result.ready || !result.entity_states.is_empty() {
+                out.entity_states = result.entity_states;
+            } else {
+                out.entity_states = Vec::new();
             }
-
-            // Publish results.
-            let states: Vec<_> = entities
-                .iter()
-                .map(|e| SimEntityOutput {
-                    entity_id: e.entity_id,
-                    position: e.position,
-                    tile_position: e.tile_position,
-                    direction: e.direction,
-                    stopped_moving: e.stopped_moving,
-                })
-                .collect();
-
-            // Append network events (don't overwrite -- main thread takes them
-            // with mem::take, so they accumulate until read).
-            let mut out = output.lock().unwrap();
-            out.entity_states = states;
-            out.tick = current_tick.0;
-            out.ready = ready;
-            out.network_events.extend(network_events);
+            out.tick = state.current_tick.0;
+            out.ready = result.ready;
+            out.network_events.extend(result.forwarded_events);
             out.is_map_server_connected = networking_system.is_map_server_connected();
-        } else {
-            // No collision data -- still publish network events so the main
-            // thread can process login/character selection events.
-            let mut out = output.lock().unwrap();
-            out.entity_states = Vec::new();
-            out.tick = current_tick.0;
-            out.ready = ready;
-            out.network_events.extend(network_events);
-            out.is_map_server_connected = networking_system.is_map_server_connected();
+            out.buffered_target = result.buffered_target;
+            out.notifications.extend(result.notifications);
         }
 
         // Sleep for remaining tick time.
@@ -286,6 +282,7 @@ fn execute_network_command<Callback>(
     match command {
         NetworkCommand::PlayerMove(position) => { let _ = net.player_move(position); }
         NetworkCommand::PlayerAttack(entity_id) => { let _ = net.player_attack(entity_id); }
+        NetworkCommand::PlayerContinuousAttack(entity_id) => { let _ = net.player_continuous_attack(entity_id); }
         NetworkCommand::PickUpItem(entity_id) => { let _ = net.pick_up_item(entity_id); }
         NetworkCommand::CastSkill { skill_id, skill_level, target_id } => {
             let _ = net.cast_skill(skill_id, skill_level, target_id);
@@ -403,9 +400,9 @@ mod tests {
             direction: Direction::South,
             movement: None,
             idle: true,
-            stopped_moving: false,
+            movement_speed: 150,
         };
-        handle.send(SimThreadCommand::SyncEntities(vec![entity]));
+        handle.send(SimThreadCommand::SetPlayerEntity(entity));
         handle.send(SimThreadCommand::MapReady);
         handle.send(SimThreadCommand::Tick(ClientTick(1000)));
 

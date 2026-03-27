@@ -1,6 +1,8 @@
 use cgmath::{EuclideanSpace, Point3, Vector2, VectorSpace};
 use ragnarok_packets::{ClientTick, Direction, EntityId, TilePosition};
 
+use crate::pathing::{PathFinder, Traversable};
+
 /// Lightweight entity state for the simulation thread.
 ///
 /// This mirrors the movement/position data from `Common` in the korangar crate
@@ -17,8 +19,8 @@ pub struct SimEntityState {
     pub movement: Option<SimMovement>,
     /// True if the entity has no active movement.
     pub idle: bool,
-    /// True if the entity just finished moving this tick (triggers buffered actions).
-    pub stopped_moving: bool,
+    /// Movement speed (from entity Common). Needed for path step timing.
+    pub movement_speed: usize,
 }
 
 /// Active movement on the simulation thread.
@@ -43,8 +45,9 @@ impl SimEntityState {
     /// coordinates using MapCollisionData (no GPU dependency).
     ///
     /// This replicates `Common::update_movement_with` from the korangar crate.
-    pub fn update(&mut self, get_world_position: &impl Fn(TilePosition) -> Point3<f32>, client_tick: ClientTick) {
-        self.stopped_moving = false;
+    /// Returns true if the entity just stopped moving this tick.
+    pub fn update(&mut self, get_world_position: &impl Fn(TilePosition) -> Point3<f32>, client_tick: ClientTick) -> bool {
+        let mut just_stopped = false;
 
         if let Some(movement) = self.movement.take() {
             let last_step = movement.steps.last().unwrap();
@@ -54,7 +57,7 @@ impl SimEntityState {
                 self.position = get_world_position(last_step.arrival_position);
                 self.tile_position = last_step.arrival_position;
                 self.idle = true;
-                self.stopped_moving = true;
+                just_stopped = true;
                 // movement is already taken (None)
             } else {
                 // Find current step pair.
@@ -92,6 +95,63 @@ impl SimEntityState {
                 self.movement = Some(movement);
             }
         }
+
+        just_stopped
+    }
+
+    /// Compute a path and set movement. Called by the sim thread when it
+    /// receives EntityMove/PlayerMove events from the server.
+    pub fn move_from_to(
+        &mut self,
+        map: &impl Traversable,
+        path_finder: &mut PathFinder,
+        start: TilePosition,
+        goal: TilePosition,
+        starting_timestamp: ClientTick,
+    ) {
+        if let Some(path) = path_finder.find_walkable_path(map, start, goal) {
+            if path.len() <= 1 {
+                return;
+            }
+
+            let mut last_timestamp = starting_timestamp.0;
+            let mut last_position: Option<TilePosition> = None;
+
+            let steps: Vec<SimStep> = path
+                .iter()
+                .map(|&step| {
+                    if let Some(position) = last_position {
+                        const DIAGONAL_MULTIPLIER: f32 = 1.4;
+
+                        let speed = match position.x == step.x || position.y == step.y {
+                            true => self.movement_speed as u32,
+                            false => (self.movement_speed as f32 * DIAGONAL_MULTIPLIER) as u32,
+                        };
+
+                        let arrival_timestamp = last_timestamp + speed;
+                        last_timestamp = arrival_timestamp;
+                        last_position = Some(step);
+
+                        SimStep {
+                            arrival_position: step,
+                            arrival_timestamp,
+                        }
+                    } else {
+                        last_position = Some(start);
+
+                        SimStep {
+                            arrival_position: start,
+                            arrival_timestamp: last_timestamp,
+                        }
+                    }
+                })
+                .collect();
+
+            if steps.len() > 1 {
+                self.movement = Some(SimMovement { steps });
+                self.idle = false;
+            }
+        }
     }
 }
 
@@ -112,7 +172,7 @@ mod tests {
             direction: Direction::South,
             movement: None,
             idle: true,
-            stopped_moving: false,
+            movement_speed: 150,
         };
 
         entity.update(&mock_get_pos, ClientTick(1000));
@@ -132,8 +192,8 @@ mod tests {
                 ],
             }),
             idle: false,
+            movement_speed: 150,
             direction: Direction::South,
-            stopped_moving: false,
         };
 
         // Halfway through step (tick 200 = halfway between 100 and 300)
@@ -155,8 +215,8 @@ mod tests {
                 ],
             }),
             idle: false,
+            movement_speed: 150,
             direction: Direction::South,
-            stopped_moving: false,
         };
 
         // Past end of movement
@@ -182,8 +242,8 @@ mod tests {
                 ],
             }),
             idle: false,
+            movement_speed: 150,
             direction: Direction::South,
-            stopped_moving: false,
         };
 
         // Past first step, during second step

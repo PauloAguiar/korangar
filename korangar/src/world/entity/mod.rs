@@ -2,7 +2,9 @@ use std::string::String;
 use std::sync::Arc;
 
 use arrayvec::ArrayVec;
-use cgmath::{EuclideanSpace, Point3, Vector2, VectorSpace};
+use cgmath::{EuclideanSpace, Point3};
+#[cfg(feature = "debug")]
+use cgmath::Vector2;
 use korangar_audio::{AudioEngine, SoundEffectKey};
 #[cfg(feature = "debug")]
 use korangar_debug::logging::Colorize;
@@ -15,7 +17,6 @@ use ragnarok_packets::{
 };
 use rust_state::{Path, RustState, VecItem};
 
-use super::Traversable;
 #[cfg(feature = "debug")]
 use smallvec::smallvec_inline;
 #[cfg(feature = "debug")]
@@ -36,7 +37,6 @@ use crate::state::ClientState;
 use crate::state::theme::{InterfaceThemeType, WorldTheme};
 use crate::world::{
     ActionEvent, AnimationData, AnimationState, Camera, FadeDirection, FadeState, IsBabyJob, JobIdentity, Library, MAX_WALK_PATH_SIZE, Map,
-    PathFinder,
 };
 #[cfg(feature = "debug")]
 use crate::world::{MarkerIdentifier, SubMesh};
@@ -66,7 +66,10 @@ impl<T> ResourceState<T> {
     }
 }
 
+/// Movement data for debug pathing mesh visualization.
+/// In release builds, active_movement is always None (sim thread owns movement).
 #[derive(Clone, RustState, StateElement)]
+#[allow(dead_code)]
 pub struct Movement {
     #[hidden_element]
     steps: ArrayVec<Step, MAX_WALK_PATH_SIZE>,
@@ -96,6 +99,7 @@ pub struct Pathing {
 }
 
 #[derive(Copy, Clone)]
+#[allow(dead_code)]
 pub struct Step {
     arrival_position: TilePosition,
     arrival_timestamp: u32,
@@ -175,7 +179,6 @@ pub struct Common {
     details: ResourceState<String>,
     #[hidden_element]
     animation_state: AnimationState,
-    stopped_moving: bool,
     #[hidden_element]
     sound_state: SoundState,
     #[hidden_element]
@@ -416,7 +419,6 @@ impl Common {
             animation_data: None,
             details,
             animation_state,
-            stopped_moving: false,
             sound_state: SoundState::default(),
             fade_state: FadeState::new(FADE_IN_DURATION_MS, client_tick),
             scale,
@@ -444,20 +446,6 @@ impl Common {
 
     pub fn is_fading(&self) -> bool {
         self.fade_state.is_fading()
-    }
-
-    /// Full update: simulation state + interface-dependent sound/animation frame.
-    pub fn update(&mut self, audio_engine: &AudioEngine<GameFileLoader>, map: &Map, camera: &dyn Camera, client_tick: ClientTick) {
-        self.update_simulation(|pos| map.get_world_position(pos), client_tick);
-        self.update_interface(audio_engine, camera, client_tick);
-    }
-
-    /// Simulation-only update: movement, animation timing, fade state.
-    /// Does NOT depend on camera or audio -- can run on the simulation thread.
-    /// Takes a position lookup function instead of a full Map reference.
-    pub fn update_simulation(&mut self, get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>, client_tick: ClientTick) {
-        self.update_movement_with(&get_world_position, client_tick);
-        self.update_animation_and_fade(client_tick);
     }
 
     /// Update animation state, fade state, and attack/pickup completion.
@@ -499,56 +487,6 @@ impl Common {
         }
     }
 
-    /// Movement update that takes a position lookup function instead of Map.
-    fn update_movement_with(&mut self, get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>, client_tick: ClientTick) {
-        self.stopped_moving = false;
-
-        if let Some(active_movement) = self.active_movement.take() {
-            let last_step = active_movement.steps.last().unwrap();
-
-            if client_tick.0 > last_step.arrival_timestamp {
-                self.set_position_with(&get_world_position, last_step.arrival_position, client_tick);
-                self.stopped_moving = true;
-            } else {
-                let mut last_step_index = 0;
-                while active_movement.steps[last_step_index + 1].arrival_timestamp < client_tick.0 {
-                    last_step_index += 1;
-                }
-
-                let last_step = active_movement.steps[last_step_index];
-                let next_step = active_movement.steps[last_step_index + 1];
-
-                self.tile_position = next_step.arrival_position;
-
-                let last_step_position = Vector2::new(last_step.arrival_position.x as isize, last_step.arrival_position.y as isize);
-                let next_step_position = Vector2::new(next_step.arrival_position.x as isize, next_step.arrival_position.y as isize);
-
-                let array = last_step_position - next_step_position;
-                let array: &[isize; 2] = array.as_ref();
-                self.direction = (*array).try_into().unwrap();
-
-                let Some(last_step_position) = get_world_position(last_step.arrival_position) else {
-                    self.active_movement = active_movement.into();
-                    return;
-                };
-                let Some(next_step_position) = get_world_position(next_step.arrival_position) else {
-                    self.active_movement = active_movement.into();
-                    return;
-                };
-
-                let clamped_tick = u32::max(last_step.arrival_timestamp, client_tick.0);
-                let total = next_step.arrival_timestamp - last_step.arrival_timestamp;
-                let offset = clamped_tick - last_step.arrival_timestamp;
-
-                let movement_elapsed = (1.0 / total as f32) * offset as f32;
-                let position = last_step_position.to_vec().lerp(next_step_position.to_vec(), movement_elapsed);
-
-                self.world_position = Point3::from_vec(position);
-                self.active_movement = active_movement.into();
-            }
-        }
-    }
-
     fn set_position(&mut self, map: &Map, position: TilePosition, client_tick: ClientTick) {
         self.set_position_with(|pos| map.get_world_position(pos), position, client_tick);
     }
@@ -566,66 +504,8 @@ impl Common {
         self.animation_state.idle(self.entity_type, client_tick);
     }
 
-    pub fn move_from_to(
-        &mut self,
-        map: &impl Traversable,
-        path_finder: &mut PathFinder,
-        start: TilePosition,
-        goal: TilePosition,
-        starting_timestamp: ClientTick,
-    ) {
-        if let Some(path) = path_finder.find_walkable_path(map, start, goal) {
-            if path.len() <= 1 {
-                return;
-            }
-
-            let mut last_timestamp = starting_timestamp.0;
-            let mut last_position: Option<TilePosition> = None;
-
-            let steps: ArrayVec<Step, MAX_WALK_PATH_SIZE> = path
-                .iter()
-                .map(|&step| {
-                    if let Some(position) = last_position {
-                        const DIAGONAL_MULTIPLIER: f32 = 1.4;
-
-                        let speed = match position.x == step.x || position.y == step.y {
-                            // `true` means we are moving orthogonally
-                            true => self.movement_speed as u32,
-                            // `false` means we are moving diagonally
-                            false => (self.movement_speed as f32 * DIAGONAL_MULTIPLIER) as u32,
-                        };
-
-                        let arrival_position = step;
-                        let arrival_timestamp = last_timestamp + speed;
-
-                        last_timestamp = arrival_timestamp;
-                        last_position = Some(arrival_position);
-
-                        Step {
-                            arrival_position,
-                            arrival_timestamp,
-                        }
-                    } else {
-                        last_position = Some(start);
-
-                        Step {
-                            arrival_position: start,
-                            arrival_timestamp: last_timestamp,
-                        }
-                    }
-                })
-                .collect();
-
-            // If there is only a single step the player is already on the correct tile.
-            if steps.len() > 1 {
-                self.active_movement = Movement::new(steps, starting_timestamp.0).into();
-
-                if !self.animation_state.is_walking() {
-                    self.animation_state.walk(self.entity_type, self.movement_speed, starting_timestamp);
-                }
-            }
-        }
-    }
+    // move_from_to removed -- movement is handled by the sim thread's
+    // SimEntityState::move_from_to via PathFinder.
 
     #[cfg(feature = "debug")]
     fn pathing_texture_coordinates(steps: &[Step], step: Vector2<usize>, index: usize) -> ([Vector2<f32>; 4], i32) {
@@ -1149,9 +1029,7 @@ pub struct Npc {
 impl Npc {
     pub fn new(
         library: &Library,
-        traversable: &impl Traversable,
         get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>,
-        path_finder: &mut PathFinder,
         entity_data: EntityData,
         client_tick: ClientTick,
     ) -> Option<Self> {
@@ -1165,7 +1043,7 @@ impl Npc {
             return None;
         };
 
-        let mut common = Common::new(
+        let common = Common::new(
             library,
             &entity_data,
             entity_data.position.tile_position(),
@@ -1173,15 +1051,9 @@ impl Npc {
             client_tick,
         );
 
-        if let Some(destination) = entity_data.destination {
-            common.move_from_to(
-                traversable,
-                path_finder,
-                entity_data.position.tile_position(),
-                destination.tile_position(),
-                client_tick,
-            );
-        }
+        // Movement for spawning entities is handled by the sim thread
+        // (it processes AddEntity with destination). The rendering entity
+        // gets animation updates via apply_sim_result.
 
         Some(Self { common })
     }
@@ -1397,13 +1269,7 @@ impl Entity {
             .attack(entity_type, attack_duration, critical, client_tick);
     }
 
-    pub fn stopped_moving(&self) -> bool {
-        self.get_common().stopped_moving
-    }
-
-    pub fn stop_movement(&mut self) {
-        self.get_common_mut().active_movement = None;
-    }
+    // stopped_moving() and stop_movement() removed -- sim thread owns movement state.
 
     pub fn update_health(&mut self, health_points: usize, maximum_health_points: usize) {
         let common = self.get_common_mut();
@@ -1411,14 +1277,8 @@ impl Entity {
         common.maximum_health_points = maximum_health_points;
     }
 
-    pub fn update(&mut self, audio_engine: &AudioEngine<GameFileLoader>, map: &Map, camera: &dyn Camera, client_tick: ClientTick) {
-        self.get_common_mut().update(audio_engine, map, camera, client_tick);
-    }
-
-    /// Simulation-only update. See Common::update_simulation.
-    pub fn update_simulation(&mut self, get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>, client_tick: ClientTick) {
-        self.get_common_mut().update_simulation(get_world_position, client_tick);
-    }
+    // Entity::update() removed -- sim thread drives positions,
+    // main thread calls update_animation_and_fade + update_interface separately.
 
     /// Update animation/fade only (movement handled by sim thread).
     pub fn update_animation_and_fade(&mut self, client_tick: ClientTick) {
@@ -1431,52 +1291,44 @@ impl Entity {
     }
 
     /// Extract lightweight simulation state for the sim thread.
+    /// Create a lightweight sim state for the sim thread.
+    /// Movement is NOT included -- the sim thread owns movement state
+    /// and receives it directly from network events.
     pub fn to_sim_state(&self) -> korangar_simulation::SimEntityState {
         let common = self.get_common();
-        let movement = common.active_movement.as_ref().map(|m| {
-            korangar_simulation::SimMovement {
-                steps: m.steps.iter().map(|s| korangar_simulation::SimStep {
-                    arrival_position: s.arrival_position,
-                    arrival_timestamp: s.arrival_timestamp,
-                }).collect(),
-            }
-        });
         korangar_simulation::SimEntityState {
             entity_id: common.entity_id,
             position: common.world_position,
             tile_position: common.tile_position,
             direction: common.direction,
-            movement,
-            idle: common.active_movement.is_none(),
-            stopped_moving: false,
+            movement: None,
+            idle: true,
+            movement_speed: common.movement_speed,
         }
     }
 
     /// Apply simulation results from the sim thread back to this entity.
+    /// The sim thread is authoritative for position and movement state.
+    /// Animation transitions are driven by the sim output's `idle` flag.
     pub fn apply_sim_result(&mut self, output: &korangar_simulation::SimEntityOutput, client_tick: ClientTick) {
         let common = self.get_common_mut();
+        let was_idle = !common.animation_state.is_walking();
+
         common.world_position = output.position;
         common.tile_position = output.tile_position;
         common.direction = output.direction;
-        if output.stopped_moving {
-            common.stopped_moving = true;
-            // Movement completed on the sim thread -- clear it on the main
-            // thread too and transition to idle animation.
-            common.active_movement = None;
+
+        // Transition animations based on sim thread state.
+        if was_idle && !output.idle {
+            // Idle→walking: sim thread started a movement.
+            common.animation_state.walk(common.entity_type, common.movement_speed, client_tick);
+        } else if !was_idle && output.idle {
+            // Walking→idle: sim thread completed movement.
             common.animation_state.idle(common.entity_type, client_tick);
         }
     }
 
-    pub fn move_from_to(
-        &mut self,
-        map: &impl Traversable,
-        path_finder: &mut PathFinder,
-        from: TilePosition,
-        to: TilePosition,
-        starting_timestamp: ClientTick,
-    ) {
-        self.get_common_mut().move_from_to(map, path_finder, from, to, starting_timestamp);
-    }
+    // move_from_to() removed -- sim thread owns entity movement via PathFinder.
 
     #[cfg(feature = "debug")]
     pub fn generate_pathing_mesh(&mut self, device: &Device, queue: &Queue, bindless_support: BindlessSupport, map: &Map) {
