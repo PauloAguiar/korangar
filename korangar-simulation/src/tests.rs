@@ -232,7 +232,7 @@ mod sim_state_tests {
         assert!(result.notifications.is_empty());
 
         // Should NOT forward AddEntity as a raw event
-        assert!(result.forwarded_events.is_empty());
+        assert!(result.ui_effects.is_empty());
     }
 
     #[test]
@@ -412,7 +412,7 @@ mod sim_state_tests {
         assert!(!state.ready);
         assert!(state.collision_data.is_none());
         // ChangeMap should be forwarded (main thread needs it for map loading).
-        assert_eq!(result.forwarded_events.len(), 1);
+        assert_eq!(result.ui_effects.len(), 1);
     }
 
     #[test]
@@ -772,8 +772,8 @@ mod sim_state_tests {
         SimOrchestrator::new(crate::new_shared_game_state(), crate::new_shared_lobby_state())
     }
 
-    fn drain_forwarded(orch: &SimOrchestrator) -> Vec<NetworkEvent> {
-        std::mem::take(&mut orch.shared_game_state().write().unwrap().forwarded_events)
+    fn drain_ui_effects(orch: &SimOrchestrator) -> Vec<crate::UIEffect> {
+        std::mem::take(&mut orch.shared_game_state().write().unwrap().ui_effects)
     }
 
     fn login_connected_event() -> NetworkEvent {
@@ -847,7 +847,7 @@ mod sim_state_tests {
 
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
         // LoginServerConnected is consumed by the sim, not forwarded.
-        assert!(drain_forwarded(&orch).is_empty());
+        assert!(drain_ui_effects(&orch).is_empty());
     }
 
     #[test]
@@ -867,13 +867,13 @@ mod sim_state_tests {
         let mut net = new_mock_net();
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut net);
-        drain_forwarded(&orch);
+        drain_ui_effects(&orch);
 
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
-        assert!(drain_forwarded(&orch).is_empty());
+        assert!(drain_ui_effects(&orch).is_empty());
 
 
     }
@@ -922,7 +922,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![character_list_event()], &mut net);
         enter_map(&mut orch, &mut net);
         assert!(matches!(orch.mode, SimMode::Map(_)));
-        drain_forwarded(&orch);
+        drain_ui_effects(&orch);
 
         // Unexpected map server disconnect returns to lobby.
         orch.pump(vec![], vec![NetworkEvent::MapServerDisconnected {
@@ -954,7 +954,7 @@ mod sim_state_tests {
         let mut orch = new_orch();
         enter_map(&mut orch, &mut net);
         assert!(matches!(orch.mode, SimMode::Map(_)));
-        drain_forwarded(&orch);
+        drain_ui_effects(&orch);
 
         orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
@@ -1527,7 +1527,7 @@ mod sim_state_tests {
 
         // Entity event should be deferred, not forwarded.
         let result = state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
-        assert!(result.forwarded_events.is_empty());
+        assert!(result.ui_effects.is_empty());
         assert!(result.notifications.is_empty());
         assert!(!state.deferred_events.is_empty());
 
@@ -2125,7 +2125,7 @@ mod sim_state_tests {
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::DisconnectFromMapServer)));
 
         // LoggedOut is NOT forwarded and no notifications emitted (early return).
-        assert!(result.forwarded_events.is_empty());
+        assert!(result.ui_effects.is_empty());
         assert!(result.notifications.is_empty());
     }
 
@@ -2181,13 +2181,13 @@ mod sim_state_tests {
         // NO ChangeToLobby notification.
         assert!(!result.notifications.iter().any(|n| matches!(n, crate::SimulationNotification::ChangeToLobby)));
         // Not forwarded either.
-        assert!(result.forwarded_events.is_empty());
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── CharacterServerDisconnected during map mode is forwarded ──
 
     #[test]
-    fn map_char_server_disconnected_is_forwarded() {
+    fn map_char_server_disconnected_is_silently_ignored() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -2196,13 +2196,15 @@ mod sim_state_tests {
             reason: korangar_networking::DisconnectReason::ClosedByClient,
         }], &mut net);
 
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::CharacterServerDisconnected { .. })));
+        // CharacterServerDisconnected during map mode is expected (char->map transition)
+        // and produces no UIEffect.
+        assert!(result.ui_effects.is_empty());
     }
 
-    // ── LoginServerDisconnected during map mode is forwarded ──
+    // ── LoginServerDisconnected during map mode is silently ignored ──
 
     #[test]
-    fn map_login_server_disconnected_is_forwarded() {
+    fn map_login_server_disconnected_is_silently_ignored() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -2211,7 +2213,9 @@ mod sim_state_tests {
             reason: korangar_networking::DisconnectReason::ClosedByClient,
         }], &mut net);
 
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::LoginServerDisconnected { .. })));
+        // LoginServerDisconnected during map mode is expected (char->map transition)
+        // and produces no UIEffect.
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── UpdateEntityDetails updates entity state ──
@@ -2233,7 +2237,7 @@ mod sim_state_tests {
 
         assert_eq!(state.entities[0].details.as_deref(), Some("TestNPC"));
         // Not forwarded.
-        assert!(result.forwarded_events.is_empty());
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── UpdateEntityHealth updates entity state ──
@@ -2269,12 +2273,15 @@ mod sim_state_tests {
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
         state.ground_items.insert(EntityId(99), TilePosition { x: 2, y: 2 });
 
-        state.tick(vec![], vec![NetworkEvent::EntityPickUpItem {
+        let result = state.tick(vec![], vec![NetworkEvent::EntityPickUpItem {
             entity_id: EntityId(42),
             item_entity_id: EntityId(99),
         }], &mut net);
 
-        assert_eq!(state.entities[0].picking_up_item, Some(TilePosition { x: 2, y: 2 }));
+        // Output includes picking_up_item for one frame (main thread sees it).
+        assert_eq!(result.entity_states[0].picking_up_item, Some(TilePosition { x: 2, y: 2 }));
+        // Internal state is cleared after output is produced.
+        assert_eq!(state.entities[0].picking_up_item, None);
     }
 
     // ── PlayerStandUp stops movement ──
@@ -2339,7 +2346,7 @@ mod sim_state_tests {
 
         // No notifications, no forwarded events, no crash.
         assert!(result.notifications.is_empty());
-        assert!(result.forwarded_events.is_empty());
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── PlayerMove with no entities is a no-op ──
@@ -2353,7 +2360,7 @@ mod sim_state_tests {
         let result = state.tick(vec![], vec![player_move_event(0, 0, 3, 3, 1000)], &mut net);
 
         assert!(result.notifications.is_empty());
-        assert!(result.forwarded_events.is_empty());
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── DamageEffect on non-existent entity still forwards ──
@@ -2373,7 +2380,7 @@ mod sim_state_tests {
         }], &mut net);
 
         // DamageEffect is always forwarded.
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::DamageEffect { .. })));
+        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::DamageEffect { .. })));
     }
 
     // ── RemoveGroundItem clears buffered PickUpItem for same entity ──
@@ -2520,12 +2527,12 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        // SkillTree is not handled by map_handler explicitly -- goes to catch-all.
-        let result = state.tick(vec![], vec![NetworkEvent::SkillTree {
-            skill_information: vec![],
+        // ResurrectPlayer is not handled by map_handler explicitly -- goes to catch-all.
+        let result = state.tick(vec![], vec![NetworkEvent::ResurrectPlayer {
+            entity_id: ragnarok_packets::EntityId(999),
         }], &mut net);
 
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::SkillTree { .. })));
+        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::ResurrectPlayer { .. })));
     }
 
     // ── ChatMessage updates shared state and is forwarded ──
@@ -2545,8 +2552,8 @@ mod sim_state_tests {
         assert_eq!(shared.chat_messages.len(), 1);
         assert_eq!(shared.chat_messages[0].text, "Hello world");
 
-        // Also forwarded.
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::ChatMessage { .. })));
+        // No longer forwarded — stored in shared state only.
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── SetFriendList updates shared state ──
@@ -2573,7 +2580,8 @@ mod sim_state_tests {
         assert_eq!(shared.friend_list.len(), 1);
         assert_eq!(shared.friend_list[0].name, "Buddy");
 
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::SetFriendList { .. })));
+        // No longer forwarded — stored in shared state only.
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── FriendAdded pushes to shared state ──
@@ -2710,8 +2718,9 @@ mod sim_state_tests {
         assert_eq!(shared.inventory[0].index, InventoryIndex(10));
         assert_eq!(shared.inventory[0].item_id, ItemId(502));
 
-        // Should be forwarded.
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::IventoryItemAdded { .. })));
+        // UIEffect is emitted so the main thread can load textures.
+        assert_eq!(result.ui_effects.len(), 1);
+        assert!(matches!(result.ui_effects[0], crate::UIEffect::InventoryItemAdded { .. }));
     }
 
     // ── InventoryItemRemoved for equippable item removes entirely ──
@@ -2778,8 +2787,9 @@ mod sim_state_tests {
 
         let shared = state.shared_state.read().unwrap();
         assert!(shared.inventory.is_empty());
-        // Still forwarded.
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::InventoryItemRemoved { .. })));
+        // UIEffect is still emitted so the main thread stays in sync.
+        assert_eq!(result.ui_effects.len(), 1);
+        assert!(matches!(result.ui_effects[0], crate::UIEffect::InventoryItemRemoved { .. }));
     }
 
     // ── UpdateClientTick syncs game timer and is forwarded ──
@@ -2799,7 +2809,7 @@ mod sim_state_tests {
         assert!(state.game_timer.is_synced());
 
         // Should be forwarded.
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::UpdateClientTick { .. })));
+        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::UpdateClientTick { .. })));
     }
 
     // ── ChangeMap clears deferred events ──
@@ -2825,14 +2835,16 @@ mod sim_state_tests {
     // ── SetInventory is forwarded ──
 
     #[test]
-    fn map_set_inventory_is_forwarded() {
+    fn map_set_inventory_forwarded_as_ui_effect() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
         let result = state.tick(vec![], vec![NetworkEvent::SetInventory { items: vec![] }], &mut net);
 
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::SetInventory { .. })));
+        // UIEffect is emitted so the main thread can load item textures.
+        assert_eq!(result.ui_effects.len(), 1);
+        assert!(matches!(result.ui_effects[0], crate::UIEffect::SetInventory { .. }));
     }
 
     // ── AddGroundItem is stored and forwarded ──
@@ -2855,7 +2867,7 @@ mod sim_state_tests {
 
         assert!(state.ground_items.contains_key(&EntityId(77)));
         assert_eq!(*state.ground_items.get(&EntityId(77)).unwrap(), TilePosition { x: 3, y: 3 });
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::AddGroundItem { .. })));
+        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::AddGroundItem { .. })));
     }
 
     // ── RemoveGroundItem is forwarded ──
@@ -2881,7 +2893,7 @@ mod sim_state_tests {
         }], &mut net);
 
         assert!(!state.ground_items.contains_key(&EntityId(77)));
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::RemoveGroundItem { .. })));
+        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::RemoveGroundItem { .. })));
     }
 
     // ── RemoveEntity marks entity as disappearing ──
@@ -2912,7 +2924,7 @@ mod sim_state_tests {
     // ── Multiple inventory events: SetFriendList forwarded ──
 
     #[test]
-    fn map_set_friend_list_is_forwarded() {
+    fn map_set_friend_list_not_forwarded() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -2921,13 +2933,14 @@ mod sim_state_tests {
             friend_list: vec![],
         }], &mut net);
 
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::SetFriendList { .. })));
+        // No longer forwarded — stored in shared state only.
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── FriendAdded is forwarded ──
 
     #[test]
-    fn map_friend_added_is_forwarded() {
+    fn map_friend_added_not_forwarded() {
         use ragnarok_packets::{AccountId, CharacterId, Friend};
 
         let mut net = new_mock_net();
@@ -2938,13 +2951,14 @@ mod sim_state_tests {
             friend: Friend { account_id: AccountId(1), character_id: CharacterId(1), name: "X".to_string() },
         }], &mut net);
 
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::FriendAdded { .. })));
+        // No longer forwarded — stored in shared state only.
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── FriendRemoved is forwarded ──
 
     #[test]
-    fn map_friend_removed_is_forwarded() {
+    fn map_friend_removed_not_forwarded() {
         use ragnarok_packets::{AccountId, CharacterId};
 
         let mut net = new_mock_net();
@@ -2956,13 +2970,14 @@ mod sim_state_tests {
             character_id: CharacterId(1),
         }], &mut net);
 
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::FriendRemoved { .. })));
+        // No longer forwarded — stored in shared state only.
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── ChatMessage is forwarded ──
 
     #[test]
-    fn map_chat_message_is_forwarded() {
+    fn map_chat_message_not_forwarded() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -2972,13 +2987,14 @@ mod sim_state_tests {
             color: korangar_networking::MessageColor::Server,
         }], &mut net);
 
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::ChatMessage { .. })));
+        // No longer forwarded — stored in shared state only.
+        assert!(result.ui_effects.is_empty());
     }
 
     // ── UpdateEquippedPosition is forwarded ──
 
     #[test]
-    fn map_update_equipped_position_is_forwarded() {
+    fn map_update_equipped_position_forwarded_as_ui_effect() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -2988,13 +3004,15 @@ mod sim_state_tests {
             equipped_position: ragnarok_packets::EquipPosition::HEAD_TOP,
         }], &mut net);
 
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::UpdateEquippedPosition { .. })));
+        // UIEffect is emitted so the main thread stays in sync.
+        assert_eq!(result.ui_effects.len(), 1);
+        assert!(matches!(result.ui_effects[0], crate::UIEffect::UpdateEquippedPosition { .. }));
     }
 
     // ── UpdateEquippedPosition on non-existent item is a no-op ──
 
     #[test]
-    fn map_update_equipped_position_missing_item_noop() {
+    fn map_update_equipped_position_missing_item_still_emits_ui_effect() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -3003,13 +3021,14 @@ mod sim_state_tests {
         state.tick(vec![], vec![NetworkEvent::SetInventory { items: vec![] }], &mut net);
 
         // Update non-existent item -- should not crash.
+        // UIEffect is still emitted; the main thread handles the no-op gracefully.
         let result = state.tick(vec![], vec![NetworkEvent::UpdateEquippedPosition {
             index: ragnarok_packets::InventoryIndex(999),
             equipped_position: ragnarok_packets::EquipPosition::HEAD_TOP,
         }], &mut net);
 
-        // Still forwarded.
-        assert!(result.forwarded_events.iter().any(|e| matches!(e, NetworkEvent::UpdateEquippedPosition { .. })));
+        assert_eq!(result.ui_effects.len(), 1);
+        assert!(matches!(result.ui_effects[0], crate::UIEffect::UpdateEquippedPosition { .. }));
     }
 
     // ── UpdateEquippedPosition on regular (non-equippable) item is a no-op ──
@@ -3148,5 +3167,290 @@ mod sim_state_tests {
             reason: korangar_networking::DisconnectReason::ConnectionError,
         }], &mut net);
         assert!(state.deferred_events.is_empty());
+    }
+
+    // ── InitialStats writes to shared state, not forwarded ──
+
+    #[test]
+    fn map_initial_stats_updates_shared_state() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(vec![], vec![NetworkEvent::InitialStats {
+            strength_stat_points_cost: 2,
+            agility_stat_points_cost: 3,
+            vitality_stat_points_cost: 4,
+            intelligence_stat_points_cost: 5,
+            dexterity_stat_points_cost: 6,
+            luck_stat_points_cost: 7,
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.stat_costs.as_ref().unwrap().strength, 2);
+        assert_eq!(shared.stat_costs.as_ref().unwrap().agility, 3);
+        assert_eq!(shared.stat_costs.as_ref().unwrap().vitality, 4);
+        assert_eq!(shared.stat_costs.as_ref().unwrap().intelligence, 5);
+        assert_eq!(shared.stat_costs.as_ref().unwrap().dexterity, 6);
+        assert_eq!(shared.stat_costs.as_ref().unwrap().luck, 7);
+
+        // Not forwarded.
+        assert!(result.ui_effects.is_empty());
+    }
+
+    // ── UpdateStat writes to shared state, not forwarded ──
+
+    #[test]
+    fn map_update_stat_updates_shared_state() {
+        use ragnarok_packets::StatType;
+
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let stat = StatType::Strength(10, 5);
+
+        let result = state.tick(vec![], vec![NetworkEvent::UpdateStat {
+            stat_type: stat,
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.player_stats.len(), 1);
+
+        // Not forwarded.
+        assert!(result.ui_effects.is_empty());
+    }
+
+    // ── SkillTree writes to shared state, not forwarded ──
+
+    #[test]
+    fn map_skill_tree_updates_shared_state() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let skills = vec![ragnarok_packets::SkillInformation {
+            skill_id: ragnarok_packets::SkillId(1),
+            skill_type: ragnarok_packets::SkillType::Passive,
+            skill_level: ragnarok_packets::SkillLevel(3),
+            spell_point_cost: 10,
+            attack_range: ragnarok_packets::AttackRange(5),
+            skill_name: "TestSkill".to_string(),
+            upgradable: 1,
+        }];
+
+        let result = state.tick(vec![], vec![NetworkEvent::SkillTree {
+            skill_information: skills,
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.skill_tree.len(), 1);
+        assert_eq!(shared.skill_tree[0].skill_id, ragnarok_packets::SkillId(1));
+        assert_eq!(shared.skill_tree[0].skill_name, "TestSkill");
+
+        // Not forwarded.
+        assert!(result.ui_effects.is_empty());
+    }
+
+    // ── UpdateSkill writes to shared state, not forwarded ──
+
+    #[test]
+    fn map_update_skill_updates_shared_state() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(vec![], vec![NetworkEvent::UpdateSkill {
+            skill_id: ragnarok_packets::SkillId(42),
+            skill_level: ragnarok_packets::SkillLevel(5),
+            spell_point_cost: 15,
+            attack_range: ragnarok_packets::AttackRange(3),
+            upgradable: true,
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.skill_updates.len(), 1);
+        assert_eq!(shared.skill_updates[0].skill_id, ragnarok_packets::SkillId(42));
+        assert_eq!(shared.skill_updates[0].skill_level, ragnarok_packets::SkillLevel(5));
+        assert!(shared.skill_updates[0].upgradable);
+
+        // Not forwarded.
+        assert!(result.ui_effects.is_empty());
+    }
+
+    // ── RemoveSkill writes to shared state, not forwarded ──
+
+    #[test]
+    fn map_remove_skill_updates_shared_state() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(vec![], vec![NetworkEvent::RemoveSkill {
+            skill_id: ragnarok_packets::SkillId(99),
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.removed_skills.len(), 1);
+        assert_eq!(shared.removed_skills[0], ragnarok_packets::SkillId(99));
+
+        // Not forwarded.
+        assert!(result.ui_effects.is_empty());
+    }
+
+    // ── ChangeJob updates entity job_id and is forwarded ──
+
+    #[test]
+    fn map_change_job_updates_entity_job_id() {
+        use ragnarok_packets::AccountId;
+
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        // Add entity with job_id=JobId(1). Use EntityId(42) so account_id(42) matches.
+        let mut evt = add_entity_event(EntityId(42), 1, 1, 150);
+        if let NetworkEvent::AddEntity { ref mut entity_data } = evt {
+            entity_data.job_id = JobId(1);
+        }
+        state.tick(vec![], vec![evt], &mut net);
+        assert_eq!(state.entities[0].job_id, JobId(1));
+
+        // Send ChangeJob for AccountId(42) → JobId(2).
+        let result = state.tick(vec![], vec![NetworkEvent::ChangeJob {
+            account_id: AccountId(42),
+            job_id: JobId(2),
+        }], &mut net);
+
+        // Entity's job_id should be updated in entity_states output.
+        let ent = result.entity_states.iter().find(|e| e.entity_id == EntityId(42));
+        assert!(ent.is_some());
+        assert_eq!(ent.unwrap().job_id, JobId(2));
+
+        // ChangeJob must still be forwarded (model reload needs async_loader).
+        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::ChangeJob { .. })));
+    }
+
+    // ── ChangeHair updates entity head and is forwarded ──
+
+    #[test]
+    fn map_change_hair_updates_entity_head() {
+        use ragnarok_packets::AccountId;
+
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        // Add entity with head=1 (default from add_entity_event).
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
+        assert_eq!(state.entities[0].head, 1);
+
+        // Send ChangeHair for AccountId(42) → hair_id 5.
+        let result = state.tick(vec![], vec![NetworkEvent::ChangeHair {
+            account_id: AccountId(42),
+            hair_id: 5,
+        }], &mut net);
+
+        // Entity's head should be updated in entity_states output.
+        let ent = result.entity_states.iter().find(|e| e.entity_id == EntityId(42));
+        assert!(ent.is_some());
+        assert_eq!(ent.unwrap().head, 5);
+
+        // ChangeHair must still be forwarded (animation data reload needs async_loader).
+        assert!(result.ui_effects.iter().any(|e| matches!(e, crate::UIEffect::ChangeHair { .. })));
+    }
+
+    // ── Disappearing entity with Died reason: visible one frame then removed ──
+
+    #[test]
+    fn map_disappearing_entity_in_output_then_removed() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
+
+        // First tick: RemoveEntity with Died reason.
+        let result = state.tick(vec![], vec![NetworkEvent::RemoveEntity {
+            entity_id: EntityId(42),
+            reason: ragnarok_packets::DisappearanceReason::Died,
+        }], &mut net);
+
+        // Entity appears in entity_states with disappearing=Some(Died).
+        let ent = result.entity_states.iter().find(|e| e.entity_id == EntityId(42));
+        assert!(ent.is_some());
+        assert!(matches!(
+            ent.unwrap().disappearing,
+            Some(crate::entity_state::DisappearanceState::Died)
+        ));
+
+        // Second tick: no events, entity should be gone from entity_states.
+        let result2 = state.tick(vec![], vec![], &mut net);
+        let ent2 = result2.entity_states.iter().find(|e| e.entity_id == EntityId(42));
+        assert!(ent2.is_none());
+    }
+
+    // ── Disappearing entity with OutOfSight reason: Vanished state ──
+
+    #[test]
+    fn map_disappearing_vanished_entity() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
+
+        // RemoveEntity with OutOfSight reason.
+        let result = state.tick(vec![], vec![NetworkEvent::RemoveEntity {
+            entity_id: EntityId(42),
+            reason: ragnarok_packets::DisappearanceReason::OutOfSight,
+        }], &mut net);
+
+        // Entity appears with disappearing=Some(Vanished).
+        let ent = result.entity_states.iter().find(|e| e.entity_id == EntityId(42));
+        assert!(ent.is_some());
+        assert!(matches!(
+            ent.unwrap().disappearing,
+            Some(crate::entity_state::DisappearanceState::Vanished)
+        ));
+
+        // Second tick: entity gone.
+        let result2 = state.tick(vec![], vec![], &mut net);
+        let ent2 = result2.entity_states.iter().find(|e| e.entity_id == EntityId(42));
+        assert!(ent2.is_none());
+    }
+
+    // ── ChatMessage accumulates in shared state, not forwarded ──
+
+    #[test]
+    fn map_chat_message_accumulates_in_shared_state() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Send two ChatMessage events in one tick.
+        let result = state.tick(vec![], vec![
+            NetworkEvent::ChatMessage {
+                text: "First message".to_string(),
+                color: korangar_networking::MessageColor::Broadcast,
+            },
+            NetworkEvent::ChatMessage {
+                text: "Second message".to_string(),
+                color: korangar_networking::MessageColor::Server,
+            },
+        ], &mut net);
+
+        // Both messages in shared_state.chat_messages, in order.
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.chat_messages.len(), 2);
+        assert_eq!(shared.chat_messages[0].text, "First message");
+        assert_eq!(shared.chat_messages[1].text, "Second message");
+
+        // ChatMessage events are NOT forwarded.
+        assert!(result.ui_effects.is_empty());
     }
 }

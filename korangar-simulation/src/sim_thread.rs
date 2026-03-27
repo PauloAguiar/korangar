@@ -64,47 +64,7 @@ pub enum SimThreadCommand {
     Shutdown,
 }
 
-/// Results produced by the simulation thread, read by the main thread.
-#[derive(Debug)]
-pub struct SimThreadOutput {
-    /// Updated entity states after simulation tick.
-    pub entity_states: Vec<SimEntityState>,
-    /// Client tick at which this output was produced.
-    pub tick: u32,
-    /// True when the sim thread has processed a MapReady command and has
-    /// valid collision data + entity state. False after ClearEntities
-    /// until the next MapReady.
-    pub ready: bool,
-    /// Network events drained from the networking system this tick.
-    /// The main thread processes these instead of calling get_events()
-    /// directly.
-    pub network_events: Vec<NetworkEvent>,
-    /// Whether the map server connection is active. Used by the main thread
-    /// to decide whether a character server disconnect should return to login.
-    pub is_map_server_connected: bool,
-    /// The entity currently targeted by a buffered action (attack/pickup).
-    /// Used by the main thread for rendering the target indicator.
-    pub buffered_target: Option<EntityId>,
-    /// Notifications for the main thread (entity created, effects, etc.).
-    /// Accumulated like network_events -- taken with mem::take on read.
-    pub notifications: Vec<crate::notification::SimulationNotification>,
-}
-
 // SimEntityState is defined in entity_state.rs and used directly as shared output.
-
-impl Default for SimThreadOutput {
-    fn default() -> Self {
-        Self {
-            entity_states: Vec::new(),
-            tick: 0,
-            ready: false,
-            network_events: Vec::new(),
-            is_map_server_connected: false,
-            buffered_target: None,
-            notifications: Vec::new(),
-        }
-    }
-}
 
 /// Handle to the simulation thread. Owned by the main thread.
 pub struct SimThreadHandle {
@@ -164,19 +124,11 @@ impl SimThreadHandle {
         let _ = self.command_sender.send(command);
     }
 
-    /// Read the latest game (map) output from shared state.
-    /// Queues (forwarded_events, notifications) are drained.
-    pub fn read_output(&self) -> SimThreadOutput {
-        let mut shared = self.shared_game_state.write().unwrap();
-        SimThreadOutput {
-            entity_states: shared.entity_states.clone(),
-            tick: shared.tick,
-            ready: shared.ready,
-            network_events: std::mem::take(&mut shared.forwarded_events),
-            is_map_server_connected: shared.is_map_server_connected,
-            buffered_target: shared.buffered_target,
-            notifications: std::mem::take(&mut shared.notifications),
-        }
+    /// Lock shared game state for reading. Takes a write lock to allow
+    /// draining one-shot fields (ui_effects, notifications, etc.).
+    /// The caller reads what it needs and the lock is released on drop.
+    pub fn lock_game_state(&self) -> std::sync::RwLockWriteGuard<'_, crate::shared_state::SharedGameState> {
+        self.shared_game_state.write().unwrap()
     }
 
     /// Read and drain lobby notifications.

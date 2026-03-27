@@ -12,6 +12,7 @@ use crate::notification::SimulationNotification;
 use crate::pathing::PathFinder;
 use crate::shared_state::SharedGameStateHandle;
 use crate::sim_thread::BufferedAction;
+use crate::ui_effect::UIEffect;
 
 /// Result of a single simulation tick.
 #[derive(Debug)]
@@ -20,8 +21,8 @@ pub struct SimTickResult {
     pub entity_states: Vec<SimEntityState>,
     /// Whether the simulation has valid data (post-MapReady).
     pub ready: bool,
-    /// Network events to forward to the main thread (not consumed by sim).
-    pub forwarded_events: Vec<NetworkEvent>,
+    /// UI effects for the main thread (particles, dialogs, map changes, etc.).
+    pub ui_effects: Vec<UIEffect>,
     /// Notifications for the main thread.
     pub notifications: Vec<SimulationNotification>,
     /// Current buffered action target (for UI rendering).
@@ -153,11 +154,11 @@ impl SimulationState {
         }
     }
 
-    /// Process map network events. Returns (notifications, forwarded events, outgoing commands).
+    /// Process map network events. Returns (notifications, ui_effects).
     /// Only called in Map mode -- login/character events never reach here.
-    pub fn process_network_events(&mut self, events: Vec<NetworkEvent>, net: &mut impl crate::network_command::NetworkSender) -> (Vec<SimulationNotification>, Vec<NetworkEvent>) {
+    pub fn process_network_events(&mut self, events: Vec<NetworkEvent>, net: &mut impl crate::network_command::NetworkSender) -> (Vec<SimulationNotification>, Vec<UIEffect>) {
         let mut notifications = Vec::new();
-        let mut forwarded = Vec::new();
+        let mut ui_effects = Vec::new();
 
         let mut all_events = std::mem::take(&mut self.deferred_events);
         all_events.extend(events);
@@ -166,15 +167,15 @@ impl SimulationState {
             // Timer sync is always processed.
             if let NetworkEvent::UpdateClientTick { client_tick, received_at } = &event {
                 self.game_timer.set_client_tick(*client_tick, *received_at);
-                forwarded.push(event);
+                ui_effects.push(UIEffect::UpdateClientTick { client_tick: *client_tick, received_at: *received_at });
                 continue;
             }
 
             // Dispatch to map handler (entity simulation, inventory, etc.)
-            self.process_map_event(event, &mut notifications, &mut forwarded, net);
+            self.process_map_event(event, &mut notifications, &mut ui_effects, net);
         }
 
-        (notifications, forwarded)
+        (notifications, ui_effects)
     }
 
     /// Run one simulation update: advance tick, update entities, check buffered actions.
@@ -239,10 +240,12 @@ impl SimulationState {
             })
             .collect();
 
-        // Remove entities that were marked as disappearing. The output above
-        // already included them so the main thread can see them for one frame
-        // (to trigger death/fade animations).
+        // Clear transient fields after they've been included in the output.
+        // The main thread sees them for one frame to trigger animations.
         self.entities.retain(|e| e.disappearing.is_none());
+        for entity in &mut self.entities {
+            entity.picking_up_item = None;
+        }
 
         states
     }
@@ -255,7 +258,7 @@ impl SimulationState {
         net: &mut impl crate::network_command::NetworkSender,
     ) -> SimTickResult {
         self.process_commands(commands.into_iter(), net);
-        let (notifications, forwarded_events) = self.process_network_events(network_events, net);
+        let (notifications, ui_effects) = self.process_network_events(network_events, net);
         let entity_states = self.update(net);
 
         let buffered_target = self.buffered_action.as_ref().map(|a| match a {
@@ -266,7 +269,7 @@ impl SimulationState {
         SimTickResult {
             entity_states,
             ready: self.ready,
-            forwarded_events,
+            ui_effects,
             notifications,
             buffered_target,
         }

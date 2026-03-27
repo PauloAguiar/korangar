@@ -26,15 +26,17 @@ impl Inventory {
 
     pub fn add_item(&mut self, async_loader: &AsyncLoader, item: InventoryItem<NoMetadata>) {
         if let Some(found_item) = self.items.iter_mut().find(|inventory_item| inventory_item.index == item.index) {
-            let InventoryItemDetails::Regular { amount, .. } = &mut found_item.details else {
-                panic!();
-            };
-
-            let InventoryItemDetails::Regular { amount: added_amount, .. } = item.details else {
-                panic!();
-            };
-
-            *amount += added_amount;
+            // Stack regular items by adding amounts.
+            if let (
+                InventoryItemDetails::Regular { amount, .. },
+                InventoryItemDetails::Regular { amount: added_amount, .. },
+            ) = (&mut found_item.details, &item.details)
+            {
+                *amount += added_amount;
+            } else {
+                // Item type changed (e.g., equippable replacing regular) -- replace entirely.
+                *found_item = async_loader.request_inventory_item_metadata_load(item);
+            }
         } else {
             let item = async_loader.request_inventory_item_metadata_load(item);
 

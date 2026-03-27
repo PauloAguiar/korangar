@@ -147,7 +147,7 @@ impl SimOrchestrator {
                     shared.ready = result.ready;
                     shared.tick = state.current_tick.0;
                     shared.buffered_target = result.buffered_target;
-                    shared.forwarded_events.extend(result.forwarded_events);
+                    shared.ui_effects.extend(result.ui_effects);
                     shared.notifications.extend(result.notifications);
                 }
 
