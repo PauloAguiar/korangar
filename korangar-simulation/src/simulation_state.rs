@@ -11,13 +11,13 @@ use crate::network_command::NetworkCommand;
 use crate::notification::SimulationNotification;
 use crate::pathing::PathFinder;
 use crate::shared_state::SharedGameStateHandle;
-use crate::sim_thread::{BufferedAction, SimEntityOutput};
+use crate::sim_thread::BufferedAction;
 
 /// Result of a single simulation tick.
 #[derive(Debug)]
 pub struct SimTickResult {
     /// Updated entity states.
-    pub entity_states: Vec<SimEntityOutput>,
+    pub entity_states: Vec<SimEntityState>,
     /// Whether the simulation has valid data (post-MapReady).
     pub ready: bool,
     /// Network events to forward to the main thread (not consumed by sim).
@@ -178,7 +178,7 @@ impl SimulationState {
     }
 
     /// Run one simulation update: advance tick, update entities, check buffered actions.
-    pub fn update(&mut self, net: &mut impl crate::network_command::NetworkSender) -> Vec<SimEntityOutput> {
+    pub fn update(&mut self, net: &mut impl crate::network_command::NetworkSender) -> Vec<SimEntityState> {
 
         if self.game_timer.is_synced() {
             self.current_tick = self.game_timer.get_client_tick();
@@ -220,14 +220,29 @@ impl SimulationState {
 
         let states: Vec<_> = self.entities
             .iter()
-            .map(|e| SimEntityOutput {
+            .map(|e| SimEntityState {
                 entity_id: e.entity_id,
                 position: e.position,
                 tile_position: e.tile_position,
                 direction: e.direction,
                 idle: e.movement.is_none(),
+                movement: None,
+                movement_speed: e.movement_speed,
+                job_id: e.job_id,
+                head: e.head,
+                sex: e.sex,
+                details: e.details.clone(),
+                health_points: e.health_points,
+                maximum_health_points: e.maximum_health_points,
+                disappearing: e.disappearing.clone(),
+                picking_up_item: e.picking_up_item,
             })
             .collect();
+
+        // Remove entities that were marked as disappearing. The output above
+        // already included them so the main thread can see them for one frame
+        // (to trigger death/fade animations).
+        self.entities.retain(|e| e.disappearing.is_none());
 
         states
     }

@@ -180,6 +180,14 @@ impl SimulationState {
                             movement: None,
                             idle: true,
                             movement_speed: entity_data.movement_speed as usize,
+                            job_id: entity_data.job_id,
+                            head: entity_data.head,
+                            sex: entity_data.sex,
+                            details: None,
+                            health_points: entity_data.health_points as i64,
+                            maximum_health_points: entity_data.maximum_health_points as i64,
+                            disappearing: None,
+                            picking_up_item: None,
                         };
                         if let Some(dest) = &entity_data.destination {
                             new_entity.move_from_to(
@@ -192,10 +200,17 @@ impl SimulationState {
                         }
                         self.entities.push(new_entity);
                     }
-                    notifications.push(SimulationNotification::EntityCreated { entity_data });
                 }
                 NetworkEvent::RemoveEntity { entity_id, reason } => {
-                    self.entities.retain(|e| e.entity_id != entity_id);
+                    // Mark as disappearing instead of removing -- the main thread
+                    // needs to see the entity for one more frame to trigger death/fade.
+                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                        entity.disappearing = Some(if reason == ragnarok_packets::DisappearanceReason::Died {
+                            crate::entity_state::DisappearanceState::Died
+                        } else {
+                            crate::entity_state::DisappearanceState::Vanished
+                        });
+                    }
                     let targets_removed = self.buffered_action.as_ref().is_some_and(|a| match a {
                         BufferedAction::AttackEntity { entity_id: id } => *id == entity_id,
                         BufferedAction::PickUpItem { entity_id: id } => *id == entity_id,
@@ -203,7 +218,6 @@ impl SimulationState {
                     if targets_removed {
                         self.buffered_action = None;
                     }
-                    notifications.push(SimulationNotification::EntityRemoved { entity_id, reason });
                 }
                 NetworkEvent::EntityMove { entity_id, origin, destination, starting_timestamp } => {
                     if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
@@ -232,20 +246,25 @@ impl SimulationState {
                         entity.movement = None;
                         entity.idle = true;
                     }
-                    notifications.push(SimulationNotification::EntityStoodUp { entity_id });
                 }
                 NetworkEvent::UpdateEntityDetails { entity_id, name } => {
-                    notifications.push(SimulationNotification::EntityDetailsUpdated { entity_id, name });
+                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                        entity.details = Some(name);
+                    }
                 }
                 NetworkEvent::UpdateEntityHealth { entity_id, health_points, maximum_health_points } => {
-                    notifications.push(SimulationNotification::EntityHealthUpdated {
-                        entity_id, health_points, maximum_health_points,
-                    });
+                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                        entity.health_points = health_points as i64;
+                        entity.maximum_health_points = maximum_health_points as i64;
+                    }
                 }
                 NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
-                    notifications.push(SimulationNotification::EntityPickedUpItem {
-                        entity_id, item_entity_id,
-                    });
+                    // Store the item's tile position on the entity for pickup animation.
+                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                        if let Some(&item_pos) = self.ground_items.get(&item_entity_id) {
+                            entity.picking_up_item = Some(item_pos);
+                        }
+                    }
                 }
                 NetworkEvent::AddGroundItem { entity_id, position, .. } => {
                     self.ground_items.insert(entity_id, position);

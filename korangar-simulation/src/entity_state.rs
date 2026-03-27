@@ -1,26 +1,49 @@
 use cgmath::{EuclideanSpace, Point3, Vector2, VectorSpace};
-use ragnarok_packets::{ClientTick, Direction, EntityId, TilePosition};
+use ragnarok_packets::{ClientTick, Direction, EntityId, JobId, Sex, TilePosition};
 
 use crate::pathing::{PathFinder, Traversable};
 
 /// Lightweight entity state for the simulation thread.
 ///
-/// This mirrors the movement/position data from `Common` in the korangar crate
-/// but contains no GPU resources (textures, animation data, meshes).
-/// The simulation thread advances these states each tick, then the main thread
-/// syncs the results back to the full Entity objects.
+/// Contains all gameplay-relevant data for an entity. No GPU resources.
+/// The simulation thread advances these states each tick. The main thread
+/// reads them from SharedGameState to render, lazily loading GPU resources
+/// on first encounter.
 #[derive(Debug, Clone)]
 pub struct SimEntityState {
     pub entity_id: EntityId,
     pub position: Point3<f32>,
     pub tile_position: TilePosition,
     pub direction: Direction,
-    /// Active movement steps with arrival timestamps (mirrors Common::active_movement).
+    /// Active movement steps with arrival timestamps.
     pub movement: Option<SimMovement>,
     /// True if the entity has no active movement.
     pub idle: bool,
-    /// Movement speed (from entity Common). Needed for path step timing.
+    /// Movement speed. Needed for path step timing.
     pub movement_speed: usize,
+    /// Appearance data (needed for model/texture loading).
+    pub job_id: JobId,
+    pub head: u16,
+    pub sex: Sex,
+    /// Entity name (set by UpdateEntityDetails).
+    pub details: Option<String>,
+    /// Health state.
+    pub health_points: i64,
+    pub maximum_health_points: i64,
+    /// Disappearance reason (Some if entity should fade out/die).
+    pub disappearing: Option<DisappearanceState>,
+    /// Transient: entity is picking up this item (for pickup animation).
+    /// Cleared after one frame.
+    pub picking_up_item: Option<TilePosition>,
+}
+
+/// How an entity is disappearing.
+#[derive(Debug, Clone)]
+pub enum DisappearanceState {
+    /// Entity died -- play death animation, then remove.
+    Died,
+    /// Entity vanished (out of sight, teleported, etc.) -- fade out.
+    Vanished,
 }
 
 /// Active movement on the simulation thread.
@@ -173,6 +196,14 @@ mod tests {
             movement: None,
             idle: true,
             movement_speed: 150,
+            job_id: JobId(0),
+            head: 0,
+            sex: Sex::Male,
+            details: None,
+            health_points: 0,
+            maximum_health_points: 0,
+            disappearing: None,
+            picking_up_item: None,
         };
 
         entity.update(&mock_get_pos, ClientTick(1000));
@@ -194,6 +225,14 @@ mod tests {
             idle: false,
             movement_speed: 150,
             direction: Direction::South,
+            job_id: JobId(0),
+            head: 0,
+            sex: Sex::Male,
+            details: None,
+            health_points: 0,
+            maximum_health_points: 0,
+            disappearing: None,
+            picking_up_item: None,
         };
 
         // Halfway through step (tick 200 = halfway between 100 and 300)
@@ -217,6 +256,14 @@ mod tests {
             idle: false,
             movement_speed: 150,
             direction: Direction::South,
+            job_id: JobId(0),
+            head: 0,
+            sex: Sex::Male,
+            details: None,
+            health_points: 0,
+            maximum_health_points: 0,
+            disappearing: None,
+            picking_up_item: None,
         };
 
         // Past end of movement
@@ -244,6 +291,14 @@ mod tests {
             idle: false,
             movement_speed: 150,
             direction: Direction::South,
+            job_id: JobId(0),
+            head: 0,
+            sex: Sex::Male,
+            details: None,
+            health_points: 0,
+            maximum_health_points: 0,
+            disappearing: None,
+            picking_up_item: None,
         };
 
         // Past first step, during second step

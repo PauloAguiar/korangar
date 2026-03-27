@@ -3,8 +3,9 @@ use std::sync::{Arc, RwLock};
 use korangar_networking::{InventoryItem, MessageColor, NetworkEvent, NoMetadata};
 use ragnarok_packets::{EntityId, Friend};
 
+use crate::entity_state::SimEntityState;
 use crate::notification::SimulationNotification;
-use crate::sim_thread::{LobbyState, SimEntityOutput};
+use crate::orchestrator::LobbyState;
 
 /// A chat message with text and color.
 #[derive(Debug, Clone)]
@@ -46,7 +47,7 @@ pub fn new_shared_lobby_state() -> SharedLobbyStateHandle {
 /// read by the main thread to render the game world and UI.
 pub struct SharedGameState {
     // ── Simulation output ──────────────────────────────────
-    pub entity_states: Vec<SimEntityOutput>,
+    pub entity_states: Vec<SimEntityState>,
     pub ready: bool,
     pub tick: u32,
     pub buffered_target: Option<EntityId>,

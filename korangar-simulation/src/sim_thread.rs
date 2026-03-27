@@ -3,14 +3,14 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cgmath::Point3;
 use korangar_networking::{NetworkEvent, NetworkEventBuffer, NetworkingSystem};
 use ragnarok_packets::handler::PacketCallback;
-use ragnarok_packets::{ClientTick, Direction, EntityId, TilePosition};
+use ragnarok_packets::{ClientTick, EntityId};
 
 use crate::collision::MapCollisionData;
 use crate::entity_state::SimEntityState;
 use crate::network_command::NetworkCommand;
+use crate::orchestrator::{LobbyState, SimOrchestrator};
 
 /// Buffered actions the sim thread executes when the player stops moving.
 #[derive(Debug, Clone, Copy)]
@@ -68,7 +68,7 @@ pub enum SimThreadCommand {
 #[derive(Debug)]
 pub struct SimThreadOutput {
     /// Updated entity states after simulation tick.
-    pub entity_states: Vec<SimEntityOutput>,
+    pub entity_states: Vec<SimEntityState>,
     /// Client tick at which this output was produced.
     pub tick: u32,
     /// True when the sim thread has processed a MapReady command and has
@@ -90,16 +90,7 @@ pub struct SimThreadOutput {
     pub notifications: Vec<crate::notification::SimulationNotification>,
 }
 
-/// Per-entity output from the simulation thread.
-#[derive(Debug, Clone)]
-pub struct SimEntityOutput {
-    pub entity_id: EntityId,
-    pub position: Point3<f32>,
-    pub tile_position: TilePosition,
-    pub direction: Direction,
-    /// True if the entity has no active movement.
-    pub idle: bool,
-}
+// SimEntityState is defined in entity_state.rs and used directly as shared output.
 
 impl Default for SimThreadOutput {
     fn default() -> Self {
@@ -211,321 +202,6 @@ impl SimThreadHandle {
 impl Drop for SimThreadHandle {
     fn drop(&mut self) {
         self.shutdown();
-    }
-}
-
-/// Connection lifecycle states before entering the map.
-/// Each state holds the data relevant to that phase.
-#[derive(Clone)]
-pub enum LobbyState {
-    /// Nothing connected. Waiting for user to click login.
-    Disconnected,
-    /// Connected to the login server. Server list available.
-    LoginServer {
-        login_data: korangar_networking::LoginServerLoginData,
-        character_servers: Vec<ragnarok_packets::CharacterServerInformation>,
-    },
-    /// Connected to the character server. Character list available.
-    CharacterServer {
-        login_data: korangar_networking::LoginServerLoginData,
-        characters: Vec<ragnarok_packets::CharacterInformation>,
-        normal_slot_count: usize,
-    },
-}
-
-/// Top-level mode the sim thread operates in.
-pub enum SimMode {
-    /// Login/character selection. Purely reactive, no simulation ticks.
-    /// The sub-state tracks which server we're connected to.
-    Lobby(LobbyState),
-    /// In-game on a map. Full simulation with entities, movement, collision.
-    Map(crate::simulation_state::SimulationState),
-}
-
-/// Orchestrates mode switching and event routing. Owns the current mode
-/// and shared state. The real thread calls `pump()` each iteration;
-/// tests call it directly for deterministic control.
-/// Saved connection credentials for reconnecting to character server after
-/// logout.
-#[derive(Clone)]
-pub struct SavedConnection {
-    pub packet_version: korangar_networking::SupportedPacketVersion,
-    pub login_data: korangar_networking::LoginServerLoginData,
-    pub character_server: ragnarok_packets::CharacterServerInformation,
-}
-
-pub struct SimOrchestrator {
-    pub mode: SimMode,
-    shared_game_state: crate::shared_state::SharedGameStateHandle,
-    shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
-    /// Saved from the last successful login, used to reconnect on logout.
-    pub saved_connection: Option<SavedConnection>,
-}
-
-impl SimOrchestrator {
-    pub fn new(
-        shared_game_state: crate::shared_state::SharedGameStateHandle,
-        shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
-    ) -> Self {
-        Self {
-            mode: SimMode::Lobby(LobbyState::Disconnected),
-            shared_game_state,
-            shared_lobby_state,
-            saved_connection: None,
-        }
-    }
-
-    pub fn shared_game_state(&self) -> &crate::shared_state::SharedGameStateHandle {
-        &self.shared_game_state
-    }
-
-    pub fn shared_lobby_state(&self) -> &crate::shared_state::SharedLobbyStateHandle {
-        &self.shared_lobby_state
-    }
-
-    /// Execute one iteration: process events, update state, write to shared
-    /// state. Returns only outgoing network commands (packets to send to
-    /// the server). Everything else is written to SharedGameState for the
-    /// main thread to read.
-    pub fn pump(
-        &mut self,
-        commands: Vec<SimThreadCommand>,
-        network_events: Vec<NetworkEvent>,
-        net: &mut impl crate::network_command::NetworkSender,
-    ) {
-        match &mut self.mode {
-            SimMode::Lobby(lobby_state) => {
-                use crate::notification::SimulationNotification;
-                let mut transition_to_map = false;
-
-                let mut lobby_shared = self.shared_lobby_state.write().unwrap();
-
-                // Process commands -- Network commands must be executed in all modes.
-                for cmd in commands {
-                    if let SimThreadCommand::Network(net_cmd) = cmd {
-                        // Save connection data for reconnecting after logout.
-                        if let crate::NetworkCommand::ConnectToCharacterServer {
-                            packet_version,
-                            login_data,
-                            server,
-                        } = &net_cmd
-                        {
-                            self.saved_connection = Some(SavedConnection {
-                                packet_version: *packet_version,
-                                login_data: *login_data,
-                                character_server: server.clone(),
-                            });
-                        }
-                        net.send(net_cmd);
-                    }
-                }
-
-                for event in network_events {
-                    match event {
-                        NetworkEvent::LoginServerConnected {
-                            login_data,
-                            character_servers,
-                        } => {
-                            *lobby_state = LobbyState::LoginServer {
-                                login_data,
-                                character_servers,
-                            };
-                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
-                        }
-                        NetworkEvent::LoginServerConnectionFailed { message, .. } => {
-                            *lobby_state = LobbyState::Disconnected;
-                            lobby_shared.notifications.push(SimulationNotification::ShowError {
-                                message: message.to_owned(),
-                            });
-                        }
-                        NetworkEvent::LoginServerDisconnected { reason } => {
-                            if reason != korangar_networking::DisconnectReason::ClosedByClient {
-                                *lobby_state = LobbyState::Disconnected;
-                                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
-                            }
-                        }
-                        NetworkEvent::CharacterServerConnected { normal_slot_count } => {
-                            // Get login_data from either LoginServer state (normal flow)
-                            // or saved_connection (reconnect after game logout).
-                            let login_data = match std::mem::replace(lobby_state, LobbyState::Disconnected) {
-                                LobbyState::LoginServer { login_data, .. } => login_data,
-                                other => {
-                                    *lobby_state = other;
-                                    // Reconnect after logout: use saved credentials.
-                                    if let Some(conn) = &self.saved_connection {
-                                        conn.login_data
-                                    } else {
-                                        continue;
-                                    }
-                                }
-                            };
-                            *lobby_state = LobbyState::CharacterServer {
-                                login_data,
-                                characters: Vec::new(),
-                                normal_slot_count: normal_slot_count as usize,
-                            };
-                            // The sim thread requests the character list itself.
-                            // Don't emit LobbyStateChanged yet -- wait for CharacterList
-                            // to arrive so the UI opens with characters already populated
-                            // (avoids a visible flicker of an empty selection screen).
-                            net.send(crate::network_command::NetworkCommand::RequestCharacterList);
-                        }
-                        NetworkEvent::CharacterServerConnectionFailed { message, .. } => {
-                            *lobby_state = LobbyState::Disconnected;
-                            lobby_shared.notifications.push(SimulationNotification::ShowError {
-                                message: message.to_owned(),
-                            });
-                        }
-                        NetworkEvent::CharacterServerDisconnected { reason } => {
-                            *lobby_state = LobbyState::Disconnected;
-                            if reason == korangar_networking::DisconnectReason::ClosedByClient {
-                                // Intentional disconnect (user clicked Back on char screen).
-                                // Disconnect from login server too and show login screen.
-                                net.send(crate::network_command::NetworkCommand::DisconnectFromLoginServer);
-                                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
-                            } else {
-                                lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
-                            }
-                        }
-                        NetworkEvent::AccountId { .. } => {
-                            // Ignored.
-                        }
-                        NetworkEvent::CharacterList { characters } => {
-                            if let LobbyState::CharacterServer { characters: chars, .. } = lobby_state {
-                                *chars = characters;
-                            }
-                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
-                        }
-                        NetworkEvent::CharacterCreated { character_information } => {
-                            if let LobbyState::CharacterServer { characters, .. } = lobby_state {
-                                characters.push(character_information);
-                            }
-                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
-                        }
-                        NetworkEvent::CharacterCreationFailed { message, .. } => {
-                            lobby_shared.notifications.push(SimulationNotification::ShowError {
-                                message: message.to_owned(),
-                            });
-                        }
-                        NetworkEvent::CharacterSelectionFailed { message, .. } => {
-                            lobby_shared.notifications.push(SimulationNotification::ShowError {
-                                message: message.to_owned(),
-                            });
-                        }
-                        NetworkEvent::CharacterDeleted => {
-                            // TODO: Track which character is being deleted in LobbyState
-                            // and remove it here. For now just notify the UI.
-                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
-                        }
-                        NetworkEvent::CharacterDeletionFailed { message, .. } => {
-                            lobby_shared.notifications.push(SimulationNotification::ShowError {
-                                message: message.to_owned(),
-                            });
-                        }
-                        NetworkEvent::CharacterSlotSwitched => {
-                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
-                        }
-                        NetworkEvent::CharacterSlotSwitchFailed => {
-                            lobby_shared.notifications.push(SimulationNotification::LobbyStateChanged);
-                        }
-                        NetworkEvent::CharacterSelected {
-                            login_data: char_login_data,
-                        } => {
-                            if let LobbyState::CharacterServer {
-                                login_data: login_server_data,
-                                characters,
-                                ..
-                            } = lobby_state
-                            {
-                                let login_server_data = *login_server_data;
-                                net.send(crate::network_command::NetworkCommand::DisconnectFromCharacterServer);
-                                net.send(crate::network_command::NetworkCommand::ConnectToMapServer {
-                                    packet_version: korangar_networking::SupportedPacketVersion::_20220406,
-                                    login_server_login_data: login_server_data,
-                                    character_server_login_data: char_login_data,
-                                });
-                                net.send(crate::network_command::NetworkCommand::RequestClientTick);
-
-                                if let Some(char_info) = characters.iter().find(|c| c.character_id == char_login_data.character_id).cloned() {
-                                    lobby_shared.notifications.push(SimulationNotification::ChangeToMap {
-                                        login_data: char_login_data,
-                                        character_information: char_info,
-                                        login_server_login_data: login_server_data,
-                                    });
-                                }
-
-                                transition_to_map = true;
-                            }
-                        }
-                        // Timer sync.
-                        NetworkEvent::UpdateClientTick { .. } => {}
-                        // Anything else in lobby is unexpected -- ignore.
-                        _other => {}
-                    }
-                }
-
-                lobby_shared.lobby = lobby_state.clone();
-                drop(lobby_shared);
-
-                if transition_to_map {
-                    self.mode = SimMode::Map(crate::simulation_state::SimulationState::new(self.shared_game_state.clone()));
-                }
-
-            }
-            SimMode::Map(state) => {
-                // Send Network commands immediately (no queuing).
-                let mut sim_commands = Vec::new();
-                for cmd in commands {
-                    match cmd {
-                        SimThreadCommand::Network(net_cmd) => {
-                            net.send(net_cmd);
-                        }
-                        other => sim_commands.push(other),
-                    }
-                }
-
-                let result = state.tick(sim_commands, network_events, net);
-
-                let return_to_lobby = state.logged_out
-                    || result
-                        .notifications
-                        .iter()
-                        .any(|n| matches!(n, crate::SimulationNotification::ChangeToLobby));
-                // Write all output to shared game state.
-                {
-                    let mut shared = self.shared_game_state.write().unwrap();
-                    shared.entity_states = result.entity_states;
-                    shared.ready = result.ready;
-                    shared.tick = state.current_tick.0;
-                    shared.buffered_target = result.buffered_target;
-                    shared.forwarded_events.extend(result.forwarded_events);
-                    shared.notifications.extend(result.notifications);
-                }
-
-                if return_to_lobby {
-                    {
-                        let mut shared = self.shared_game_state.write().unwrap();
-                        shared.notifications.push(crate::SimulationNotification::ChangeToLobby);
-                    }
-
-                    // Reconnect to character server if we have saved credentials.
-                    if let Some(conn) = &self.saved_connection {
-                        let conn = conn.clone();
-                        net.send(crate::NetworkCommand::DisconnectFromMapServer);
-                        net.send(crate::NetworkCommand::ConnectToCharacterServer {
-                            packet_version: conn.packet_version,
-                            login_data: conn.login_data,
-                            server: conn.character_server,
-                        });
-                    }
-                    self.mode = SimMode::Lobby(LobbyState::Disconnected);
-                    *self.shared_lobby_state.write().unwrap() = crate::shared_state::SharedLobbyState {
-                        lobby: LobbyState::Disconnected,
-                        notifications: Vec::new(),
-                    };
-                }
-            }
-        }
     }
 }
 

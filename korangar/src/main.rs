@@ -67,7 +67,7 @@ use korangar_networking::{
 #[cfg(feature = "debug")]
 use networking::PacketHistory;
 use ragnarok_packets::{
-    BuyShopItemsResult, CharacterServerInformation, ClientTick, Direction, DisappearanceReason, HotbarSlot, SellItemsResult,
+    BuyShopItemsResult, CharacterServerInformation, ClientTick, Direction, HotbarSlot, SellItemsResult,
     SkillId, SkillLevel, SkillType, TilePosition, UnitId, WorldPosition,
 };
 use renderer::InterfaceRenderer;
@@ -832,13 +832,97 @@ impl Client {
         // Read output from the simulation thread (which owns the NetworkingSystem).
         let early_sim_output = self.sim_thread.read_output();
 
-        // Apply sim thread entity positions BEFORE processing network events.
-        // Only apply when the sim thread has valid data (ready=true after MapReady).
+        // Reactive entity sync: read entity_states from shared state and
+        // create/update/remove rendering entities as needed.
         if early_sim_output.ready && !early_sim_output.entity_states.is_empty() {
             let gameplay = self.client_state.follow_mut(client_state().gameplay());
-            for output in &early_sim_output.entity_states {
-                if let Some(entity) = gameplay.entities.iter_mut().find(|e| e.get_entity_id() == output.entity_id) {
-                    entity.apply_sim_result(output, client_tick);
+
+            for sim_entity in &early_sim_output.entity_states {
+                // Handle disappearing entities first.
+                if let Some(disappearing) = &sim_entity.disappearing {
+                    // Find the rendering entity and trigger death/fade.
+                    match disappearing {
+                        korangar_simulation::DisappearanceState::Died => {
+                            let player_died = gameplay.handle_entity_death(sim_entity.entity_id, client_tick);
+                            if player_died.is_some() {
+                                self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
+                            }
+                        }
+                        korangar_simulation::DisappearanceState::Vanished => {
+                            gameplay.handle_entity_disappear(sim_entity.entity_id, ragnarok_packets::DisappearanceReason::OutOfSight, client_tick);
+                        }
+                    }
+                    continue;
+                }
+
+                // Check if we already have a rendering entity for this ID.
+                let existing = gameplay.entities.iter_mut().find(|e| e.get_entity_id() == sim_entity.entity_id);
+
+                if let Some(entity) = existing {
+                    // Update existing entity.
+                    entity.apply_sim_result(sim_entity, client_tick);
+
+                    // Update details if changed.
+                    if let Some(name) = &sim_entity.details {
+                        if entity.get_details() != Some(name) {
+                            entity.set_details(name.clone());
+                        }
+                    }
+
+                    // Update health.
+                    entity.update_health(sim_entity.health_points as usize, sim_entity.maximum_health_points as usize);
+
+                    // Handle pickup animation.
+                    if let Some(item_pos) = sim_entity.picking_up_item {
+                        entity.rotate_towards(item_pos);
+                        entity.set_pickup(client_tick);
+                    }
+                } else {
+                    // New entity -- create rendering entity from sim state.
+                    if let Some(collision) = self.map_collision_data.as_ref() {
+                        let entity_data = korangar_networking::EntityData {
+                            entity_id: sim_entity.entity_id,
+                            movement_speed: sim_entity.movement_speed as u16,
+                            job_id: sim_entity.job_id,
+                            head: sim_entity.head,
+                            position: ragnarok_packets::WorldPosition {
+                                x: sim_entity.tile_position.x,
+                                y: sim_entity.tile_position.y,
+                                direction: sim_entity.direction,
+                            },
+                            destination: None,
+                            health_points: sim_entity.health_points as i32,
+                            maximum_health_points: sim_entity.maximum_health_points as i32,
+                            head_direction: 0,
+                            sex: sim_entity.sex,
+                        };
+
+                        if let Some(npc) = Npc::new(
+                            &self.library,
+                            |pos| collision.get_world_position(pos),
+                            entity_data,
+                            client_tick,
+                        ) {
+                            let mut npc = Entity::Npc(npc);
+
+                            let entity_id = npc.get_entity_id();
+                            let entity_type = npc.get_entity_type();
+                            let entity_part_files = npc.get_entity_part_files(&self.library);
+
+                            if let Some(animation_data) =
+                                self.async_loader
+                                    .request_animation_data_load(entity_id, entity_type, entity_part_files)
+                            {
+                                npc.set_animation_data(animation_data);
+                            }
+
+                            if let Some(name) = &sim_entity.details {
+                                npc.set_details(name.clone());
+                            }
+
+                            gameplay.replace_or_add_entity(npc, client_tick);
+                        }
+                    }
                 }
             }
         }
@@ -1972,78 +2056,6 @@ impl Client {
         use korangar_simulation::SimulationNotification;
 
         match notification {
-            SimulationNotification::EntityCreated { entity_data } => {
-                if let Some(collision) = self.map_collision_data.as_ref()
-                    && let Some(npc) = Npc::new(
-                        &self.library,
-                        |pos| collision.get_world_position(pos),
-                        entity_data,
-                        client_tick,
-                    )
-                {
-                    let mut npc = Entity::Npc(npc);
-
-                    let entity_id = npc.get_entity_id();
-                    let entity_type = npc.get_entity_type();
-                    let entity_part_files = npc.get_entity_part_files(&self.library);
-
-                    if let Some(animation_data) =
-                        self.async_loader
-                            .request_animation_data_load(entity_id, entity_type, entity_part_files)
-                    {
-                        npc.set_animation_data(animation_data);
-                    }
-
-                    #[cfg(feature = "debug")]
-                    if let Some(map) = self.map.as_deref() {
-                        npc.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
-                    }
-
-                    self.client_state
-                        .follow_mut(client_state().gameplay())
-                        .replace_or_add_entity(npc, client_tick);
-                }
-            }
-            SimulationNotification::EntityRemoved { entity_id, reason } => {
-                if reason == DisappearanceReason::Died {
-                    let player_died = self
-                        .client_state
-                        .follow_mut(client_state().gameplay())
-                        .handle_entity_death(entity_id, client_tick);
-
-                    if player_died.is_some() {
-                        self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
-                    }
-                } else {
-                    self.client_state
-                        .follow_mut(client_state().gameplay())
-                        .handle_entity_disappear(entity_id, reason, client_tick);
-                }
-
-                // Buffered action clearing is handled by the sim thread
-                // (only clears if the removed entity matches the target).
-            }
-            SimulationNotification::EntityDetailsUpdated { entity_id, name } => {
-                self.client_state
-                    .follow_mut(client_state().gameplay())
-                    .set_entity_details(entity_id, name);
-            }
-            SimulationNotification::EntityStoodUp { entity_id } => {
-                self.client_state
-                    .follow_mut(client_state().gameplay())
-                    .set_entity_idle(entity_id, client_tick);
-            }
-            SimulationNotification::EntityHealthUpdated { entity_id, health_points, maximum_health_points } => {
-                self.client_state
-                    .follow_mut(client_state().gameplay())
-                    .update_entity_health(entity_id, health_points, maximum_health_points);
-            }
-            SimulationNotification::EntityPickedUpItem { entity_id, item_entity_id } => {
-                self.client_state
-                    .follow_mut(client_state().gameplay())
-                    .entity_pick_up_item(entity_id, item_entity_id, client_tick);
-            }
-
             // ── Lobby transitions ───────────────────────────────
             SimulationNotification::LobbyStateChanged => {
                 self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));

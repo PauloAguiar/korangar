@@ -1304,13 +1304,21 @@ impl Entity {
             movement: None,
             idle: true,
             movement_speed: common.movement_speed,
+            job_id: common.job_id,
+            head: 0,
+            sex: common.sex,
+            details: None,
+            health_points: common.health_points as i64,
+            maximum_health_points: common.maximum_health_points as i64,
+            disappearing: None,
+            picking_up_item: None,
         }
     }
 
     /// Apply simulation results from the sim thread back to this entity.
     /// The sim thread is authoritative for position and movement state.
     /// Animation transitions are driven by the sim output's `idle` flag.
-    pub fn apply_sim_result(&mut self, output: &korangar_simulation::SimEntityOutput, client_tick: ClientTick) {
+    pub fn apply_sim_result(&mut self, output: &korangar_simulation::SimEntityState, client_tick: ClientTick) {
         let common = self.get_common_mut();
         let was_idle = !common.animation_state.is_walking();
 
