@@ -256,6 +256,39 @@ impl Map {
         (tile.southwest_corner_height + tile.southeast_corner_height + tile.northwest_corner_height + tile.northeast_corner_height) / 4.0
     }
 
+    /// Extract lightweight collision data for the simulation thread.
+    /// This contains only tile walkability and heights -- no GPU resources.
+    pub fn extract_collision_data(&self) -> korangar_simulation::MapCollisionData {
+        let width = self.width as usize;
+        let height = self.height as usize;
+
+        let walkable: Vec<bool> = self
+            .tiles
+            .iter()
+            .map(|tile| tile.flags.contains(TileFlags::WALKABLE))
+            .collect();
+
+        let heights: Vec<[f32; 4]> = self
+            .tiles
+            .iter()
+            .map(|tile| {
+                [
+                    tile.southwest_corner_height,
+                    tile.southeast_corner_height,
+                    tile.northwest_corner_height,
+                    tile.northeast_corner_height,
+                ]
+            })
+            .collect();
+
+        korangar_simulation::MapCollisionData {
+            width,
+            height,
+            walkable,
+            heights,
+        }
+    }
+
     pub fn get_world_position(&self, position: TilePosition) -> Option<Point3<f32>> {
         let height = Self::average_tile_height(self.get_tile(position)?);
 

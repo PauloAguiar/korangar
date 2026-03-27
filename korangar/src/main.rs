@@ -51,7 +51,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use cgmath::{Point3, Vector3};
 use image::{EncodableLayout, ImageFormat, ImageReader};
-use input::{MouseInputMode, MouseModeExt};
+use input::{InputReport, MouseInputMode, MouseModeExt};
 use korangar_audio::{AudioEngine, SoundEffectKey};
 #[cfg(feature = "debug")]
 use korangar_debug::logging::{Colorize, print_debug};
@@ -70,8 +70,8 @@ use networking::{PacketHistory, PacketHistoryCallback};
 #[cfg(not(feature = "debug"))]
 use ragnarok_packets::handler::NoPacketCallback;
 use ragnarok_packets::{
-    AttackRange, BuyShopItemsResult, CharacterServerInformation, Direction, DisappearanceReason, HotbarSlot, SellItemsResult, SkillId,
-    SkillLevel, SkillType, TilePosition, UnitId, WorldPosition,
+    AttackRange, BuyShopItemsResult, CharacterServerInformation, ClientTick, Direction, DisappearanceReason, HotbarSlot, SellItemsResult,
+    SkillId, SkillLevel, SkillType, TilePosition, UnitId, WorldPosition,
 };
 use renderer::InterfaceRenderer;
 use rust_state::{ManuallyAssertExt, State};
@@ -85,7 +85,7 @@ use state::inventory::InventoryPathExt;
 use state::localization::Localization;
 use state::skills::SkillTreePathExt;
 use state::theme::{CursorThemePathExt, IndicatorThemePathExt, InterfaceThemePathExt, WorldThemePathExt};
-use state::{ChatMessage, ClientState, ClientStatePathExt, client_state, this_entity, this_player};
+use state::{ClientState, ClientStatePathExt, GameplayStatePathExt, client_state, this_entity, this_player};
 #[cfg(feature = "debug")]
 use wgpu::Device;
 use wgpu::util::initialize_adapter_from_env_or_default;
@@ -114,7 +114,7 @@ use crate::renderer::{EffectRenderer, GameInterfaceRenderer};
 use crate::settings::{
     GameSettingsPathExt, GraphicsSettings, IN_GAME_THEMES_PATH, LightingMode, MENU_THEMES_PATH, ServiceSettingsPathExt, WORLD_THEMES_PATH,
 };
-use crate::state::skills::{LearnedSkill, SkillTreeLayoutPathExt, bring_skill_to_level};
+use crate::state::skills::{LearnedSkill, bring_skill_to_level};
 use crate::state::theme::{InterfaceTheme, InterfaceThemeType, WorldTheme};
 use crate::state::{BufferedAction, SelectedServicePath};
 use crate::system::GameTimer;
@@ -228,6 +228,25 @@ fn initialize_shutdown_signal() {
     .expect("Error setting Ctrl-C handler");
 }
 
+/// Groups all simulation-related state that will eventually move to its own
+/// thread: the networking system, saved connection data, and the path finder.
+/// This is separate from the `rust_state::State<ClientState>` system because
+/// these types don't need reactive UI bindings.
+struct SimulationContext {
+    #[cfg(feature = "debug")]
+    networking_system: NetworkingSystem<PacketHistoryCallback>,
+    #[cfg(not(feature = "debug"))]
+    networking_system: NetworkingSystem<NoPacketCallback>,
+    network_event_buffer: NetworkEventBuffer,
+    path_finder: PathFinder,
+    saved_login_data: Option<LoginServerLoginData>,
+    saved_character_server: Option<CharacterServerInformation>,
+    saved_login_server_address: Option<SocketAddr>,
+    saved_password: String,
+    saved_username: String,
+    saved_packet_version: SupportedPacketVersion,
+}
+
 struct Client {
     game_file_loader: Arc<GameFileLoader>,
     #[cfg(feature = "debug")]
@@ -285,24 +304,14 @@ struct Client {
     point_shadow_camera: PointShadowCamera,
 
     input_event_buffer: Vec<InputEvent>,
-    network_event_buffer: NetworkEventBuffer,
-    // TODO: Move or remove this.
-    saved_login_data: Option<LoginServerLoginData>,
-    // TODO: Move or remove this.
-    saved_character_server: Option<CharacterServerInformation>,
-    // TODO: Move or remove this.
-    saved_login_server_address: Option<SocketAddr>,
-    // TODO: Move or remove this.
-    saved_password: String,
-    // TODO: Move or remove this.
-    saved_username: String,
-    // TODO: Move or remove this.
-    saved_packet_version: SupportedPacketVersion,
+
+    /// Simulation context: networking, connection state, path finder.
+    /// Will move to the simulation thread in a future phase.
+    sim: SimulationContext,
 
     particle_holder: ParticleHolder,
     point_light_manager: PointLightManager,
     effect_holder: EffectHolder,
-    path_finder: PathFinder,
 
     point_light_set_buffer: ResourceSetBuffer<LightSourceKey>,
     directional_shadow_object_set_buffer: ResourceSetBuffer<ObjectKey>,
@@ -318,10 +327,6 @@ struct Client {
 
     main_menu_click_sound_effect: SoundEffectKey,
 
-    #[cfg(feature = "debug")]
-    networking_system: NetworkingSystem<PacketHistoryCallback>,
-    #[cfg(not(feature = "debug"))]
-    networking_system: NetworkingSystem<NoPacketCallback>,
     audio_engine: Arc<AudioEngine<GameFileLoader>>,
     active_interface_settings: InterfaceSettings,
     active_graphics_settings: GraphicsSettings,
@@ -332,7 +337,12 @@ struct Client {
     window: Option<Arc<Window>>,
 
     map: Option<Arc<Map>>,
+    /// Lightweight collision data extracted from the map for simulation.
+    /// Updated whenever a new map is loaded.
+    map_collision_data: Option<Arc<korangar_simulation::MapCollisionData>>,
     client_state: State<ClientState>,
+    /// Side effects from gameplay event processing, consumed after each event.
+    interface_effects: Vec<crate::interface::effect::InterfaceEffect>,
 }
 
 impl Client {
@@ -708,17 +718,20 @@ impl Client {
             directional_shadow_partitions,
             point_shadow_camera,
             input_event_buffer,
-            network_event_buffer,
-            saved_login_data,
-            saved_character_server,
-            saved_login_server_address,
-            saved_password,
-            saved_username,
-            saved_packet_version,
+            sim: SimulationContext {
+                networking_system,
+                network_event_buffer,
+                saved_login_data,
+                saved_character_server,
+                saved_login_server_address,
+                saved_password,
+                saved_username,
+                saved_packet_version,
+                path_finder,
+            },
             particle_holder,
             point_light_manager,
             effect_holder,
-            path_finder,
             point_light_set_buffer,
             directional_shadow_object_set_buffer,
             point_shadow_object_set_buffer,
@@ -730,7 +743,6 @@ impl Client {
             #[cfg(feature = "debug")]
             tile_texture_set,
             main_menu_click_sound_effect,
-            networking_system,
             audio_engine,
             active_interface_settings,
             active_graphics_settings: graphics_settings,
@@ -740,8 +752,10 @@ impl Client {
             device,
             window: None,
 
+            map_collision_data: Some(Arc::new(map.extract_collision_data())),
             map: Some(map),
             client_state,
+            interface_effects: Vec::new(),
         })
     }
 
@@ -819,7 +833,7 @@ impl Client {
         // TODO: Rename
         let input_report = self.input_system.update_delta(client_tick);
 
-        self.networking_system.get_events(&mut self.network_event_buffer);
+        self.sim.networking_system.get_events(&mut self.sim.network_event_buffer);
 
         #[cfg(feature = "debug")]
         let picker_measurement = Profiler::start_measurement("update picker target");
@@ -827,11 +841,11 @@ impl Client {
         if let PickerTarget::Entity(entity_id) = input_report.mouse_target
             && let Some(entity) = self
                 .client_state
-                .follow_mut(client_state().entities())
+                .follow_mut(client_state().gameplay()).entities
                 .iter_mut()
                 .find(|entity| entity.get_entity_id() == entity_id)
             && entity.are_details_unavailable()
-            && self.networking_system.entity_details(entity_id).is_ok()
+            && self.sim.networking_system.entity_details(entity_id).is_ok()
         {
             entity.set_details_requested();
         }
@@ -842,1039 +856,20 @@ impl Client {
         #[cfg(feature = "debug")]
         let network_event_measurement = Profiler::start_measurement("process network events");
 
-        for event in self.network_event_buffer.drain() {
-            match event {
-                NetworkEvent::LoginServerConnected {
-                    character_servers,
-                    login_data,
-                } => {
-                    self.audio_engine.play_sound_effect(self.main_menu_click_sound_effect);
+        let network_events: Vec<_> = self.sim.network_event_buffer.drain().collect();
 
-                    // Remove `_m`/`_f` suffix from the username. The suffix is only for *creating*
-                    // an account and thus can (and needs to) be removed after the first successful
-                    // login.
-                    {
-                        let selected_service_path =
-                            SelectedServicePath::new(client_state().login_window(), client_state().login_settings());
-                        let username_path = selected_service_path.username();
-
-                        let username = self.client_state.follow_mut(username_path);
-
-                        if let Some(stripped) = username.strip_suffix("_m") {
-                            *username = stripped.to_owned();
-                        } else if let Some(stripped) = username.strip_suffix("_f") {
-                            *username = stripped.to_owned();
-                        }
-                    }
-
-                    self.saved_login_data = Some(login_data);
-
-                    *self.client_state.follow_mut(client_state().character_servers()) = character_servers;
-
-                    #[cfg(not(feature = "debug"))]
-                    self.interface.close_all_windows();
-
-                    #[cfg(feature = "debug")]
-                    self.interface.close_all_windows_except(DEBUG_WINDOWS);
-
-                    self.interface
-                        .open_window(ServerSelectionWindow::new(client_state().character_servers()));
-                }
-                NetworkEvent::LoginServerConnectionFailed { message, .. } => {
-                    self.networking_system.disconnect_from_login_server();
-
-                    self.interface.open_window(ErrorWindow::new(message.to_owned()));
-                }
-                NetworkEvent::LoginServerDisconnected { reason } => {
-                    if reason != DisconnectReason::ClosedByClient {
-                        // TODO: Make this an on-screen popup.
-                        #[cfg(feature = "debug")]
-                        print_debug!("Disconnection from the character server with error");
-
-                        let socket_address = self.saved_login_server_address.unwrap();
-                        self.networking_system.connect_to_login_server(
-                            self.saved_packet_version,
-                            socket_address,
-                            &self.saved_username,
-                            &self.saved_password,
-                        );
-                    }
-                }
-                NetworkEvent::CharacterServerConnected { normal_slot_count } => {
-                    self.client_state
-                        .follow_mut(client_state().character_slots())
-                        .set_slot_count(normal_slot_count);
-
-                    let _ = self.networking_system.request_character_list();
-                }
-                NetworkEvent::CharacterServerConnectionFailed { message, .. } => {
-                    self.networking_system.disconnect_from_character_server();
-                    self.interface.open_window(ErrorWindow::new(message.to_owned()));
-                }
-                NetworkEvent::CharacterServerDisconnected { reason } => {
-                    if reason != DisconnectReason::ClosedByClient {
-                        // TODO: Make this an on-screen popup.
-                        #[cfg(feature = "debug")]
-                        print_debug!("Disconnection from the character server with error");
-
-                        let login_data = self.saved_login_data.as_ref().unwrap();
-                        let server = self.saved_character_server.clone().unwrap();
-                        self.networking_system
-                            .connect_to_character_server(self.saved_packet_version, login_data, server);
-                    } else if !self.networking_system.is_map_server_connected() {
-                        #[cfg(not(feature = "debug"))]
-                        self.interface.close_all_windows();
-
-                        #[cfg(feature = "debug")]
-                        self.interface.close_all_windows_except(DEBUG_WINDOWS);
-
-                        self.interface.open_window(LoginWindow::new(
-                            client_state().login_window(),
-                            client_state().login_settings(),
-                            client_state().client_info(),
-                        ));
-                    }
-                }
-                NetworkEvent::MapServerDisconnected { reason } => {
-                    if reason != DisconnectReason::ClosedByClient {
-                        // TODO: Make this an on-screen popup.
-                        #[cfg(feature = "debug")]
-                        print_debug!("Disconnection from the map server with error");
-                    }
-
-                    let login_data = self.saved_login_data.as_ref().unwrap();
-                    let server = self.saved_character_server.clone().unwrap();
-                    self.networking_system
-                        .connect_to_character_server(self.saved_packet_version, login_data, server);
-
-                    self.map = None;
-
-                    self.particle_holder.clear();
-                    self.effect_holder.clear();
-                    self.point_light_manager.clear();
-                    self.audio_engine.clear_ambient_sound();
-
-                    self.client_state.follow_mut(client_state().entities()).clear();
-                    self.client_state.follow_mut(client_state().dead_entities()).clear();
-                    self.client_state.follow_mut(client_state().ground_items()).clear();
-                    *self.client_state.follow_mut(client_state().buffered_action()) = None;
-
-                    self.audio_engine.play_background_music_track(None);
-
-                    #[cfg(not(feature = "debug"))]
-                    self.interface.close_all_windows();
-
-                    #[cfg(feature = "debug")]
-                    self.interface.close_all_windows_except(DEBUG_WINDOWS);
-
-                    self.async_loader
-                        .request_map_load(DEFAULT_MAP.to_string(), Some(TilePosition::new(0, 0)));
-                }
-                NetworkEvent::InitialStats {
-                    strength_stat_points_cost,
-                    agility_stat_points_cost,
-                    vitality_stat_points_cost,
-                    intelligence_stat_points_cost,
-                    dexterity_stat_points_cost,
-                    luck_stat_points_cost,
-                } => {
-                    if let Some(player) = self.client_state.try_follow_mut(this_player()) {
-                        player.strength_stat_points_cost = strength_stat_points_cost;
-                        player.agility_stat_points_cost = agility_stat_points_cost;
-                        player.vitality_stat_points_cost = vitality_stat_points_cost;
-                        player.intelligence_stat_points_cost = intelligence_stat_points_cost;
-                        player.dexterity_stat_points_cost = dexterity_stat_points_cost;
-                        player.luck_stat_points_cost = luck_stat_points_cost;
-                    }
-                }
-                NetworkEvent::ResurrectPlayer { entity_id } => {
-                    // If the resurrected player is us, close the resurrect window.
-                    if self
-                        .client_state
-                        .try_follow(this_entity())
-                        .is_some_and(|player| player.get_entity_id() == entity_id)
-                    {
-                        self.interface.close_window_with_class(WindowClass::Respawn);
-                    }
-                }
-                NetworkEvent::PlayerStandUp { entity_id } => {
-                    if let Some(entity) = self
-                        .client_state
-                        .follow_mut(client_state().entities())
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id() == entity_id)
-                    {
-                        entity.set_idle(client_tick);
-                    }
-                }
-                NetworkEvent::AccountId { .. } => {}
-                NetworkEvent::CharacterList { characters } => {
-                    self.audio_engine.play_sound_effect(self.main_menu_click_sound_effect);
-
-                    self.client_state
-                        .follow_mut(client_state().character_slots())
-                        .set_characters(characters);
-
-                    if !self.interface.is_window_with_class_open(WindowClass::CharacterSelection) {
-                        // TODO: this will do one unnecessary restore_focus. check
-                        // if that will be problematic
-
-                        #[cfg(not(feature = "debug"))]
-                        self.interface.close_all_windows();
-
-                        #[cfg(feature = "debug")]
-                        self.interface.close_all_windows_except(DEBUG_WINDOWS);
-
-                        self.interface.open_window(CharacterSelectionWindow::new(
-                            client_state().character_slots(),
-                            client_state().switch_request(),
-                        ));
-                    }
-                }
-                NetworkEvent::CharacterSelectionFailed { message, .. } => self.interface.open_window(ErrorWindow::new(message.to_owned())),
-                NetworkEvent::CharacterDeleted => {
-                    if let Some(character_id) = self.client_state.follow_mut(client_state().currently_deleting()).take() {
-                        self.client_state
-                            .follow_mut(client_state().character_slots())
-                            .remove_with_id(character_id);
-                    }
-                }
-                NetworkEvent::CharacterDeletionFailed { message, .. } => {
-                    *self.client_state.follow_mut(client_state().currently_deleting()) = None;
-                    self.interface.open_window(ErrorWindow::new(message.to_owned()))
-                }
-                NetworkEvent::CharacterSelected { login_data, .. } => {
-                    self.audio_engine.play_sound_effect(self.main_menu_click_sound_effect);
-
-                    let saved_login_data = self.saved_login_data.as_ref().unwrap();
-                    self.networking_system.disconnect_from_character_server();
-                    self.networking_system
-                        .connect_to_map_server(self.saved_packet_version, saved_login_data, login_data);
-                    // Ask for the client tick right away, so that the player isn't de-synced when
-                    // they spawn on the map.
-                    let _ = self.networking_system.request_client_tick();
-
-                    let character_information = self
-                        .client_state
-                        .follow(client_state().character_slots())
-                        .with_id(login_data.character_id)
-                        .cloned()
-                        .unwrap();
-
-                    let mut player = Entity::Player(Player::new(
-                        &self.library,
-                        saved_login_data.account_id,
-                        &character_information,
-                        client_tick,
-                    ));
-
-                    *self.client_state.follow_mut(client_state().player_name()) = character_information.name;
-
-                    let entity_id = player.get_entity_id();
-                    let entity_type = player.get_entity_type();
-                    let entity_part_files = player.get_entity_part_files(&self.library);
-
-                    if let Some(animation_data) = self
-                        .async_loader
-                        .request_animation_data_load(entity_id, entity_type, entity_part_files)
-                    {
-                        player.set_animation_data(animation_data);
-                    }
-
-                    let layout = self.async_loader.request_skill_tree_layout_load(player.get_job_id(), client_tick);
-                    *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
-                    *self.client_state.follow_mut(client_state().skill_tree().layout()) = layout;
-                    self.client_state
-                        .follow_mut(client_state().skill_tree_window().chosen_skill_level())
-                        .clear();
-
-                    self.client_state.follow_mut(client_state().entities()).push(player);
-
-                    self.interface.close_window_with_class(WindowClass::CharacterSelection);
-                    self.interface.open_window(CharacterOverviewWindow::new(
-                        client_state().player_name(),
-                        // TODO: Check that manually asserting is fine. Technically this window should only
-                        // be open while the player is selected.
-                        this_player().manually_asserted().base_level(),
-                        // TODO: Check that manually asserting is fine. Technically this window should only
-                        // be open while the player is selected.
-                        this_player().manually_asserted().job_level(),
-                    ));
-                    self.interface
-                        .open_window(ChatWindow::new(client_state().chat_window(), client_state().chat_messages()));
-                    self.interface.open_window(HotbarWindow::new(
-                        client_state().hotbar().skills(),
-                        client_state().skill_tree().skills(),
-                    ));
-
-                    // Put the dialog system in a well-defined state.
-                    self.client_state.follow_mut(client_state().dialog_window()).end();
-
-                    self.map = None;
-
-                    self.particle_holder.clear();
-                    self.effect_holder.clear();
-                    self.point_light_manager.clear();
-                    self.audio_engine.clear_ambient_sound();
-                }
-                NetworkEvent::CharacterCreated { character_information } => {
-                    self.client_state
-                        .follow_mut(client_state().character_slots())
-                        .add_character(character_information);
-
-                    self.interface.close_window_with_class(WindowClass::CharacterCreation);
-                }
-                NetworkEvent::CharacterCreationFailed { message, .. } => {
-                    self.interface.open_window(ErrorWindow::new(message.to_owned()));
-                }
-                NetworkEvent::CharacterSlotSwitched => {
-                    *self.client_state.follow_mut(client_state().switch_request()) = None;
-                }
-                NetworkEvent::CharacterSlotSwitchFailed => {
-                    self.interface
-                        .open_window(ErrorWindow::new("Failed to switch character slots".to_owned()));
-                }
-                NetworkEvent::AddEntity { entity_data } => {
-                    if let Some(map) = &self.map
-                        && let Some(npc) = Npc::new(&self.library, map, &mut self.path_finder, entity_data, client_tick)
-                    {
-                        let mut npc = Entity::Npc(npc);
-
-                        let entity_id = npc.get_entity_id();
-                        let entity_type = npc.get_entity_type();
-                        let entity_part_files = npc.get_entity_part_files(&self.library);
-
-                        let entities = self.client_state.follow_mut(client_state().entities());
-
-                        // If the entity was already visible, we use it's old alpha value.
-                        if let Some(entity) = entities.iter().find(|entity| entity.get_entity_id() == entity_id) {
-                            npc.inherit_fade_state(entity, client_tick);
-                        };
-
-                        // Sometimes (like after a job change) the server will tell the client
-                        // that a new entity appeared, even though it was already on screen. So
-                        // to prevent the entity existing twice, we remove the old one.
-                        entities.retain(|entity| entity.get_entity_id() != entity_id);
-
-                        if let Some(animation_data) =
-                            self.async_loader
-                                .request_animation_data_load(entity_id, entity_type, entity_part_files)
-                        {
-                            npc.set_animation_data(animation_data);
-                        }
-
-                        #[cfg(feature = "debug")]
-                        npc.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
-
-                        entities.push(npc);
-                    }
-                }
-                NetworkEvent::RemoveEntity { entity_id, reason } => {
-                    // If the motive is dead, you need to set the player to dead.
-                    if reason == DisappearanceReason::Died {
-                        if let Some(entity) = self
-                            .client_state
-                            .follow_mut(client_state().entities())
-                            .iter_mut()
-                            .find(|entity| entity.get_entity_id() == entity_id)
-                        {
-                            let entity_type = entity.get_entity_type();
-
-                            if entity_type == EntityType::Monster {
-                                let mut entity = entity.clone();
-                                entity.set_dead(client_tick);
-                                entity.stop_movement();
-
-                                // Remove the entity from the list of alive entities.
-                                self.client_state
-                                    .follow_mut(client_state().entities())
-                                    .retain(|entity| entity.get_entity_id() != entity_id);
-
-                                // Add the entity to the list of dead entities.
-                                self.client_state.follow_mut(client_state().dead_entities()).push(entity);
-                            } else if entity_type == EntityType::Player {
-                                entity.set_dead(client_tick);
-
-                                // If the player is us, we need to open the respawn window.
-                                if entity_id == self.client_state.follow(client_state().entities())[0].get_entity_id() {
-                                    self.interface.open_window(RespawnWindow);
-                                }
-                            }
-                        }
-                    } else {
-                        // For non-death disappearances, start fading out the entity.
-                        if let Some(entity) = self
-                            .client_state
-                            .follow_mut(client_state().entities())
-                            .iter_mut()
-                            .find(|entity| entity.get_entity_id() == entity_id)
-                        {
-                            entity.fade_out(reason, client_tick);
-                        }
-                    }
-
-                    // If the entity that was removed had an attack buffered we remove the entity
-                    // from the buffer.
-                    let buffered_action = self.client_state.follow_mut(client_state().buffered_action());
-                    if buffered_action.is_some_and(|buffered_action| buffered_action.is_attack_entity(entity_id)) {
-                        *buffered_action = None;
-                    }
-                }
-                NetworkEvent::AddGroundItem {
-                    entity_id,
-                    item_id,
-                    is_identified,
-                    quantity,
-                    position,
-                    x_offset,
-                    y_offset,
-                } => {
-                    if let Some(map) = self.map.as_ref()
-                        && let Some(mut ground_item) = GroundItem::new(
-                            map,
-                            item_id,
-                            entity_id,
-                            is_identified,
-                            quantity,
-                            position,
-                            x_offset,
-                            y_offset,
-                            client_tick,
-                        )
-                    {
-                        let ground_items = self.client_state.follow_mut(client_state().ground_items());
-                        let entity_part_files = ground_item.get_entity_part_files(&self.library);
-
-                        if let Some(animation_data) = self
-                            .async_loader
-                            // TODO: Technically Npc is not correct here. We could add an item
-                            // variant or refactor this fuction to take an optional entity
-                            // type.
-                            .request_animation_data_load(entity_id, EntityType::Npc, entity_part_files)
-                        {
-                            ground_item.set_animation_data(animation_data);
-                        }
-
-                        ground_items.push(ground_item);
-                    } else {
-                        #[cfg(feature = "debug")]
-                        print_debug!("[{}] failed to spawn item", "error".red());
-                    }
-                }
-                NetworkEvent::RemoveGroundItem { entity_id } => {
-                    if let Some(item) = self
-                        .client_state
-                        .follow_mut(client_state().ground_items())
-                        .iter_mut()
-                        .find(|item| item.get_entity_id() == entity_id)
-                    {
-                        item.fade_out(client_tick);
-                    }
-
-                    let buffered_action = self.client_state.follow_mut(client_state().buffered_action());
-                    if buffered_action.is_some_and(|buffered_action| buffered_action.is_pick_up_item(entity_id)) {
-                        *buffered_action = None;
-                    }
-                }
-                NetworkEvent::EntityMove {
-                    entity_id,
-                    origin,
-                    destination,
-                    starting_timestamp,
-                } => {
-                    let entities = self.client_state.follow_mut(client_state().entities());
-                    let entity = entities.iter_mut().find(|entity| entity.get_entity_id() == entity_id);
-
-                    if let Some(entity) = entity
-                        && let Some(map) = &self.map
-                    {
-                        entity.move_from_to(
-                            map,
-                            &mut self.path_finder,
-                            origin.tile_position(),
-                            destination.tile_position(),
-                            starting_timestamp,
-                        );
-                        #[cfg(feature = "debug")]
-                        entity.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
-                    }
-                }
-                NetworkEvent::PlayerMove {
-                    origin,
-                    destination,
-                    starting_timestamp,
-                } => {
-                    if let Some(map) = &self.map
-                        && let Some(player) = self.client_state.try_follow_mut(this_entity())
-                    {
-                        player.move_from_to(
-                            map,
-                            &mut self.path_finder,
-                            origin.tile_position(),
-                            destination.tile_position(),
-                            starting_timestamp,
-                        );
-                        #[cfg(feature = "debug")]
-                        player.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
-                    }
-                }
-                NetworkEvent::ChangeMap { map_name, position } => {
-                    self.map = None;
-                    self.particle_holder.clear();
-                    self.effect_holder.clear();
-                    self.point_light_manager.clear();
-                    self.audio_engine.clear_ambient_sound();
-
-                    // Only the player must stay alive between map changes.
-                    self.client_state.follow_mut(client_state().entities()).truncate(1);
-                    self.client_state.follow_mut(client_state().dead_entities()).clear();
-                    self.client_state.follow_mut(client_state().ground_items()).clear();
-                    *self.client_state.follow_mut(client_state().buffered_action()) = None;
-
-                    // Close any remaining dialogs.
-                    self.interface.close_window_with_class(WindowClass::Dialog);
-
-                    self.async_loader.request_map_load(map_name, Some(position));
-                }
-                NetworkEvent::UpdateClientTick { client_tick, received_at } => {
-                    self.game_timer.set_client_tick(client_tick, received_at);
-                }
-                NetworkEvent::ChatMessage { text, color } => {
-                    self.client_state
-                        .follow_mut(client_state().chat_messages())
-                        .push(ChatMessage::new(text, color));
-                }
-                NetworkEvent::UpdateEntityDetails { entity_id, name } => {
-                    let entity = self
-                        .client_state
-                        .follow_mut(client_state().entities())
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id() == entity_id);
-
-                    if let Some(entity) = entity {
-                        entity.set_details(name);
-                    }
-                }
-                NetworkEvent::DamageEffect {
-                    source_entity_id,
-                    destination_entity_id,
-                    damage_amount,
-                    attack_duration,
-                    is_critical,
-                } => {
-                    let target_position = self
-                        .client_state
-                        .follow(client_state().entities())
-                        .iter()
-                        .find(|entity| entity.get_entity_id() == destination_entity_id)
-                        .map(|entity| entity.get_tile_position());
-
-                    // Auto attack logic.
-                    if self
-                        .client_state
-                        .try_follow(this_entity())
-                        .is_some_and(|player| player.get_entity_id() == source_entity_id)
-                    {
-                        let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
-                        let buffered_action = self.client_state.follow_mut(client_state().buffered_action());
-
-                        if let Some(BufferedAction::AttackEntity { entity_id }) = *buffered_action {
-                            let _ = self.networking_system.player_attack(entity_id);
-
-                            if !auto_attack {
-                                *buffered_action = None;
-                            }
-                        }
-                    }
-
-                    if let Some(entity) = self
-                        .client_state
-                        .follow_mut(client_state().entities())
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id() == source_entity_id)
-                    // TODO: Maybe also or_else this_entity?
-                    {
-                        if let Some(target_position) = target_position {
-                            entity.rotate_towards(target_position);
-                        }
-
-                        entity.set_attack(attack_duration, is_critical, client_tick);
-                    }
-
-                    if let Some(entity) = self
-                        .client_state
-                        .follow(client_state().entities())
-                        .iter()
-                        .find(|entity| entity.get_entity_id() == destination_entity_id)
-                        .or_else(|| self.client_state.try_follow(this_entity()))
-                    {
-                        let particle: Box<dyn Particle + Send + Sync> = match damage_amount {
-                            Some(amount) => Box::new(DamageNumber::new(entity.get_position(), amount.to_string(), is_critical)),
-                            None => Box::new(Miss::new(entity.get_position())),
-                        };
-
-                        self.particle_holder.spawn_particle(particle);
-                    }
-                }
-                NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
-                    let item_position = self
-                        .client_state
-                        .follow(client_state().ground_items())
-                        .iter()
-                        .find(|item| item.get_entity_id() == item_entity_id)
-                        .map(|item| item.get_tile_position());
-
-                    if let Some(entity) = self
-                        .client_state
-                        .follow_mut(client_state().entities())
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id() == entity_id)
-                    {
-                        if let Some(item_position) = item_position {
-                            entity.rotate_towards(item_position);
-                        }
-
-                        if matches!(entity.get_entity_type(), EntityType::Player | EntityType::Hidden) {
-                            entity.set_pickup(client_tick);
-                        }
-                    }
-                }
-                NetworkEvent::HealEffect { entity_id, heal_amount } => {
-                    if let Some(entity) = self
-                        .client_state
-                        .follow(client_state().entities())
-                        .iter()
-                        .find(|entity| entity.get_entity_id() == entity_id)
-                        .or_else(|| self.client_state.try_follow(this_entity()))
-                    {
-                        self.particle_holder
-                            .spawn_particle(Box::new(HealNumber::new(entity.get_position(), heal_amount.to_string())));
-                    }
-                }
-                NetworkEvent::UpdateEntityHealth {
-                    entity_id,
-                    health_points,
-                    maximum_health_points,
-                } => {
-                    let entity = self
-                        .client_state
-                        .follow_mut(client_state().entities())
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id() == entity_id);
-
-                    if let Some(entity) = entity {
-                        entity.update_health(health_points, maximum_health_points);
-                    }
-                }
-                NetworkEvent::UpdateStat { stat_type } => {
-                    if let Some(player) = self.client_state.try_follow_mut(this_player()) {
-                        player.update_stat(stat_type);
-                    }
-                }
-                NetworkEvent::OpenDialog { text, npc_id } => {
-                    self.client_state
-                        .follow_mut(client_state().dialog_window())
-                        .initialize(npc_id)
-                        .add_text(text);
-
-                    self.interface.open_window(DialogWindow::new(client_state().dialog_window()));
-                }
-                NetworkEvent::AddNextButton { npc_id } => {
-                    self.client_state
-                        .follow_mut(client_state().dialog_window())
-                        // An NPCs could start the dialog with this packet so we want to make sure it's initialized.
-                        .initialize(npc_id)
-                        .add_next_button();
-
-                    self.interface.open_window(DialogWindow::new(client_state().dialog_window()));
-                }
-                NetworkEvent::AddCloseButton { npc_id } => {
-                    // Some NPCs send the `CloseButtonPacket` after the dialog
-                    // has been closed. We want to filter these out because otherwise we get a
-                    // close button at the start of the next dialog.
-                    if self.interface.is_window_with_class_open(WindowClass::Dialog) {
-                        self.client_state
-                            .follow_mut(client_state().dialog_window())
-                            // Technically this call is redundant since the window is already open
-                            // but we keep it for consistency.
-                            .initialize(npc_id)
-                            .add_close_button();
-                    }
-                }
-                NetworkEvent::AddChoiceButtons { choices, npc_id } => {
-                    self.client_state
-                        .follow_mut(client_state().dialog_window())
-                        // Some NPCs start the dialog with this packet so we need to make sure it's initialized.
-                        .initialize(npc_id)
-                        .add_choice_buttons(choices);
-
-                    self.interface.open_window(DialogWindow::new(client_state().dialog_window()));
-                }
-                NetworkEvent::AddQuestEffect { quest_effect } => {
-                    if let Some(map) = &self.map {
-                        self.particle_holder.add_quest_icon(&self.texture_loader, map, quest_effect)
-                    }
-                }
-                NetworkEvent::RemoveQuestEffect { entity_id } => self.particle_holder.remove_quest_icon(entity_id),
-                NetworkEvent::SetInventory { items } => {
-                    self.client_state
-                        .follow_mut(client_state().inventory())
-                        .fill(&self.async_loader, items);
-                }
-                NetworkEvent::IventoryItemAdded { item } => {
-                    self.client_state
-                        .follow_mut(client_state().inventory())
-                        .add_item(&self.async_loader, item);
-
-                    // TODO: Update the selling items. If you pick up an item
-                    // that you already have the sell window
-                    // should allow you to sell the new
-                    // amount of items.
-                }
-                NetworkEvent::ItemObtained {
-                    item_id,
-                    quantity,
-                    is_identified,
-                } => {
-                    let name = self.library.get::<ItemName>(ItemNameKey { item_id, is_identified }).to_string();
-                    let message = format!("You got {name} ({quantity}).");
-                    self.client_state
-                        .follow_mut(client_state().chat_messages())
-                        .push(ChatMessage::new(message, MessageColor::Information));
-                }
-                NetworkEvent::InventoryItemRemoved { index, amount, .. } => {
-                    self.client_state.follow_mut(client_state().inventory()).remove_item(index, amount);
-                }
-                NetworkEvent::SkillTree { skill_information } => {
-                    *self.client_state.follow_mut(client_state().skill_tree().skills()) =
-                        skill_information.into_iter().map(LearnedSkill::new).collect();
-                }
-                NetworkEvent::UpdateEquippedPosition { index, equipped_position } => {
-                    self.client_state
-                        .follow_mut(client_state().inventory())
-                        .update_equipped_position(index, equipped_position);
-                }
-                NetworkEvent::ChangeJob { account_id, job_id } => {
-                    let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
-                    *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
-                    *self.client_state.follow_mut(client_state().skill_tree().layout()) = layout;
-                    self.client_state
-                        .follow_mut(client_state().skill_tree_window().chosen_skill_level())
-                        .clear();
-
-                    let entity = self
-                        .client_state
-                        .follow_mut(client_state().entities())
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id().0 == account_id.0)
-                        .unwrap();
-
-                    // FIX: A job change does not automatically send packets for the
-                    // inventory and for unequipping items. We should probably manually
-                    // request a full list of items and the hotbar.
-
-                    entity.set_job(&self.library, job_id);
-
-                    if let Some(animation_data) = self.async_loader.request_animation_data_load(
-                        entity.get_entity_id(),
-                        entity.get_entity_type(),
-                        entity.get_entity_part_files(&self.library),
-                    ) {
-                        entity.set_animation_data(animation_data);
-                    }
-                }
-                NetworkEvent::ChangeHair { account_id, hair_id } => {
-                    let entity = self
-                        .client_state
-                        .follow_mut(client_state().entities())
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id().0 == account_id.0)
-                        .unwrap();
-
-                    entity.set_hair(hair_id as usize);
-
-                    if let Some(animation_data) = self.async_loader.request_animation_data_load(
-                        entity.get_entity_id(),
-                        entity.get_entity_type(),
-                        entity.get_entity_part_files(&self.library),
-                    ) {
-                        entity.set_animation_data(animation_data);
-                    }
-                }
-                NetworkEvent::LoggedOut => {
-                    self.networking_system.disconnect_from_map_server();
-                }
-                NetworkEvent::FriendRequest { requestee } => {
-                    self.interface.open_window(FriendRequestWindow::new(requestee));
-                }
-                NetworkEvent::FriendRemoved { account_id, character_id } => {
-                    self.client_state
-                        .follow_mut(client_state().friend_list())
-                        .retain(|friend| !(friend.account_id == account_id && friend.character_id == character_id));
-                }
-                NetworkEvent::FriendAdded { friend } => {
-                    self.client_state.follow_mut(client_state().friend_list()).push(friend);
-                }
-                NetworkEvent::VisualEffect { effect_path, entity_id } => {
-                    let effect = self.effect_loader.get_or_load(effect_path, &self.texture_loader).unwrap();
-                    let frame_timer = effect.new_frame_timer();
-
-                    self.effect_holder.add_effect(Box::new(EffectWithLight::new(
-                        effect,
-                        frame_timer,
-                        EffectCenter::Entity(entity_id, Point3::new(0.0, 0.0, 0.0)),
-                        Vector3::new(0.0, 9.0, 0.0),
-                        // FIX: The point light id needs to be unique.
-                        // The point light manager uses the id to decide which point light
-                        // renders with a shadow. Having duplicate ids might cause some
-                        // visual artifacts, such as flickering, as the point lights switch
-                        // between shadows and no shadows.
-                        PointLightId::new(entity_id.0),
-                        Vector3::new(0.0, 12.0, 0.0),
-                        Color::WHITE,
-                        50.0,
-                        false,
-                    )));
-                }
-                NetworkEvent::AddSkillUnit {
-                    entity_id,
-                    unit_id,
-                    position,
-                } => {
-                    let Some(map) = &self.map else {
-                        continue;
-                    };
-
-                    match unit_id {
-                        UnitId::Firewall => {
-                            let Some(position) = map.get_world_position(position) else {
-                                #[cfg(feature = "debug")]
-                                print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
-                                continue;
-                            };
-
-                            let effect = self.effect_loader.get_or_load("firewall.str", &self.texture_loader).unwrap();
-                            let frame_timer = effect.new_frame_timer();
-
-                            self.effect_holder.add_unit(
-                                Box::new(EffectWithLight::new(
-                                    effect,
-                                    frame_timer,
-                                    EffectCenter::Position(position),
-                                    Vector3::new(0.0, 0.0, 0.0),
-                                    PointLightId::new(unit_id as u32),
-                                    Vector3::new(0.0, 6.0, 0.0),
-                                    Color::rgb_u8(255, 30, 0),
-                                    60.0,
-                                    true,
-                                )),
-                                entity_id,
-                            );
-                        }
-                        UnitId::Pneuma => {
-                            let Some(position) = map.get_world_position(position) else {
-                                #[cfg(feature = "debug")]
-                                print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
-                                continue;
-                            };
-
-                            let effect = self.effect_loader.get_or_load("pneuma1.str", &self.texture_loader).unwrap();
-                            let frame_timer = effect.new_frame_timer();
-
-                            self.effect_holder.add_unit(
-                                Box::new(EffectWithLight::new(
-                                    effect,
-                                    frame_timer,
-                                    EffectCenter::Position(position),
-                                    Vector3::new(0.0, 0.0, 0.0),
-                                    PointLightId::new(unit_id as u32),
-                                    Vector3::new(0.0, 6.0, 0.0),
-                                    Color::rgb_u8(83, 220, 108),
-                                    40.0,
-                                    false,
-                                )),
-                                entity_id,
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                NetworkEvent::RemoveSkillUnit { entity_id } => {
-                    self.effect_holder.remove_unit(entity_id);
-                }
-                NetworkEvent::SetFriendList { friend_list } => {
-                    *self.client_state.follow_mut(client_state().friend_list()) = friend_list;
-                }
-                NetworkEvent::SetHotkeyData { tab, hotkeys } => {
-                    // FIX: Since we only have one hotbar at the moment, we ignore
-                    // everything but 0.
-                    if tab.0 != 0 {
-                        continue;
-                    }
-
-                    if let Some(job_id) = self.client_state.try_follow(this_entity()).map(Entity::get_job_id) {
-                        for (index, hotkey) in hotkeys.into_iter().take(10).enumerate() {
-                            match hotkey {
-                                HotkeyState::Bound(hotkey) => {
-                                    // TODO: Properly distinguish between skill and item.
-                                    let skill_id = SkillId(hotkey.item_or_skill_id as u16);
-
-                                    let mut skill = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick);
-                                    skill.maximum_level.0 = hotkey.quantity_or_skill_level;
-
-                                    self.client_state
-                                        .follow_mut(client_state().hotbar())
-                                        .set_slot(HotbarSlot(index as u16), skill);
-                                }
-                                HotkeyState::Unbound => self
-                                    .client_state
-                                    .follow_mut(client_state().hotbar())
-                                    .unset_slot(HotbarSlot(index as u16)),
-                            }
-                        }
-                    }
-                }
-                NetworkEvent::OpenShop { items } => {
-                    // Close the dialog. Some NPCs don't use the `BuyOrSellPacket` and instead use
-                    // the regular `DialogMenuPacket`. When opening the shop that dialog should be
-                    // closed.
-                    self.client_state.follow_mut(client_state().dialog_window()).end();
-                    self.interface.close_window_with_class(WindowClass::Dialog);
-
-                    *self.client_state.follow_mut(client_state().shop_items()) = items
-                        .into_iter()
-                        .map(|item| self.async_loader.request_shop_item_metadata_load(item))
-                        .collect();
-
-                    self.interface
-                        .open_window(BuyWindow::new(client_state().shop_items(), client_state().buy_cart()));
-                    self.interface.open_window(BuyCartWindow::new(client_state().buy_cart()));
-                }
-                NetworkEvent::AskBuyOrSell { shop_id } => {
-                    self.interface.open_window(BuyOrSellWindow::new(shop_id));
-                }
-                NetworkEvent::BuyingCompleted { result } => match result {
-                    BuyShopItemsResult::Success => {
-                        let _ = self.networking_system.close_shop();
-
-                        // Clear the cart.
-                        self.client_state.follow_mut(client_state().buy_cart()).clear();
-
-                        self.interface.close_window_with_class(WindowClass::Buy);
-                        self.interface.close_window_with_class(WindowClass::BuyCart);
-                    }
-                    BuyShopItemsResult::Error => {
-                        self.client_state
-                            .follow_mut(client_state().chat_messages())
-                            .push(ChatMessage::new("Failed to buy items".to_owned(), MessageColor::Error));
-                    }
-                },
-                NetworkEvent::SellItemList { items } => {
-                    // Close the dialog. Some NPCs don't use the `BuyOrSellPacket` and instead use
-                    // the regular `DialogMenuPacket`. When opening the shop that dialog should be
-                    // closed.
-                    self.client_state.follow_mut(client_state().dialog_window()).end();
-                    self.interface.close_window_with_class(WindowClass::Dialog);
-
-                    let inventory_items = self.client_state.follow(client_state().inventory().items());
-                    let sell_items = items
-                        .into_iter()
-                        .map(|item| {
-                            let inventory_item = inventory_items
-                                .iter()
-                                .find(|inventory_item| inventory_item.index == item.inventory_index)
-                                .expect("item not in inventory");
-
-                            let name = inventory_item.metadata.name.clone();
-                            let texture = inventory_item.metadata.texture.clone();
-                            let quantity = match &inventory_item.details {
-                                korangar_networking::InventoryItemDetails::Regular { amount, .. } => *amount,
-                                korangar_networking::InventoryItemDetails::Equippable { .. } => 1,
-                            };
-
-                            SellItem {
-                                metadata: (ResourceMetadata { name, texture }, quantity),
-                                inventory_index: item.inventory_index,
-                                price: item.price,
-                                overcharge_price: item.overcharge_price,
-                            }
-                        })
-                        .collect();
-
-                    *self.client_state.follow_mut(client_state().sell_items()) = sell_items;
-
-                    self.interface
-                        .open_window(SellWindow::new(client_state().sell_items(), client_state().sell_cart()));
-                    self.interface.open_window(SellCartWindow::new(client_state().sell_cart()));
-                }
-                NetworkEvent::SellingCompleted { result } => match result {
-                    SellItemsResult::Success => {
-                        // Clear the cart.
-                        self.client_state.follow_mut(client_state().buy_cart()).clear();
-
-                        self.interface.close_window_with_class(WindowClass::Sell);
-                        self.interface.close_window_with_class(WindowClass::SellCart);
-                    }
-                    SellItemsResult::Error => {
-                        self.client_state
-                            .follow_mut(client_state().chat_messages())
-                            .push(ChatMessage::new("Failed to sell items".to_owned(), MessageColor::Error));
-                    }
-                },
-                NetworkEvent::AttackFailed {
-                    target_entity_id,
-                    target_position,
-                    player_position,
-                    attack_range,
-                } => {
-                    if let Some(map) = &self.map
-                        && self.client_state.try_follow_mut(this_entity()).is_some()
-                        // Make sure that the entity is on screen.
-                        && self
-                            .client_state
-                            .follow(client_state().entities())
-                            .iter()
-                            .any(|entity| entity.get_entity_id() == target_entity_id)
-                        && let Some(path) =
-                            self.path_finder
-                                .find_walkable_path_in_range(&**map, player_position, target_position, attack_range)
-                    {
-                        let nearest_tile = path.last().unwrap();
-
-                        let _ = self.networking_system.player_move(WorldPosition {
-                            x: nearest_tile.x,
-                            y: nearest_tile.y,
-                            direction: Direction::North,
-                        });
-
-                        *self.client_state.follow_mut(client_state().buffered_action()) = Some(BufferedAction::AttackEntity {
-                            entity_id: target_entity_id,
-                        });
-                    }
-                }
-                NetworkEvent::UpdateSkill {
-                    skill_id,
-                    skill_level,
-                    spell_point_cost,
-                    attack_range,
-                    upgradable,
-                } => {
-                    self.client_state.follow_mut(client_state().skill_tree()).update_skill(
-                        skill_id,
-                        skill_level,
-                        spell_point_cost,
-                        attack_range,
-                        upgradable,
-                    );
-                }
-                NetworkEvent::RemoveSkill { skill_id } => {
-                    self.client_state.follow_mut(client_state().skill_tree()).remove_skill(skill_id);
-                    self.client_state
-                        .follow_mut(client_state().skill_tree_window().chosen_skill_level())
-                        .remove(&skill_id);
-                }
-            }
+        for event in network_events {
+            self.process_network_event(event, client_tick);
         }
+        self.process_interface_effects();
+
+        // Produce a snapshot from current gameplay state. Currently unused but
+        // validates that snapshot creation succeeds. Will be consumed by the
+        // rendering layer when the simulation moves to its own thread.
+        let _snapshot = self
+            .client_state
+            .follow(client_state().gameplay())
+            .create_snapshot(client_tick.0);
 
         #[cfg(feature = "debug")]
         network_event_measurement.stop();
@@ -1901,655 +896,12 @@ impl Client {
             );
         }
 
-        for event in self.input_event_buffer.drain(..) {
-            match event {
-                InputEvent::LogIn {
-                    service_id,
-                    username,
-                    password,
-                } => {
-                    let service = self
-                        .client_state
-                        .follow(client_state().client_info().services())
-                        .iter()
-                        .find(|service| service.service_id() == service_id)
-                        .unwrap();
-                    let address = format!("{}:{}", service.address, service.port);
-                    let socket_address = address
-                        .to_socket_addrs()
-                        .expect("Failed to resolve IP")
-                        .next()
-                        .expect("ill formatted service IP");
+        let input_events: Vec<_> = self.input_event_buffer.drain(..).collect();
 
-                    let packet_version = match service.packet_version {
-                        Some(packet_version) => match packet_version {
-                            PacketVersion::_20220406 => SupportedPacketVersion::_20220406,
-                            PacketVersion::Unsupported(packet_version) => {
-                                self.interface.open_window(ErrorWindow::new(format!(
-                                    "Selected server has an unsupported package version: {packet_version}"
-                                )));
-                                continue;
-                            }
-                        },
-                        None => FALLBACK_PACKET_VERSION,
-                    };
-
-                    self.saved_login_server_address = Some(socket_address);
-                    self.saved_username = username.clone();
-                    self.saved_password = password.clone();
-                    self.saved_packet_version = packet_version;
-
-                    self.networking_system
-                        .connect_to_login_server(packet_version, socket_address, username, password);
-                }
-                InputEvent::SelectServer {
-                    character_server_information,
-                } => {
-                    self.saved_character_server = Some(character_server_information.clone());
-
-                    self.networking_system.disconnect_from_login_server();
-
-                    // Korangar should never attempt to connect to the character
-                    // server before it logged in to the login server, so it's fine to
-                    // unwrap here.
-                    let login_data = self.saved_login_data.as_ref().unwrap();
-                    self.networking_system
-                        .connect_to_character_server(self.saved_packet_version, login_data, character_server_information);
-                }
-                InputEvent::Respawn => {
-                    let _ = self.networking_system.respawn();
-                    self.interface.close_window_with_class(WindowClass::Respawn);
-                }
-                InputEvent::LogOut => {
-                    let _ = self.networking_system.log_out();
-                }
-                InputEvent::LogOutCharacter => {
-                    self.networking_system.disconnect_from_character_server();
-                }
-                InputEvent::Exit => event_loop.exit(),
-                InputEvent::ZoomCamera { zoom_factor } => self.player_camera.soft_zoom(zoom_factor),
-                InputEvent::RotateCamera { rotation } => self.player_camera.soft_rotate(rotation),
-                InputEvent::ResetCameraRotation => self.player_camera.reset_rotation(),
-                InputEvent::ToggleMenuWindow => {
-                    if self.client_state.try_follow(this_entity()).is_some() {
-                        match self.interface.is_window_with_class_open(WindowClass::Menu) {
-                            true => self.interface.close_window_with_class(WindowClass::Menu),
-                            false => self.interface.open_window(MenuWindow),
-                        }
-                    }
-                }
-                InputEvent::ToggleInventoryWindow => {
-                    if self.client_state.try_follow(this_entity()).is_some() {
-                        match self.interface.is_window_with_class_open(WindowClass::Inventory) {
-                            true => self.interface.close_window_with_class(WindowClass::Inventory),
-                            false => self.interface.open_window(InventoryWindow::new(client_state().inventory().items())),
-                        }
-                    }
-                }
-                InputEvent::ToggleEquipmentWindow => {
-                    if self.client_state.try_follow(this_entity()).is_some() {
-                        match self.interface.is_window_with_class_open(WindowClass::Equipment) {
-                            true => self.interface.close_window_with_class(WindowClass::Equipment),
-                            false => self.interface.open_window(EquipmentWindow::new(client_state().inventory().items())),
-                        }
-                    }
-                }
-                InputEvent::ToggleSkillTreeWindow => {
-                    if self.client_state.try_follow(this_entity()).is_some() {
-                        match self.interface.is_window_with_class_open(WindowClass::SkillTree) {
-                            true => self.interface.close_window_with_class(WindowClass::SkillTree),
-                            false => self.interface.open_window(SkillTreeWindow::new(
-                                client_state().skill_tree_window(),
-                                client_state().skill_tree().layout(),
-                                client_state().skill_tree().skills(),
-                                this_player().manually_asserted().skill_points(),
-                            )),
-                        }
-                    }
-                }
-                InputEvent::ToggleStatsWindow => {
-                    if self.client_state.try_follow(this_entity()).is_some() {
-                        match self.interface.is_window_with_class_open(WindowClass::Stats) {
-                            true => self.interface.close_window_with_class(WindowClass::Stats),
-                            false => self.interface.open_window(StatsWindow::new(this_player().manually_asserted())),
-                        }
-                    }
-                }
-                InputEvent::ToggleGameSettingsWindow => match self.interface.is_window_with_class_open(WindowClass::GameSettings) {
-                    true => self.interface.close_window_with_class(WindowClass::GameSettings),
-                    false => self.interface.open_window(GameSettingsWindow::new(client_state().game_settings())),
-                },
-                InputEvent::ToggleInterfaceSettingsWindow => match self.interface.is_window_with_class_open(WindowClass::InterfaceSettings)
-                {
-                    true => self.interface.close_window_with_class(WindowClass::InterfaceSettings),
-                    false => self.interface.open_window(InterfaceSettingsWindow::new(
-                        client_state().interface_settings(),
-                        client_state().interface_settings_capabilities(),
-                    )),
-                },
-                InputEvent::ToggleGraphicsSettingsWindow => match self.interface.is_window_with_class_open(WindowClass::GraphicsSettings) {
-                    true => self.interface.close_window_with_class(WindowClass::GraphicsSettings),
-                    false => self.interface.open_window(GraphicsSettingsWindow::new(
-                        client_state().graphics_settings(),
-                        client_state().graphics_settings_capabilities(),
-                    )),
-                },
-                InputEvent::ToggleAudioSettingsWindow => match self.interface.is_window_with_class_open(WindowClass::AudioSettings) {
-                    true => self.interface.close_window_with_class(WindowClass::AudioSettings),
-                    false => self
-                        .interface
-                        .open_window(AudioSettingsWindow::new(client_state().audio_settings())),
-                },
-                InputEvent::ToggleFriendListWindow => {
-                    if self.client_state.try_follow(this_entity()).is_some() {
-                        match self.interface.is_window_with_class_open(WindowClass::FriendList) {
-                            true => self.interface.close_window_with_class(WindowClass::FriendList),
-                            false => self.interface.open_window(FriendListWindow::new(
-                                client_state().friend_list_window(),
-                                client_state().friend_list(),
-                            )),
-                        }
-                    }
-                }
-                InputEvent::CloseTopWindow => self.interface.close_top_window(&self.client_state),
-                InputEvent::ToggleShowInterface => self.show_interface = !self.show_interface,
-                InputEvent::SelectCharacter { slot } => {
-                    let _ = self.networking_system.select_character(slot);
-                }
-                InputEvent::OpenCharacterCreationWindow { slot } => {
-                    // Clear the name before opening the window.
-                    self.client_state.follow_mut(client_state().create_character_name()).clear();
-
-                    self.interface
-                        .open_window(CharacterCreationWindow::new(client_state().create_character_name(), slot))
-                }
-                InputEvent::CreateCharacter { slot, name } => {
-                    let _ = self.networking_system.create_character(slot, name);
-                }
-                InputEvent::DeleteCharacter { character_id } => {
-                    if self.client_state.follow(client_state().currently_deleting()).is_none() {
-                        let _ = self.networking_system.delete_character(character_id);
-                        *self.client_state.follow_mut(client_state().currently_deleting()) = Some(character_id);
-                    }
-                }
-                InputEvent::SwitchCharacterSlot {
-                    origin_slot,
-                    destination_slot,
-                } => {
-                    let _ = self.networking_system.switch_character_slot(origin_slot, destination_slot);
-                }
-                InputEvent::PlayerMove { destination } => {
-                    if self.client_state.try_follow(this_entity()).is_some() {
-                        let _ = self.networking_system.player_move(WorldPosition {
-                            x: destination.x,
-                            y: destination.y,
-                            direction: Direction::North,
-                        });
-                    }
-
-                    // Unbuffer any buffered action.
-                    *self.client_state.follow_mut(client_state().buffered_action()) = None;
-                }
-                InputEvent::PlayerInteract { entity_id } => {
-                    let entity = self
-                        .client_state
-                        .follow_mut(client_state().entities())
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id() == entity_id);
-
-                    if let Some(entity) = entity {
-                        let _ = match entity.get_entity_type() {
-                            EntityType::Npc => self.networking_system.start_dialog(entity_id),
-                            EntityType::Monster => {
-                                let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
-                                let buffered_action = self.client_state.follow_mut(client_state().buffered_action());
-
-                                if auto_attack {
-                                    *buffered_action = Some(BufferedAction::AttackEntity { entity_id });
-                                }
-
-                                self.networking_system.player_attack(entity_id)
-                            }
-                            EntityType::Warp => self.networking_system.player_move({
-                                let position = entity.get_tile_position();
-                                WorldPosition {
-                                    x: position.x,
-                                    y: position.y,
-                                    direction: Direction::North,
-                                }
-                            }),
-                            _ => Ok(()),
-                        };
-                    }
-                }
-                InputEvent::PickUpItem { entity_id } => {
-                    self.mouse_cursor.set_state(MouseCursorState::PickUpItem, client_tick);
-
-                    if let Some(map) = &self.map {
-                        let player_position = self.client_state.try_follow(this_entity()).map(|player| player.get_tile_position());
-                        let item_position = self
-                            .client_state
-                            .follow(client_state().ground_items())
-                            .iter()
-                            .find(|item| item.get_entity_id() == entity_id)
-                            .map(|item| item.get_tile_position());
-
-                        if let (Some(player_position), Some(item_position)) = (player_position, item_position) {
-                            if player_position
-                                .x
-                                .abs_diff(item_position.x)
-                                .max(player_position.y.abs_diff(item_position.y))
-                                <= ITEM_PICKUP_RANGE.0
-                            {
-                                let _ = self.networking_system.pick_up_item(entity_id);
-
-                                *self.client_state.follow_mut(client_state().buffered_action()) = None;
-                            } else if let Some(path) =
-                                self.path_finder
-                                    .find_walkable_path_in_range(&**map, player_position, item_position, ITEM_PICKUP_RANGE)
-                                && let Some(nearest_tile) = path.last()
-                            {
-                                let _ = self.networking_system.player_move(WorldPosition {
-                                    x: nearest_tile.x,
-                                    y: nearest_tile.y,
-                                    direction: Direction::North,
-                                });
-
-                                *self.client_state.follow_mut(client_state().buffered_action()) =
-                                    Some(BufferedAction::PickUpItem { entity_id });
-                            } else {
-                                *self.client_state.follow_mut(client_state().buffered_action()) = None;
-                            }
-                        }
-                    }
-                }
-                #[cfg(feature = "debug")]
-                InputEvent::WarpToMap { map_name, position } => {
-                    let _ = self.networking_system.warp_to_map(map_name, position);
-                }
-                InputEvent::SendMessage { text } => {
-                    // Handle special client commands.
-                    if text.as_str() == "/nc" {
-                        let auto_attack = self.client_state.follow_mut(client_state().game_settings().auto_attack());
-                        *auto_attack = !*auto_attack;
-                        continue;
-                    }
-
-                    let _ = self
-                        .networking_system
-                        .send_chat_message(self.client_state.follow(client_state().player_name()), &text);
-                }
-                InputEvent::NextDialog { npc_id } => {
-                    let _ = self.networking_system.next_dialog(npc_id);
-                }
-                InputEvent::CloseDialog { npc_id } => {
-                    let _ = self.networking_system.close_dialog(npc_id);
-                    self.client_state.follow_mut(client_state().dialog_window()).end();
-                    self.interface.close_window_with_class(WindowClass::Dialog);
-                }
-                InputEvent::ChooseDialogOption { npc_id, option } => {
-                    let _ = self.networking_system.choose_dialog_option(npc_id, option);
-
-                    if option == -1 {
-                        self.interface.close_window_with_class(WindowClass::Dialog);
-                    }
-                }
-                InputEvent::MoveItem { source, destination, item } => match (source, destination) {
-                    (ItemSource::Inventory, ItemSource::Equipment { position }) => {
-                        let _ = self.networking_system.request_item_equip(item.index, position);
-                    }
-                    (ItemSource::Equipment { .. }, ItemSource::Inventory) => {
-                        let _ = self.networking_system.request_item_unequip(item.index);
-                    }
-                    _ => {}
-                },
-                InputEvent::MoveSkill {
-                    source,
-                    destination,
-                    skill,
-                } => match (source, destination) {
-                    (SkillSource::SkillTree, SkillSource::Hotbar { slot }) => {
-                        self.client_state
-                            .follow_mut(client_state().hotbar())
-                            .update_slot(&mut self.networking_system, slot, skill);
-                    }
-                    (SkillSource::Hotbar { slot }, SkillSource::SkillTree) => {
-                        self.client_state
-                            .follow_mut(client_state().hotbar())
-                            .clear_slot(&mut self.networking_system, slot);
-                    }
-                    (SkillSource::Hotbar { slot: source_slot }, SkillSource::Hotbar { slot: destination_slot }) => {
-                        self.client_state.follow_mut(client_state().hotbar()).swap_slot(
-                            &mut self.networking_system,
-                            source_slot,
-                            destination_slot,
-                        );
-                    }
-                    _ => {}
-                },
-                InputEvent::CastSkill { slot } => {
-                    if let Some(learnable_skill) = self.client_state.follow(client_state().hotbar()).get_skill_in_slot(slot).as_ref()
-                        && let Some(learned_skill) =
-                            self.client_state
-                                .follow(client_state().skill_tree().skills())
-                                .iter()
-                                .find(|learned_skill| {
-                                    learned_skill.skill_id == learnable_skill.skill_id
-                                        && learned_skill.skill_level.0 >= learnable_skill.maximum_level.0
-                                })
-                    {
-                        match learned_skill.skill_type {
-                            SkillType::Passive => {}
-                            SkillType::Attack => {
-                                if let PickerTarget::Entity(entity_id) = input_report.mouse_target {
-                                    let _ = self.networking_system.cast_skill(
-                                        learnable_skill.skill_id,
-                                        learnable_skill.maximum_level,
-                                        entity_id,
-                                    );
-                                }
-                            }
-                            SkillType::Ground | SkillType::Trap => {
-                                if let PickerTarget::Tile { x, y } = input_report.mouse_target {
-                                    let _ = self.networking_system.cast_ground_skill(
-                                        learnable_skill.skill_id,
-                                        learnable_skill.maximum_level,
-                                        TilePosition { x, y },
-                                    );
-                                }
-                            }
-                            SkillType::SelfCast => match learnable_skill.skill_id == ROLLING_CUTTER_ID {
-                                true => {
-                                    let _ = self.networking_system.cast_channeling_skill(
-                                        learnable_skill.skill_id,
-                                        learnable_skill.maximum_level,
-                                        self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                    );
-                                }
-                                false => {
-                                    let _ = self.networking_system.cast_skill(
-                                        learnable_skill.skill_id,
-                                        learnable_skill.maximum_level,
-                                        self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                    );
-                                }
-                            },
-                            SkillType::Support => {
-                                if let PickerTarget::Entity(entity_id) = input_report.mouse_target {
-                                    let _ = self.networking_system.cast_skill(
-                                        learnable_skill.skill_id,
-                                        learnable_skill.maximum_level,
-                                        entity_id,
-                                    );
-                                } else {
-                                    let _ = self.networking_system.cast_skill(
-                                        learnable_skill.skill_id,
-                                        learnable_skill.maximum_level,
-                                        self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                InputEvent::StopSkill { slot } => {
-                    if let Some(skill) = self.client_state.follow(client_state().hotbar()).get_skill_in_slot(slot).as_ref()
-                        && skill.skill_id == ROLLING_CUTTER_ID
-                    {
-                        let _ = self.networking_system.stop_channeling_skill(skill.skill_id);
-                    }
-                }
-                InputEvent::AddFriend { character_name } => {
-                    if character_name.len() > 24 {
-                        #[cfg(feature = "debug")]
-                        print_debug!("[{}] friend name {} is too long", "error".red(), character_name.magenta());
-                    } else {
-                        let _ = self.networking_system.add_friend(character_name);
-                    }
-                }
-                InputEvent::RemoveFriend { account_id, character_id } => {
-                    let _ = self.networking_system.remove_friend(account_id, character_id);
-                }
-                InputEvent::RejectFriendRequest { account_id, character_id } => {
-                    let _ = self.networking_system.reject_friend_request(account_id, character_id);
-                    self.interface.close_window_with_class(WindowClass::FriendRequest);
-                }
-                InputEvent::AcceptFriendRequest { account_id, character_id } => {
-                    let _ = self.networking_system.accept_friend_request(account_id, character_id);
-                    self.interface.close_window_with_class(WindowClass::FriendRequest);
-                }
-                InputEvent::BuyItems { items } => {
-                    let _ = self.networking_system.purchase_items(items);
-                }
-                InputEvent::CloseShop => {
-                    let _ = self.networking_system.close_shop();
-
-                    // Clear the carts.
-                    self.client_state.follow_mut(client_state().buy_cart()).clear();
-                    self.client_state.follow_mut(client_state().sell_cart()).clear();
-
-                    self.interface.close_window_with_class(WindowClass::Buy);
-                    self.interface.close_window_with_class(WindowClass::BuyCart);
-                    self.interface.close_window_with_class(WindowClass::Sell);
-                    self.interface.close_window_with_class(WindowClass::SellCart);
-                }
-                InputEvent::BuyOrSell { shop_id, buy_or_sell } => {
-                    let _ = self.networking_system.select_buy_or_sell(shop_id, buy_or_sell);
-                    self.interface.close_window_with_class(WindowClass::BuyOrSell);
-                }
-                InputEvent::SellItems { items } => {
-                    let _ = self.networking_system.sell_items(items);
-                }
-                InputEvent::StatUp { stat_type } => {
-                    let _ = self.networking_system.request_stat_up(stat_type);
-                }
-                InputEvent::DistributePointsForSkill { skill_id } => {
-                    if let Some(available_skill_points) = self.client_state.try_follow(this_player().skill_points()).copied() {
-                        let job_id = self.client_state.follow(this_entity().manually_asserted()).get_job_id();
-                        let pending_skill_points = self
-                            .client_state
-                            .follow(client_state().skill_tree_window().pending_skill_points())
-                            .len();
-                        let available_skill_points = (available_skill_points as usize).saturating_sub(pending_skill_points);
-
-                        let skill_information = self.library.get::<SkillListInformation>(skill_id);
-                        let learned_skills = self.client_state.follow(client_state().skill_tree().skills());
-
-                        let mut new_skill_points = self
-                            .client_state
-                            .follow(client_state().skill_tree_window().pending_skill_points())
-                            .clone();
-
-                        let current_skill_level = learned_skills
-                            .iter()
-                            .find(|skill| skill.skill_id == skill_id)
-                            .map(|skill| skill.skill_level.0)
-                            .unwrap_or_default()
-                            + new_skill_points
-                                .iter()
-                                .filter(|pending_skill_level| **pending_skill_level == skill_id)
-                                .count() as u16;
-
-                        // If the skill is already at max level we don't do anything
-                        if current_skill_level < skill_information.maximum_level.0 {
-                            let target_skill_level = SkillLevel(current_skill_level + 1);
-
-                            bring_skill_to_level(
-                                &mut new_skill_points,
-                                &self.library,
-                                learned_skills,
-                                job_id,
-                                skill_id,
-                                target_skill_level,
-                                available_skill_points,
-                            );
-
-                            *self
-                                .client_state
-                                .follow_mut(client_state().skill_tree_window().pending_skill_points()) = new_skill_points;
-                        }
-                    }
-                }
-                InputEvent::LevelUpSkills { skill_ids } => {
-                    for skill_id in skill_ids {
-                        if self.networking_system.level_up_skill(skill_id).is_err() {
-                            break;
-                        }
-                    }
-                }
-                #[cfg(feature = "debug")]
-                InputEvent::ReloadLanguage => {
-                    let language = *self.client_state.follow(client_state().interface_settings().language());
-                    *self.client_state.follow_mut(client_state().localization()) =
-                        Localization::load_language(&self.game_file_loader, language);
-                }
-                #[cfg(feature = "debug")]
-                InputEvent::SaveLanguage => {
-                    let language = *self.client_state.follow(client_state().interface_settings().language());
-                    self.client_state.follow(client_state().localization()).save_language(language);
-                }
-                #[cfg(feature = "debug")]
-                InputEvent::OpenMarkerDetails { marker_identifier } => {
-                    if let Some(map) = &self.map {
-                        match marker_identifier {
-                            MarkerIdentifier::Object(key) => {
-                                let inspecting_objects = self.client_state.follow_mut(client_state().inspecting_objects());
-                                let object = map.get_object(key);
-                                let object_path = state::prepare_object_inspection(inspecting_objects, object);
-
-                                self.interface.open_state_window(object_path);
-                            }
-                            MarkerIdentifier::LightSource(key) => {
-                                let inspecting_lights = self.client_state.follow_mut(client_state().inspecting_light_sources());
-                                let light_source = map.get_light_source(key);
-                                let light_source_path = state::prepare_light_source_inspection(inspecting_lights, light_source);
-
-                                self.interface.open_state_window(light_source_path);
-                            }
-                            MarkerIdentifier::SoundSource(index) => {
-                                let inspecting_sounds = self.client_state.follow_mut(client_state().inspecting_sound_sources());
-                                let sound_source = map.get_sound_source(index);
-                                let sound_source_path = state::prepare_sound_source_inspection(inspecting_sounds, sound_source);
-
-                                self.interface.open_state_window(sound_source_path);
-                            }
-                            MarkerIdentifier::EffectSource(index) => {
-                                let inspecting_effects = self.client_state.follow_mut(client_state().inspecting_effect_sources());
-                                let effect_source = map.get_effect_source(index);
-                                let effect_source_path = state::prepare_effect_source_inspection(inspecting_effects, effect_source);
-
-                                self.interface.open_state_window(effect_source_path);
-                            }
-                            MarkerIdentifier::Particle(..) => {
-                                // TODO:
-                            }
-                            MarkerIdentifier::Entity(index) => {
-                                let entity_id = self
-                                    .client_state
-                                    .try_follow(client_state().entities().index(index as usize))
-                                    .expect("entity should exist")
-                                    .get_entity_id();
-
-                                // This can technically still be `None`, violating the API but we handle this
-                                // case in the state window.
-                                let entity_path = client_state().entities().lookup(entity_id).manually_asserted();
-
-                                self.interface.open_state_window(entity_path);
-                            }
-                            MarkerIdentifier::Shadow(..) => {
-                                // TODO:
-                            }
-                        }
-                    }
-                }
-                #[cfg(feature = "debug")]
-                InputEvent::ToggleRenderOptionsWindow => match self.interface.is_window_with_class_open(WindowClass::RenderOptions) {
-                    true => self.interface.close_window_with_class(WindowClass::RenderOptions),
-                    false => self
-                        .interface
-                        .open_window(RenderOptionsWindow::new(client_state().render_options())),
-                },
-                #[cfg(feature = "debug")]
-                InputEvent::OpenMapDataWindow => {
-                    if let Some(map) = self.map.as_ref() {
-                        let inspecting_maps = self.client_state.follow_mut(client_state().inspecting_maps());
-                        let map_data_path = state::prepare_map_inspection(inspecting_maps, map.get_map_data());
-
-                        self.interface.open_state_window(map_data_path);
-                    }
-                }
-                #[cfg(feature = "debug")]
-                InputEvent::ToggleClientStateInspectorWindow => {
-                    match self.interface.is_window_with_class_open(WindowClass::ClientStateInspector) {
-                        true => self.interface.close_window_with_class(WindowClass::ClientStateInspector),
-                        false => self.interface.open_state_window_mut(client_state()),
-                    }
-                }
-                #[cfg(feature = "debug")]
-                InputEvent::ToggleMapsWindow => {
-                    if self.map.is_some() {
-                        match self.interface.is_window_with_class_open(WindowClass::Maps) {
-                            true => self.interface.close_window_with_class(WindowClass::Maps),
-                            false => self.interface.open_window(MapsWindow),
-                        }
-                    }
-                }
-                #[cfg(feature = "debug")]
-                InputEvent::ToggleCommandsWindow => {
-                    if self.map.is_some() {
-                        match self.interface.is_window_with_class_open(WindowClass::Commands) {
-                            true => self.interface.close_window_with_class(WindowClass::Commands),
-                            false => self.interface.open_window(CommandsWindow),
-                        }
-                    }
-                }
-                #[cfg(feature = "debug")]
-                InputEvent::ToggleThemeInspectorWindow => match self.interface.is_window_with_class_open(WindowClass::ThemeInspector) {
-                    true => self.interface.close_window_with_class(WindowClass::ThemeInspector),
-                    false => self.interface.open_window(ThemeInspectorWindow::new(
-                        client_state().theme_inspector_window(),
-                        client_state().menu_theme(),
-                        client_state().in_game_theme(),
-                        client_state().world_theme(),
-                    )),
-                },
-                #[cfg(feature = "debug")]
-                InputEvent::ToggleProfilerWindow => match self.interface.is_window_with_class_open(WindowClass::Profiler) {
-                    true => self.interface.close_window_with_class(WindowClass::Profiler),
-                    false => self.interface.open_window(ProfilerWindow::new(client_state().profiler_window())),
-                },
-                #[cfg(feature = "debug")]
-                InputEvent::TogglePacketInspectorWindow => match self.interface.is_window_with_class_open(WindowClass::PacketInspector) {
-                    true => self.interface.close_window_with_class(WindowClass::PacketInspector),
-                    false => self
-                        .interface
-                        .open_window(PacketInspectorWindow::new(client_state().packet_history())),
-                },
-                #[cfg(feature = "debug")]
-                InputEvent::ToggleCacheStatisticsWindow => match self.interface.is_window_with_class_open(WindowClass::CacheStatistics) {
-                    true => self.interface.close_window_with_class(WindowClass::CacheStatistics),
-                    false => self.interface.open_state_window(client_state().cache_statistics()),
-                },
-                #[cfg(feature = "debug")]
-                InputEvent::CameraLookAround { offset } => self.debug_camera.look_around(offset),
-                #[cfg(feature = "debug")]
-                InputEvent::CameraMoveForward => self.debug_camera.move_forward(delta_time as f32),
-                #[cfg(feature = "debug")]
-                InputEvent::CameraMoveBackward => self.debug_camera.move_backward(delta_time as f32),
-                #[cfg(feature = "debug")]
-                InputEvent::CameraMoveLeft => self.debug_camera.move_left(delta_time as f32),
-                #[cfg(feature = "debug")]
-                InputEvent::CameraMoveRight => self.debug_camera.move_right(delta_time as f32),
-                #[cfg(feature = "debug")]
-                InputEvent::CameraMoveUp => self.debug_camera.move_up(delta_time as f32),
-                #[cfg(feature = "debug")]
-                InputEvent::CameraAccelerate => self.debug_camera.accelerate(),
-                #[cfg(feature = "debug")]
-                InputEvent::CameraDecelerate => self.debug_camera.decelerate(),
-                #[cfg(feature = "debug")]
-                InputEvent::InspectFrame { measurement } => self.interface.open_window(FrameInspectorWindow::new(measurement)),
-            }
+        for event in input_events {
+            self.process_input_event(event, event_loop, client_tick, &input_report, delta_time);
         }
+        self.process_interface_effects();
 
         #[cfg(feature = "debug")]
         input_event_measurement.stop();
@@ -2562,21 +914,21 @@ impl Client {
                 (LoaderId::AnimationData(entity_id), LoadableResource::AnimationData(animation_data)) => {
                     if let Some(entity) = self
                         .client_state
-                        .follow_mut(client_state().entities())
+                        .follow_mut(client_state().gameplay()).entities
                         .iter_mut()
                         .find(|entity| entity.get_entity_id() == entity_id)
                     {
                         entity.set_animation_data(animation_data);
                     } else if let Some(entity) = self
                         .client_state
-                        .follow_mut(client_state().dead_entities())
+                        .follow_mut(client_state().gameplay()).dead_entities
                         .iter_mut()
                         .find(|entity| entity.get_entity_id() == entity_id)
                     {
                         entity.set_animation_data(animation_data);
                     } else if let Some(item) = self
                         .client_state
-                        .follow_mut(client_state().ground_items())
+                        .follow_mut(client_state().gameplay()).ground_items
                         .iter_mut()
                         .find(|item| item.get_entity_id() == entity_id)
                     {
@@ -2585,27 +937,28 @@ impl Client {
                 }
                 (LoaderId::ItemSprite(item_id), LoadableResource::ItemSprite { texture }) => {
                     self.client_state
-                        .follow_mut(client_state().shop_items())
+                        .follow_mut(client_state().gameplay()).shop_items
                         .iter_mut()
                         .filter(|item| item.item_id == item_id)
                         .for_each(|item| item.metadata.texture = Some(texture.clone()));
 
                     self.client_state
-                        .follow_mut(client_state().inventory())
+                        .follow_mut(client_state().gameplay()).inventory
                         .update_item_sprite(item_id, texture);
                 }
                 (LoaderId::Map(..), LoadableResource::Map { map, position }) => {
                     match self.client_state.try_follow(this_player()).is_none() {
                         true => {
                             // Load of main menu map
+                            self.map_collision_data = Some(Arc::new(map.extract_collision_data()));
                             let map = self.map.insert(map);
 
                             map.set_ambient_sound_sources(&self.audio_engine);
                             self.audio_engine.play_background_music_track(DEFAULT_BACKGROUND_MUSIC);
 
                             self.interface.open_window(CharacterSelectionWindow::new(
-                                client_state().character_slots(),
-                                client_state().switch_request(),
+                                client_state().gameplay().character_slots(),
+                                client_state().gameplay().switch_request(),
                             ));
 
                             self.start_camera.set_focus_point(START_CAMERA_FOCUS_POINT);
@@ -2613,6 +966,7 @@ impl Client {
                         }
                         false => {
                             // Normal map switch
+                            self.map_collision_data = Some(Arc::new(map.extract_collision_data()));
                             let map = self.map.insert(map);
 
                             map.set_ambient_sound_sources(&self.audio_engine);
@@ -2628,13 +982,13 @@ impl Client {
                             }
 
                             self.directional_shadow_camera.set_level_bound(map.get_level_bound());
-                            let _ = self.networking_system.map_loaded();
+                            let _ = self.sim.networking_system.map_loaded();
                         }
                     }
                 }
                 (LoaderId::SkillSprite(skill_id), LoadableResource::SkillSprite { sprite }) => {
                     self.client_state
-                        .follow_mut(client_state().hotbar().skills())
+                        .follow_mut(client_state().gameplay()).hotbar.skills_mut()
                         .iter_mut()
                         .filter_map(|slot| slot.as_mut())
                         .filter(|skill| skill.skill_id == skill_id)
@@ -2644,7 +998,7 @@ impl Client {
 
                     if let Some(skill) = self
                         .client_state
-                        .follow_mut(client_state().skill_tree().layout().tabs())
+                        .follow_mut(client_state().gameplay()).skill_tree.layout_mut().tabs
                         .iter_mut()
                         .flat_map(|tab| tab.skills.values_mut())
                         .find(|skill| skill.skill_id == skill_id)
@@ -2654,7 +1008,7 @@ impl Client {
                 }
                 (LoaderId::SkillActions(skill_id), LoadableResource::SkillActions { actions }) => {
                     self.client_state
-                        .follow_mut(client_state().hotbar().skills())
+                        .follow_mut(client_state().gameplay()).hotbar.skills_mut()
                         .iter_mut()
                         .filter_map(|slot| slot.as_mut())
                         .filter(|skill| skill.skill_id == skill_id)
@@ -2664,7 +1018,7 @@ impl Client {
 
                     if let Some(skill) = self
                         .client_state
-                        .follow_mut(client_state().skill_tree().layout().tabs())
+                        .follow_mut(client_state().gameplay()).skill_tree.layout_mut().tabs
                         .iter_mut()
                         .flat_map(|tab| tab.skills.values_mut())
                         .find(|skill| skill.skill_id == skill_id)
@@ -2707,6 +1061,27 @@ impl Client {
             );
         }
 
+        let currently_playing = self.client_state.try_follow(this_player()).is_some();
+
+        // Update entities (before borrowing map for rendering).
+        if self.map.is_some() {
+            #[cfg(feature = "debug")]
+            let update_entities_measurement = Profiler::start_measurement("update entities");
+
+            #[cfg(feature = "debug")]
+            let render_options = *self.client_state.follow(client_state().render_options());
+
+            self.update_entities(
+                currently_playing,
+                #[cfg(feature = "debug")]
+                &render_options,
+                client_tick,
+            );
+
+            #[cfg(feature = "debug")]
+            update_entities_measurement.stop();
+        }
+
         // Main map update and render loop
         if let Some(map) = self.map.as_ref() {
             #[cfg(feature = "debug")]
@@ -2736,90 +1111,6 @@ impl Client {
 
             #[cfg(feature = "debug")]
             update_main_camera_measurement.stop();
-
-            #[cfg(feature = "debug")]
-            let update_entities_measurement = Profiler::start_measurement("update entities");
-
-            let currently_playing = self.client_state.try_follow(this_player()).is_some();
-
-            {
-                let current_camera: &(dyn Camera + Send + Sync) = match currently_playing {
-                    #[cfg(feature = "debug")]
-                    _ if render_options.use_debug_camera => &self.debug_camera,
-                    true => &self.player_camera,
-                    false => &self.start_camera,
-                };
-
-                self.client_state
-                    .follow_mut(client_state().entities())
-                    .iter_mut()
-                    .for_each(|entity| entity.update(&self.audio_engine, self.map.as_ref().unwrap(), current_camera, client_tick));
-
-                self.client_state
-                    .follow_mut(client_state().dead_entities())
-                    .iter_mut()
-                    .for_each(|entity| {
-                        entity.update(&self.audio_engine, self.map.as_ref().unwrap(), current_camera, client_tick);
-
-                        if entity.is_death_animation_over() && !entity.is_fading() {
-                            entity.fade_out(DisappearanceReason::Died, client_tick);
-                        }
-                    });
-
-                self.client_state
-                    .follow_mut(client_state().ground_items())
-                    .iter_mut()
-                    .for_each(|item| item.update(client_tick));
-
-                // Remove entities that have finished fading out.
-                self.client_state
-                    .follow_mut(client_state().entities())
-                    .retain(|entity| !entity.should_be_removed(client_tick));
-
-                self.client_state
-                    .follow_mut(client_state().dead_entities())
-                    .retain(|entity| !entity.should_be_removed(client_tick));
-
-                self.client_state
-                    .follow_mut(client_state().ground_items())
-                    .retain(|item| !item.should_be_removed(client_tick));
-
-                // Buffered attack (the player tried attacking while out of range).
-                let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
-                if self
-                    .client_state
-                    .try_follow(this_entity())
-                    .is_some_and(|player| player.stopped_moving())
-                {
-                    let buffered_action = self.client_state.follow_mut(client_state().buffered_action()).take();
-
-                    if let Some(buffered_action) = buffered_action {
-                        match buffered_action {
-                            BufferedAction::AttackEntity { entity_id } => {
-                                let _ = self.networking_system.player_attack(entity_id);
-
-                                if auto_attack {
-                                    *self.client_state.follow_mut(client_state().buffered_action()) =
-                                        Some(BufferedAction::AttackEntity { entity_id });
-                                }
-                            }
-                            BufferedAction::PickUpItem { entity_id } => {
-                                if self
-                                    .client_state
-                                    .follow(client_state().ground_items())
-                                    .iter()
-                                    .any(|item| item.get_entity_id() == entity_id)
-                                {
-                                    let _ = self.networking_system.pick_up_item(entity_id);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            #[cfg(feature = "debug")]
-            update_entities_measurement.stop();
 
             #[cfg(feature = "debug")]
             let update_videos_measurement = Profiler::start_measurement("update videos");
@@ -2905,7 +1196,7 @@ impl Client {
 
             self.particle_holder.update(delta_time as f32);
             self.effect_holder
-                .update(self.client_state.follow(client_state().entities()), delta_time as f32);
+                .update(&self.client_state.follow(client_state().gameplay()).entities, delta_time as f32);
 
             self.mouse_cursor.update(client_tick);
 
@@ -2957,7 +1248,7 @@ impl Client {
                     &mut self.debug_marker_renderer,
                     current_camera,
                     &render_options,
-                    self.client_state.follow(client_state().entities()),
+                    &self.client_state.follow(client_state().gameplay()).entities,
                     &point_light_set,
                     hovered_marker_identifier,
                 );
@@ -2967,7 +1258,7 @@ impl Client {
                     &mut self.middle_interface_renderer,
                     current_camera,
                     &render_options,
-                    self.client_state.follow(client_state().entities()),
+                    &self.client_state.follow(client_state().gameplay()).entities,
                     &point_light_set,
                     hovered_marker_identifier,
                 );
@@ -3023,14 +1314,14 @@ impl Client {
                     map.render_entity_pathing(
                         &mut self.directional_shadow_model_instructions,
                         model_batches,
-                        self.client_state.follow(client_state().entities()),
+                        &self.client_state.follow(client_state().gameplay()).entities,
                         &self.pathing_texture_set,
                     );
 
                     #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_ground_items))]
                     map.render_ground_items(
                         entity_instructions,
-                        self.client_state.follow(client_state().ground_items()),
+                        &self.client_state.follow(client_state().gameplay()).ground_items,
                         &partition_camera,
                         client_tick,
                     );
@@ -3038,7 +1329,7 @@ impl Client {
                     #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_entities))]
                     map.render_entities(
                         entity_instructions,
-                        self.client_state.follow(client_state().entities()),
+                        &self.client_state.follow(client_state().gameplay()).entities,
                         &partition_camera,
                         client_tick,
                     );
@@ -3046,7 +1337,7 @@ impl Client {
                     #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_entities))]
                     map.render_dead_entities(
                         entity_instructions,
-                        self.client_state.follow(client_state().dead_entities()),
+                        &self.client_state.follow(client_state().gameplay()).dead_entities,
                         &partition_camera,
                         client_tick,
                     );
@@ -3107,7 +1398,7 @@ impl Client {
                 map.render_entity_pathing(
                     &mut self.model_instructions,
                     &mut self.model_batches,
-                    self.client_state.follow(client_state().entities()),
+                    &self.client_state.follow(client_state().gameplay()).entities,
                     &self.pathing_texture_set,
                 );
 
@@ -3120,7 +1411,7 @@ impl Client {
                 #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_ground_items))]
                 map.render_ground_items(
                     &mut self.entity_instructions,
-                    self.client_state.follow(client_state().ground_items()),
+                    &self.client_state.follow(client_state().gameplay()).ground_items,
                     entity_camera,
                     client_tick,
                 );
@@ -3128,7 +1419,7 @@ impl Client {
                 #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_entities))]
                 map.render_entities(
                     &mut self.entity_instructions,
-                    self.client_state.follow(client_state().entities()),
+                    &self.client_state.follow(client_state().gameplay()).entities,
                     entity_camera,
                     client_tick,
                 );
@@ -3136,7 +1427,7 @@ impl Client {
                 #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_entities))]
                 map.render_dead_entities(
                     &mut self.entity_instructions,
-                    self.client_state.follow(client_state().dead_entities()),
+                    &self.client_state.follow(client_state().gameplay()).dead_entities,
                     entity_camera,
                     client_tick,
                 );
@@ -3145,13 +1436,13 @@ impl Client {
                 if render_options.show_entities_debug {
                     map.render_entities_debug(
                         &mut self.rectangle_instructions,
-                        self.client_state.follow(client_state().entities()),
+                        &self.client_state.follow(client_state().gameplay()).entities,
                         entity_camera,
                     );
 
                     map.render_entities_debug(
                         &mut self.rectangle_instructions,
-                        self.client_state.follow(client_state().dead_entities()),
+                        &self.client_state.follow(client_state().gameplay()).dead_entities,
                         entity_camera,
                     );
                 }
@@ -3196,7 +1487,7 @@ impl Client {
                     current_camera,
                     screen_size,
                     scaling,
-                    self.client_state.follow(client_state().entities()),
+                    &self.client_state.follow(client_state().gameplay()).entities,
                 );
 
                 self.effect_holder.render(&mut self.effect_renderer, current_camera);
@@ -3240,14 +1531,14 @@ impl Client {
                         PickerTarget::Entity(entity_id) if !is_interface_hovered => {
                             if self
                                 .client_state
-                                .follow(client_state().ground_items())
+                                .follow(client_state().gameplay()).ground_items
                                 .iter()
                                 .any(|item| item.get_entity_id() == entity_id)
                             {
                                 MouseCursorState::HoverItem
                             } else {
                                 self.client_state
-                                    .follow(client_state().entities())
+                                    .follow(client_state().gameplay()).entities
                                     .iter()
                                     .find(|entity| entity.get_entity_id() == entity_id)
                                     .map(|entity| match entity.get_entity_type() {
@@ -3275,7 +1566,7 @@ impl Client {
                                     PickerTarget::Entity(entity_id) => {
                                         let is_ground_item = self
                                             .client_state
-                                            .follow(client_state().ground_items())
+                                            .follow(client_state().gameplay()).ground_items
                                             .iter()
                                             .any(|item| item.get_entity_id() == entity_id);
 
@@ -3343,12 +1634,12 @@ impl Client {
                     interface_frame
                 };
 
-                let buffered_action = *self.client_state.follow(client_state().buffered_action());
+                let buffered_action = self.client_state.follow(client_state().gameplay()).buffered_action;
 
                 if let Some(BufferedAction::AttackEntity { entity_id }) = buffered_action
                     && let Some(entity) = self
                         .client_state
-                        .follow(client_state().entities())
+                        .follow(client_state().gameplay()).entities
                         .iter()
                         .find(|entity| entity.get_entity_id() == entity_id)
                 {
@@ -3375,7 +1666,7 @@ impl Client {
                         if !interface_frame.is_interface_hovered() && is_mouse_mode_default {
                             if let Some(entity) = self
                                 .client_state
-                                .follow(client_state().entities())
+                                .follow(client_state().gameplay()).entities
                                 .iter()
                                 .find(|entity| entity.get_entity_id() == entity_id)
                             {
@@ -3397,7 +1688,7 @@ impl Client {
                                 }
                             } else if let Some(item) = self
                                 .client_state
-                                .follow(client_state().ground_items())
+                                .follow(client_state().gameplay()).ground_items
                                 .iter()
                                 .find(|item| item.get_entity_id() == entity_id)
                             {
@@ -3641,6 +1932,1670 @@ impl Client {
             self.active_interface_settings.world_theme = world_theme;
         }
     }
+
+    fn process_interface_effects(&mut self) {
+        use crate::interface::effect::InterfaceEffect;
+
+        let effects: Vec<_> = self.interface_effects.drain(..).collect();
+
+        for effect in effects {
+            match effect {
+                InterfaceEffect::CloseWindowClass(class) => {
+                    self.interface.close_window_with_class(class);
+                }
+                InterfaceEffect::CloseAllWindows => {
+                    #[cfg(not(feature = "debug"))]
+                    self.interface.close_all_windows();
+
+                    #[cfg(feature = "debug")]
+                    self.interface.close_all_windows_except(DEBUG_WINDOWS);
+                }
+                InterfaceEffect::ShowError(message) => {
+                    self.interface.open_window(ErrorWindow::new(message));
+                }
+                InterfaceEffect::PlaySoundEffect(key) => {
+                    self.audio_engine.play_sound_effect(key);
+                }
+            }
+        }
+    }
+
+    fn update_entities(
+        &mut self,
+        currently_playing: bool,
+        #[cfg(feature = "debug")] render_options: &RenderOptions,
+        client_tick: ClientTick,
+    ) {
+        let current_camera: &(dyn Camera + Send + Sync) = match currently_playing {
+            #[cfg(feature = "debug")]
+            _ if render_options.use_debug_camera => &self.debug_camera,
+            true => &self.player_camera,
+            false => &self.start_camera,
+        };
+
+        // Phase 1: Simulation updates (no camera/audio dependency).
+        // Uses MapCollisionData instead of Map -- no GPU types needed.
+        // This phase can move to the simulation thread.
+        {
+            let collision_data = self.map_collision_data.as_ref().unwrap();
+            let get_pos = |pos| collision_data.get_world_position(pos);
+            let gameplay = self.client_state.follow_mut(client_state().gameplay());
+
+            gameplay.entities.iter_mut().for_each(|entity| entity.update_simulation(&get_pos, client_tick));
+            gameplay.dead_entities.iter_mut().for_each(|entity| entity.update_simulation(&get_pos, client_tick));
+            gameplay.process_dead_entity_fades(client_tick);
+            gameplay.cleanup_faded(client_tick);
+        }
+
+        // Phase 2: Interface updates (need camera + audio).
+        // These stay on the main thread.
+        {
+            let gameplay = self.client_state.follow_mut(client_state().gameplay());
+
+            gameplay.entities.iter_mut().for_each(|entity| {
+                entity.update_interface(&self.audio_engine, current_camera, client_tick);
+            });
+            gameplay.dead_entities.iter_mut().for_each(|entity| {
+                entity.update_interface(&self.audio_engine, current_camera, client_tick);
+            });
+        }
+
+        // Buffered action (the player tried attacking/picking up while out of range).
+        let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
+
+        if let Some(action) = self
+            .client_state
+            .follow_mut(client_state().gameplay())
+            .take_buffered_action_if_stopped()
+        {
+            match action {
+                BufferedAction::AttackEntity { entity_id } => {
+                    let _ = self.sim.networking_system.player_attack(entity_id);
+
+                    if auto_attack {
+                        self.client_state.follow_mut(client_state().gameplay()).buffer_attack(entity_id);
+                    }
+                }
+                BufferedAction::PickUpItem { entity_id } => {
+                    if self.client_state.follow(client_state().gameplay()).has_ground_item(entity_id) {
+                        let _ = self.sim.networking_system.pick_up_item(entity_id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn process_network_event(&mut self, event: NetworkEvent, client_tick: ClientTick) {
+        use crate::interface::effect::InterfaceEffect;
+
+            match event {
+                NetworkEvent::LoginServerConnected {
+                    character_servers,
+                    login_data,
+                } => {
+                    self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
+
+                    // Remove `_m`/`_f` suffix from the username. The suffix is only for *creating*
+                    // an account and thus can (and needs to) be removed after the first successful
+                    // login.
+                    {
+                        let selected_service_path =
+                            SelectedServicePath::new(client_state().login_window(), client_state().login_settings());
+                        let username_path = selected_service_path.username();
+
+                        let username = self.client_state.follow_mut(username_path);
+
+                        if let Some(stripped) = username.strip_suffix("_m") {
+                            *username = stripped.to_owned();
+                        } else if let Some(stripped) = username.strip_suffix("_f") {
+                            *username = stripped.to_owned();
+                        }
+                    }
+
+                    self.sim.saved_login_data = Some(login_data);
+
+                    self.client_state.follow_mut(client_state().gameplay()).set_character_servers(character_servers);
+
+                    #[cfg(not(feature = "debug"))]
+                    self.interface.close_all_windows();
+
+                    #[cfg(feature = "debug")]
+                    self.interface.close_all_windows_except(DEBUG_WINDOWS);
+
+                    self.interface
+                        .open_window(ServerSelectionWindow::new(client_state().gameplay().character_servers()));
+                }
+                NetworkEvent::LoginServerConnectionFailed { message, .. } => {
+                    self.sim.networking_system.disconnect_from_login_server();
+
+                    self.interface_effects.push(InterfaceEffect::ShowError(message.to_owned()));
+                }
+                NetworkEvent::LoginServerDisconnected { reason } => {
+                    if reason != DisconnectReason::ClosedByClient {
+                        // TODO: Make this an on-screen popup.
+                        #[cfg(feature = "debug")]
+                        print_debug!("Disconnection from the character server with error");
+
+                        let socket_address = self.sim.saved_login_server_address.unwrap();
+                        self.sim.networking_system.connect_to_login_server(
+                            self.sim.saved_packet_version,
+                            socket_address,
+                            &self.sim.saved_username,
+                            &self.sim.saved_password,
+                        );
+                    }
+                }
+                NetworkEvent::CharacterServerConnected { normal_slot_count } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay()).character_slots
+                        .set_slot_count(normal_slot_count);
+
+                    let _ = self.sim.networking_system.request_character_list();
+                }
+                NetworkEvent::CharacterServerConnectionFailed { message, .. } => {
+                    self.sim.networking_system.disconnect_from_character_server();
+                    self.interface_effects.push(InterfaceEffect::ShowError(message.to_owned()));
+                }
+                NetworkEvent::CharacterServerDisconnected { reason } => {
+                    if reason != DisconnectReason::ClosedByClient {
+                        // TODO: Make this an on-screen popup.
+                        #[cfg(feature = "debug")]
+                        print_debug!("Disconnection from the character server with error");
+
+                        let login_data = self.sim.saved_login_data.as_ref().unwrap();
+                        let server = self.sim.saved_character_server.clone().unwrap();
+                        self.sim.networking_system
+                            .connect_to_character_server(self.sim.saved_packet_version, login_data, server);
+                    } else if !self.sim.networking_system.is_map_server_connected() {
+                        #[cfg(not(feature = "debug"))]
+                        self.interface.close_all_windows();
+
+                        #[cfg(feature = "debug")]
+                        self.interface.close_all_windows_except(DEBUG_WINDOWS);
+
+                        self.interface.open_window(LoginWindow::new(
+                            client_state().login_window(),
+                            client_state().login_settings(),
+                            client_state().client_info(),
+                        ));
+                    }
+                }
+                NetworkEvent::MapServerDisconnected { reason } => {
+                    if reason != DisconnectReason::ClosedByClient {
+                        // TODO: Make this an on-screen popup.
+                        #[cfg(feature = "debug")]
+                        print_debug!("Disconnection from the map server with error");
+                    }
+
+                    let login_data = self.sim.saved_login_data.as_ref().unwrap();
+                    let server = self.sim.saved_character_server.clone().unwrap();
+                    self.sim.networking_system
+                        .connect_to_character_server(self.sim.saved_packet_version, login_data, server);
+
+                    self.map = None;
+                    self.map_collision_data = None;
+
+                    self.particle_holder.clear();
+                    self.effect_holder.clear();
+                    self.point_light_manager.clear();
+                    self.audio_engine.clear_ambient_sound();
+
+                    self.client_state.follow_mut(client_state().gameplay()).clear_on_disconnect();
+
+                    self.audio_engine.play_background_music_track(None);
+
+                    self.interface_effects.push(InterfaceEffect::CloseAllWindows);
+
+                    self.async_loader
+                        .request_map_load(DEFAULT_MAP.to_string(), Some(TilePosition::new(0, 0)));
+                }
+                NetworkEvent::InitialStats {
+                    strength_stat_points_cost,
+                    agility_stat_points_cost,
+                    vitality_stat_points_cost,
+                    intelligence_stat_points_cost,
+                    dexterity_stat_points_cost,
+                    luck_stat_points_cost,
+                } => {
+                    self.client_state.follow_mut(client_state().gameplay()).set_stat_costs(
+                        strength_stat_points_cost,
+                        agility_stat_points_cost,
+                        vitality_stat_points_cost,
+                        intelligence_stat_points_cost,
+                        dexterity_stat_points_cost,
+                        luck_stat_points_cost,
+                    );
+                }
+                NetworkEvent::ResurrectPlayer { entity_id } => {
+                    // If the resurrected player is us, close the resurrect window.
+                    if self
+                        .client_state
+                        .try_follow(this_entity())
+                        .is_some_and(|player| player.get_entity_id() == entity_id)
+                    {
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
+                    }
+                }
+                NetworkEvent::PlayerStandUp { entity_id } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .set_entity_idle(entity_id, client_tick);
+                }
+                NetworkEvent::AccountId { .. } => {}
+                NetworkEvent::CharacterList { characters } => {
+                    self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
+
+                    self.client_state.follow_mut(client_state().gameplay()).set_characters(characters);
+
+                    if !self.interface.is_window_with_class_open(WindowClass::CharacterSelection) {
+                        // TODO: this will do one unnecessary restore_focus. check
+                        // if that will be problematic
+
+                        #[cfg(not(feature = "debug"))]
+                        self.interface.close_all_windows();
+
+                        #[cfg(feature = "debug")]
+                        self.interface.close_all_windows_except(DEBUG_WINDOWS);
+
+                        self.interface.open_window(CharacterSelectionWindow::new(
+                            client_state().gameplay().character_slots(),
+                            client_state().gameplay().switch_request(),
+                        ));
+                    }
+                }
+                NetworkEvent::CharacterSelectionFailed { message, .. } => self.interface_effects.push(InterfaceEffect::ShowError(message.to_owned())),
+                NetworkEvent::CharacterDeleted => {
+                    self.client_state.follow_mut(client_state().gameplay()).confirm_character_deleted();
+                }
+                NetworkEvent::CharacterDeletionFailed { message, .. } => {
+                    self.client_state.follow_mut(client_state().gameplay()).cancel_character_deletion();
+                    self.interface_effects.push(InterfaceEffect::ShowError(message.to_owned()))
+                }
+                NetworkEvent::CharacterSelected { login_data, .. } => {
+                    self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
+
+                    let saved_login_data = self.sim.saved_login_data.as_ref().unwrap();
+                    self.sim.networking_system.disconnect_from_character_server();
+                    self.sim.networking_system
+                        .connect_to_map_server(self.sim.saved_packet_version, saved_login_data, login_data);
+                    // Ask for the client tick right away, so that the player isn't de-synced when
+                    // they spawn on the map.
+                    let _ = self.sim.networking_system.request_client_tick();
+
+                    let character_information = self
+                        .client_state
+                        .follow(client_state().gameplay()).character_slots
+                        .with_id(login_data.character_id)
+                        .cloned()
+                        .unwrap();
+
+                    let mut player = Entity::Player(Player::new(
+                        &self.library,
+                        saved_login_data.account_id,
+                        &character_information,
+                        client_tick,
+                    ));
+
+                    self.client_state.follow_mut(client_state().gameplay()).player_name = character_information.name;
+
+                    let entity_id = player.get_entity_id();
+                    let entity_type = player.get_entity_type();
+                    let entity_part_files = player.get_entity_part_files(&self.library);
+
+                    if let Some(animation_data) = self
+                        .async_loader
+                        .request_animation_data_load(entity_id, entity_type, entity_part_files)
+                    {
+                        player.set_animation_data(animation_data);
+                    }
+
+                    let layout = self.async_loader.request_skill_tree_layout_load(player.get_job_id(), client_tick);
+                    *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
+                    self.client_state.follow_mut(client_state().gameplay()).skill_tree.set_layout(layout);
+                    self.client_state
+                        .follow_mut(client_state().skill_tree_window().chosen_skill_level())
+                        .clear();
+
+                    self.client_state.follow_mut(client_state().gameplay()).add_entity(player);
+
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::CharacterSelection));
+                    self.interface.open_window(CharacterOverviewWindow::new(
+                        client_state().gameplay().player_name(),
+                        // TODO: Check that manually asserting is fine. Technically this window should only
+                        // be open while the player is selected.
+                        this_player().manually_asserted().base_level(),
+                        // TODO: Check that manually asserting is fine. Technically this window should only
+                        // be open while the player is selected.
+                        this_player().manually_asserted().job_level(),
+                    ));
+                    self.interface
+                        .open_window(ChatWindow::new(client_state().chat_window(), client_state().gameplay().chat_messages()));
+                    self.interface.open_window(HotbarWindow::new(
+                        client_state().gameplay().hotbar().skills(),
+                        client_state().gameplay().skill_tree().skills(),
+                    ));
+
+                    // Put the dialog system in a well-defined state.
+                    self.client_state.follow_mut(client_state().dialog_window()).end();
+
+                    self.map = None;
+                    self.map_collision_data = None;
+
+                    self.particle_holder.clear();
+                    self.effect_holder.clear();
+                    self.point_light_manager.clear();
+                    self.audio_engine.clear_ambient_sound();
+                }
+                NetworkEvent::CharacterCreated { character_information } => {
+                    self.client_state.follow_mut(client_state().gameplay()).add_character(character_information);
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::CharacterCreation));
+                }
+                NetworkEvent::CharacterCreationFailed { message, .. } => {
+                    self.interface_effects.push(InterfaceEffect::ShowError(message.to_owned()));
+                }
+                NetworkEvent::CharacterSlotSwitched => {
+                    self.client_state.follow_mut(client_state().gameplay()).confirm_character_slot_switched();
+                }
+                NetworkEvent::CharacterSlotSwitchFailed => {
+                    self.interface
+                        .open_window(ErrorWindow::new("Failed to switch character slots".to_owned()));
+                }
+                NetworkEvent::AddEntity { entity_data } => {
+                    if let Some(map) = &self.map
+                        && let Some(npc) = Npc::new(&self.library, map, &mut self.sim.path_finder, entity_data, client_tick)
+                    {
+                        let mut npc = Entity::Npc(npc);
+
+                        let entity_id = npc.get_entity_id();
+                        let entity_type = npc.get_entity_type();
+                        let entity_part_files = npc.get_entity_part_files(&self.library);
+
+                        if let Some(animation_data) =
+                            self.async_loader
+                                .request_animation_data_load(entity_id, entity_type, entity_part_files)
+                        {
+                            npc.set_animation_data(animation_data);
+                        }
+
+                        #[cfg(feature = "debug")]
+                        npc.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
+
+                        self.client_state
+                            .follow_mut(client_state().gameplay())
+                            .replace_or_add_entity(npc, client_tick);
+                    }
+                }
+                NetworkEvent::RemoveEntity { entity_id, reason } => {
+                    if reason == DisappearanceReason::Died {
+                        let player_died = self
+                            .client_state
+                            .follow_mut(client_state().gameplay())
+                            .handle_entity_death(entity_id, client_tick);
+
+                        if player_died.is_some() {
+                            self.interface.open_window(RespawnWindow);
+                        }
+                    } else {
+                        self.client_state
+                            .follow_mut(client_state().gameplay())
+                            .handle_entity_disappear(entity_id, reason, client_tick);
+                    }
+
+                    // If the entity that was removed had an attack buffered we remove it.
+                    {
+                        let gameplay = self.client_state.follow_mut(client_state().gameplay());
+                        if gameplay.buffered_action.as_ref().is_some_and(|a| a.is_attack_entity(entity_id)) {
+                            gameplay.clear_buffered_action();
+                        }
+                    }
+                }
+                NetworkEvent::AddGroundItem {
+                    entity_id,
+                    item_id,
+                    is_identified,
+                    quantity,
+                    position,
+                    x_offset,
+                    y_offset,
+                } => {
+                    if let Some(map) = self.map.as_ref()
+                        && let Some(mut ground_item) = GroundItem::new(
+                            map,
+                            item_id,
+                            entity_id,
+                            is_identified,
+                            quantity,
+                            position,
+                            x_offset,
+                            y_offset,
+                            client_tick,
+                        )
+                    {
+                        let gameplay = self.client_state.follow_mut(client_state().gameplay()); let ground_items = &mut gameplay.ground_items;
+                        let entity_part_files = ground_item.get_entity_part_files(&self.library);
+
+                        if let Some(animation_data) = self
+                            .async_loader
+                            // TODO: Technically Npc is not correct here. We could add an item
+                            // variant or refactor this fuction to take an optional entity
+                            // type.
+                            .request_animation_data_load(entity_id, EntityType::Npc, entity_part_files)
+                        {
+                            ground_item.set_animation_data(animation_data);
+                        }
+
+                        ground_items.push(ground_item);
+                    } else {
+                        #[cfg(feature = "debug")]
+                        print_debug!("[{}] failed to spawn item", "error".red());
+                    }
+                }
+                NetworkEvent::RemoveGroundItem { entity_id } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .remove_ground_item(entity_id, client_tick);
+                }
+                NetworkEvent::EntityMove {
+                    entity_id,
+                    origin,
+                    destination,
+                    starting_timestamp,
+                } => {
+                    let gameplay = self.client_state.follow_mut(client_state().gameplay()); let entities = &mut gameplay.entities;
+                    let entity = entities.iter_mut().find(|entity| entity.get_entity_id() == entity_id);
+
+                    if let Some(entity) = entity
+                        && let Some(map) = &self.map
+                    {
+                        entity.move_from_to(
+                            map,
+                            &mut self.sim.path_finder,
+                            origin.tile_position(),
+                            destination.tile_position(),
+                            starting_timestamp,
+                        );
+                        #[cfg(feature = "debug")]
+                        entity.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
+                    }
+                }
+                NetworkEvent::PlayerMove {
+                    origin,
+                    destination,
+                    starting_timestamp,
+                } => {
+                    if let Some(map) = &self.map
+                        && let Some(player) = self.client_state.try_follow_mut(this_entity())
+                    {
+                        player.move_from_to(
+                            map,
+                            &mut self.sim.path_finder,
+                            origin.tile_position(),
+                            destination.tile_position(),
+                            starting_timestamp,
+                        );
+                        #[cfg(feature = "debug")]
+                        player.generate_pathing_mesh(&self.device, &self.queue, self.graphics_engine.bindless_support(), map);
+                    }
+                }
+                NetworkEvent::ChangeMap { map_name, position } => {
+                    self.map = None;
+                    self.map_collision_data = None;
+                    self.particle_holder.clear();
+                    self.effect_holder.clear();
+                    self.point_light_manager.clear();
+                    self.audio_engine.clear_ambient_sound();
+
+                    // Only the player must stay alive between map changes.
+                    self.client_state.follow_mut(client_state().gameplay()).clear_for_map_change();
+
+                    // Close any remaining dialogs.
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
+
+                    self.async_loader.request_map_load(map_name, Some(position));
+                }
+                NetworkEvent::UpdateClientTick { client_tick, received_at } => {
+                    self.game_timer.set_client_tick(client_tick, received_at);
+                }
+                NetworkEvent::ChatMessage { text, color } => {
+                    self.client_state.follow_mut(client_state().gameplay()).add_chat_message(text, color);
+                }
+                NetworkEvent::UpdateEntityDetails { entity_id, name } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .set_entity_details(entity_id, name);
+                }
+                NetworkEvent::DamageEffect {
+                    source_entity_id,
+                    destination_entity_id,
+                    damage_amount,
+                    attack_duration,
+                    is_critical,
+                } => {
+                    let is_own_player = self
+                        .client_state
+                        .try_follow(this_entity())
+                        .is_some_and(|player| player.get_entity_id() == source_entity_id);
+                    let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
+
+                    // Auto attack: send the next attack packet if we have a buffered attack.
+                    if is_own_player {
+                        let gameplay = self.client_state.follow_mut(client_state().gameplay());
+                        if let Some(BufferedAction::AttackEntity { entity_id }) = gameplay.buffered_action {
+                            let _ = self.sim.networking_system.player_attack(entity_id);
+
+                            if !auto_attack {
+                                gameplay.clear_buffered_action();
+                            }
+                        }
+                    }
+
+                    // Gameplay: rotate source entity and set attack animation.
+                    let target_world_position = self
+                        .client_state
+                        .follow_mut(client_state().gameplay())
+                        .handle_damage_effect(
+                            source_entity_id,
+                            destination_entity_id,
+                            attack_duration,
+                            is_critical,
+                            is_own_player,
+                            auto_attack,
+                            client_tick,
+                        );
+
+                    // Interface: spawn damage/miss particle at target position.
+                    let particle_position = target_world_position.or_else(|| {
+                        self.client_state
+                            .try_follow(this_entity())
+                            .map(|e| e.get_position())
+                    });
+
+                    if let Some(position) = particle_position {
+                        let particle: Box<dyn Particle + Send + Sync> = match damage_amount {
+                            Some(amount) => Box::new(DamageNumber::new(position, amount.to_string(), is_critical)),
+                            None => Box::new(Miss::new(position)),
+                        };
+
+                        self.particle_holder.spawn_particle(particle);
+                    }
+                }
+                NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .entity_pick_up_item(entity_id, item_entity_id, client_tick);
+                }
+                NetworkEvent::HealEffect { entity_id, heal_amount } => {
+                    if let Some(position) = self
+                        .client_state
+                        .follow(client_state().gameplay())
+                        .get_entity_position(entity_id)
+                    {
+                        self.particle_holder
+                            .spawn_particle(Box::new(HealNumber::new(position, heal_amount.to_string())));
+                    }
+                }
+                NetworkEvent::UpdateEntityHealth {
+                    entity_id,
+                    health_points,
+                    maximum_health_points,
+                } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .update_entity_health(entity_id, health_points, maximum_health_points);
+                }
+                NetworkEvent::UpdateStat { stat_type } => {
+                    self.client_state.follow_mut(client_state().gameplay()).update_player_stat(stat_type);
+                }
+                NetworkEvent::OpenDialog { text, npc_id } => {
+                    self.client_state
+                        .follow_mut(client_state().dialog_window())
+                        .initialize(npc_id)
+                        .add_text(text);
+
+                    self.interface.open_window(DialogWindow::new(client_state().dialog_window()));
+                }
+                NetworkEvent::AddNextButton { npc_id } => {
+                    self.client_state
+                        .follow_mut(client_state().dialog_window())
+                        // An NPCs could start the dialog with this packet so we want to make sure it's initialized.
+                        .initialize(npc_id)
+                        .add_next_button();
+
+                    self.interface.open_window(DialogWindow::new(client_state().dialog_window()));
+                }
+                NetworkEvent::AddCloseButton { npc_id } => {
+                    // Some NPCs send the `CloseButtonPacket` after the dialog
+                    // has been closed. We want to filter these out because otherwise we get a
+                    // close button at the start of the next dialog.
+                    if self.interface.is_window_with_class_open(WindowClass::Dialog) {
+                        self.client_state
+                            .follow_mut(client_state().dialog_window())
+                            // Technically this call is redundant since the window is already open
+                            // but we keep it for consistency.
+                            .initialize(npc_id)
+                            .add_close_button();
+                    }
+                }
+                NetworkEvent::AddChoiceButtons { choices, npc_id } => {
+                    self.client_state
+                        .follow_mut(client_state().dialog_window())
+                        // Some NPCs start the dialog with this packet so we need to make sure it's initialized.
+                        .initialize(npc_id)
+                        .add_choice_buttons(choices);
+
+                    self.interface.open_window(DialogWindow::new(client_state().dialog_window()));
+                }
+                NetworkEvent::AddQuestEffect { quest_effect } => {
+                    if let Some(map) = &self.map {
+                        self.particle_holder.add_quest_icon(&self.texture_loader, map, quest_effect)
+                    }
+                }
+                NetworkEvent::RemoveQuestEffect { entity_id } => self.particle_holder.remove_quest_icon(entity_id),
+                NetworkEvent::SetInventory { items } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay()).inventory
+                        .fill(&self.async_loader, items);
+                }
+                NetworkEvent::IventoryItemAdded { item } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay()).inventory
+                        .add_item(&self.async_loader, item);
+
+                    // TODO: Update the selling items. If you pick up an item
+                    // that you already have the sell window
+                    // should allow you to sell the new
+                    // amount of items.
+                }
+                NetworkEvent::ItemObtained {
+                    item_id,
+                    quantity,
+                    is_identified,
+                } => {
+                    let name = self.library.get::<ItemName>(ItemNameKey { item_id, is_identified }).to_string();
+                    let message = format!("You got {name} ({quantity}).");
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .add_chat_message(message, MessageColor::Information);
+                }
+                NetworkEvent::InventoryItemRemoved { index, amount, .. } => {
+                    self.client_state.follow_mut(client_state().gameplay()).remove_inventory_item(index, amount);
+                }
+                NetworkEvent::SkillTree { skill_information } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .skill_tree
+                        .set_skills(skill_information.into_iter().map(LearnedSkill::new).collect());
+                }
+                NetworkEvent::UpdateEquippedPosition { index, equipped_position } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .update_equipped_position(index, equipped_position);
+                }
+                NetworkEvent::ChangeJob { account_id, job_id } => {
+                    let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
+                    *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
+                    self.client_state.follow_mut(client_state().gameplay()).skill_tree.set_layout(layout);
+                    self.client_state
+                        .follow_mut(client_state().skill_tree_window().chosen_skill_level())
+                        .clear();
+
+                    let entity = self
+                        .client_state
+                        .follow_mut(client_state().gameplay()).entities
+                        .iter_mut()
+                        .find(|entity| entity.get_entity_id().0 == account_id.0)
+                        .unwrap();
+
+                    // FIX: A job change does not automatically send packets for the
+                    // inventory and for unequipping items. We should probably manually
+                    // request a full list of items and the hotbar.
+
+                    entity.set_job(&self.library, job_id);
+
+                    if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                        entity.get_entity_id(),
+                        entity.get_entity_type(),
+                        entity.get_entity_part_files(&self.library),
+                    ) {
+                        entity.set_animation_data(animation_data);
+                    }
+                }
+                NetworkEvent::ChangeHair { account_id, hair_id } => {
+                    let entity = self
+                        .client_state
+                        .follow_mut(client_state().gameplay()).entities
+                        .iter_mut()
+                        .find(|entity| entity.get_entity_id().0 == account_id.0)
+                        .unwrap();
+
+                    entity.set_hair(hair_id as usize);
+
+                    if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                        entity.get_entity_id(),
+                        entity.get_entity_type(),
+                        entity.get_entity_part_files(&self.library),
+                    ) {
+                        entity.set_animation_data(animation_data);
+                    }
+                }
+                NetworkEvent::LoggedOut => {
+                    self.sim.networking_system.disconnect_from_map_server();
+                }
+                NetworkEvent::FriendRequest { requestee } => {
+                    self.interface.open_window(FriendRequestWindow::new(requestee));
+                }
+                NetworkEvent::FriendRemoved { account_id, character_id } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .remove_friend(account_id, character_id);
+                }
+                NetworkEvent::FriendAdded { friend } => {
+                    self.client_state.follow_mut(client_state().gameplay()).add_friend(friend);
+                }
+                NetworkEvent::VisualEffect { effect_path, entity_id } => {
+                    let effect = self.effect_loader.get_or_load(effect_path, &self.texture_loader).unwrap();
+                    let frame_timer = effect.new_frame_timer();
+
+                    self.effect_holder.add_effect(Box::new(EffectWithLight::new(
+                        effect,
+                        frame_timer,
+                        EffectCenter::Entity(entity_id, Point3::new(0.0, 0.0, 0.0)),
+                        Vector3::new(0.0, 9.0, 0.0),
+                        // FIX: The point light id needs to be unique.
+                        // The point light manager uses the id to decide which point light
+                        // renders with a shadow. Having duplicate ids might cause some
+                        // visual artifacts, such as flickering, as the point lights switch
+                        // between shadows and no shadows.
+                        PointLightId::new(entity_id.0),
+                        Vector3::new(0.0, 12.0, 0.0),
+                        Color::WHITE,
+                        50.0,
+                        false,
+                    )));
+                }
+                NetworkEvent::AddSkillUnit {
+                    entity_id,
+                    unit_id,
+                    position,
+                } => {
+                    let Some(map) = &self.map else {
+                        return;
+                    };
+
+                    match unit_id {
+                        UnitId::Firewall => {
+                            let Some(position) = map.get_world_position(position) else {
+                                #[cfg(feature = "debug")]
+                                print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
+                                return;
+                            };
+
+                            let effect = self.effect_loader.get_or_load("firewall.str", &self.texture_loader).unwrap();
+                            let frame_timer = effect.new_frame_timer();
+
+                            self.effect_holder.add_unit(
+                                Box::new(EffectWithLight::new(
+                                    effect,
+                                    frame_timer,
+                                    EffectCenter::Position(position),
+                                    Vector3::new(0.0, 0.0, 0.0),
+                                    PointLightId::new(unit_id as u32),
+                                    Vector3::new(0.0, 6.0, 0.0),
+                                    Color::rgb_u8(255, 30, 0),
+                                    60.0,
+                                    true,
+                                )),
+                                entity_id,
+                            );
+                        }
+                        UnitId::Pneuma => {
+                            let Some(position) = map.get_world_position(position) else {
+                                #[cfg(feature = "debug")]
+                                print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
+                                return;
+                            };
+
+                            let effect = self.effect_loader.get_or_load("pneuma1.str", &self.texture_loader).unwrap();
+                            let frame_timer = effect.new_frame_timer();
+
+                            self.effect_holder.add_unit(
+                                Box::new(EffectWithLight::new(
+                                    effect,
+                                    frame_timer,
+                                    EffectCenter::Position(position),
+                                    Vector3::new(0.0, 0.0, 0.0),
+                                    PointLightId::new(unit_id as u32),
+                                    Vector3::new(0.0, 6.0, 0.0),
+                                    Color::rgb_u8(83, 220, 108),
+                                    40.0,
+                                    false,
+                                )),
+                                entity_id,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                NetworkEvent::RemoveSkillUnit { entity_id } => {
+                    self.effect_holder.remove_unit(entity_id);
+                }
+                NetworkEvent::SetFriendList { friend_list } => {
+                    self.client_state.follow_mut(client_state().gameplay()).set_friend_list(friend_list);
+                }
+                NetworkEvent::SetHotkeyData { tab, hotkeys } => {
+                    // FIX: Since we only have one hotbar at the moment, we ignore
+                    // everything but 0.
+                    if tab.0 != 0 {
+                        return;
+                    }
+
+                    if let Some(job_id) = self.client_state.try_follow(this_entity()).map(Entity::get_job_id) {
+                        for (index, hotkey) in hotkeys.into_iter().take(10).enumerate() {
+                            match hotkey {
+                                HotkeyState::Bound(hotkey) => {
+                                    // TODO: Properly distinguish between skill and item.
+                                    let skill_id = SkillId(hotkey.item_or_skill_id as u16);
+
+                                    let mut skill = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick);
+                                    skill.maximum_level.0 = hotkey.quantity_or_skill_level;
+
+                                    self.client_state
+                                        .follow_mut(client_state().gameplay()).hotbar
+                                        .set_slot(HotbarSlot(index as u16), skill);
+                                }
+                                HotkeyState::Unbound => self
+                                    .client_state
+                                    .follow_mut(client_state().gameplay()).hotbar
+                                    .unset_slot(HotbarSlot(index as u16)),
+                            }
+                        }
+                    }
+                }
+                NetworkEvent::OpenShop { items } => {
+                    // Close the dialog. Some NPCs don't use the `BuyOrSellPacket` and instead use
+                    // the regular `DialogMenuPacket`. When opening the shop that dialog should be
+                    // closed.
+                    self.client_state.follow_mut(client_state().dialog_window()).end();
+                    self.interface.close_window_with_class(WindowClass::Dialog);
+
+                    self.client_state.follow_mut(client_state().gameplay()).shop_items = items
+                        .into_iter()
+                        .map(|item| self.async_loader.request_shop_item_metadata_load(item))
+                        .collect();
+
+                    self.interface
+                        .open_window(BuyWindow::new(client_state().gameplay().shop_items(), client_state().gameplay().buy_cart()));
+                    self.interface.open_window(BuyCartWindow::new(client_state().gameplay().buy_cart()));
+                }
+                NetworkEvent::AskBuyOrSell { shop_id } => {
+                    self.interface.open_window(BuyOrSellWindow::new(shop_id));
+                }
+                NetworkEvent::BuyingCompleted { result } => match result {
+                    BuyShopItemsResult::Success => {
+                        let _ = self.sim.networking_system.close_shop();
+
+                        // Clear the cart.
+                        self.client_state.follow_mut(client_state().gameplay()).clear_buy_cart();
+
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Buy));
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyCart));
+                    }
+                    BuyShopItemsResult::Error => {
+                        self.client_state
+                            .follow_mut(client_state().gameplay())
+                            .add_chat_message("Failed to buy items".to_owned(), MessageColor::Error);
+                    }
+                },
+                NetworkEvent::SellItemList { items } => {
+                    // Close the dialog. Some NPCs don't use the `BuyOrSellPacket` and instead use
+                    // the regular `DialogMenuPacket`. When opening the shop that dialog should be
+                    // closed.
+                    self.client_state.follow_mut(client_state().dialog_window()).end();
+                    self.interface.close_window_with_class(WindowClass::Dialog);
+
+                    let inventory_items = self.client_state.follow(client_state().gameplay().inventory().items());
+                    let sell_items = items
+                        .into_iter()
+                        .map(|item| {
+                            let inventory_item = inventory_items
+                                .iter()
+                                .find(|inventory_item| inventory_item.index == item.inventory_index)
+                                .expect("item not in inventory");
+
+                            let name = inventory_item.metadata.name.clone();
+                            let texture = inventory_item.metadata.texture.clone();
+                            let quantity = match &inventory_item.details {
+                                korangar_networking::InventoryItemDetails::Regular { amount, .. } => *amount,
+                                korangar_networking::InventoryItemDetails::Equippable { .. } => 1,
+                            };
+
+                            SellItem {
+                                metadata: (ResourceMetadata { name, texture }, quantity),
+                                inventory_index: item.inventory_index,
+                                price: item.price,
+                                overcharge_price: item.overcharge_price,
+                            }
+                        })
+                        .collect();
+
+                    self.client_state.follow_mut(client_state().gameplay()).sell_items = sell_items;
+
+                    self.interface
+                        .open_window(SellWindow::new(client_state().gameplay().sell_items(), client_state().gameplay().sell_cart()));
+                    self.interface.open_window(SellCartWindow::new(client_state().gameplay().sell_cart()));
+                }
+                NetworkEvent::SellingCompleted { result } => match result {
+                    SellItemsResult::Success => {
+                        // Clear the cart.
+                        self.client_state.follow_mut(client_state().gameplay()).clear_buy_cart();
+
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Sell));
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
+                    }
+                    SellItemsResult::Error => {
+                        self.client_state
+                            .follow_mut(client_state().gameplay())
+                            .add_chat_message("Failed to sell items".to_owned(), MessageColor::Error);
+                    }
+                },
+                NetworkEvent::AttackFailed {
+                    target_entity_id,
+                    target_position,
+                    player_position,
+                    attack_range,
+                } => {
+                    if let Some(map) = &self.map
+                        && self.client_state.try_follow_mut(this_entity()).is_some()
+                        // Make sure that the entity is on screen.
+                        && self
+                            .client_state
+                            .follow(client_state().gameplay()).entities
+                            .iter()
+                            .any(|entity| entity.get_entity_id() == target_entity_id)
+                        && let Some(path) =
+                            self.sim.path_finder
+                                .find_walkable_path_in_range(&**map, player_position, target_position, attack_range)
+                    {
+                        let nearest_tile = path.last().unwrap();
+
+                        let _ = self.sim.networking_system.player_move(WorldPosition {
+                            x: nearest_tile.x,
+                            y: nearest_tile.y,
+                            direction: Direction::North,
+                        });
+
+                        self.client_state.follow_mut(client_state().gameplay()).buffer_attack(target_entity_id);
+                    }
+                }
+                NetworkEvent::UpdateSkill {
+                    skill_id,
+                    skill_level,
+                    spell_point_cost,
+                    attack_range,
+                    upgradable,
+                } => {
+                    self.client_state
+                        .follow_mut(client_state().gameplay())
+                        .update_skill(skill_id, skill_level, spell_point_cost, attack_range, upgradable);
+                }
+                NetworkEvent::RemoveSkill { skill_id } => {
+                    self.client_state.follow_mut(client_state().gameplay()).skill_tree.remove_skill(skill_id);
+                    self.client_state
+                        .follow_mut(client_state().skill_tree_window().chosen_skill_level())
+                        .remove(&skill_id);
+                }
+            }
+    }
+
+    #[allow(unused_variables)]
+    fn process_input_event(&mut self, event: InputEvent, event_loop: &ActiveEventLoop, client_tick: ClientTick, input_report: &InputReport, delta_time: f64) {
+        use crate::interface::effect::InterfaceEffect;
+
+            match event {
+                InputEvent::LogIn {
+                    service_id,
+                    username,
+                    password,
+                } => {
+                    let service = self
+                        .client_state
+                        .follow(client_state().client_info().services())
+                        .iter()
+                        .find(|service| service.service_id() == service_id)
+                        .unwrap();
+                    let address = format!("{}:{}", service.address, service.port);
+                    let socket_address = address
+                        .to_socket_addrs()
+                        .expect("Failed to resolve IP")
+                        .next()
+                        .expect("ill formatted service IP");
+
+                    let packet_version = match service.packet_version {
+                        Some(packet_version) => match packet_version {
+                            PacketVersion::_20220406 => SupportedPacketVersion::_20220406,
+                            PacketVersion::Unsupported(packet_version) => {
+                                self.interface.open_window(ErrorWindow::new(format!(
+                                    "Selected server has an unsupported package version: {packet_version}"
+                                )));
+                                return;
+                            }
+                        },
+                        None => FALLBACK_PACKET_VERSION,
+                    };
+
+                    self.sim.saved_login_server_address = Some(socket_address);
+                    self.sim.saved_username = username.clone();
+                    self.sim.saved_password = password.clone();
+                    self.sim.saved_packet_version = packet_version;
+
+                    self.sim.networking_system
+                        .connect_to_login_server(packet_version, socket_address, username, password);
+                }
+                InputEvent::SelectServer {
+                    character_server_information,
+                } => {
+                    self.sim.saved_character_server = Some(character_server_information.clone());
+
+                    self.sim.networking_system.disconnect_from_login_server();
+
+                    // Korangar should never attempt to connect to the character
+                    // server before it logged in to the login server, so it's fine to
+                    // unwrap here.
+                    let login_data = self.sim.saved_login_data.as_ref().unwrap();
+                    self.sim.networking_system
+                        .connect_to_character_server(self.sim.saved_packet_version, login_data, character_server_information);
+                }
+                InputEvent::Respawn => {
+                    let _ = self.sim.networking_system.respawn();
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
+                }
+                InputEvent::LogOut => {
+                    let _ = self.sim.networking_system.log_out();
+                }
+                InputEvent::LogOutCharacter => {
+                    self.sim.networking_system.disconnect_from_character_server();
+                }
+                InputEvent::Exit => event_loop.exit(),
+                InputEvent::ZoomCamera { zoom_factor } => self.player_camera.soft_zoom(zoom_factor),
+                InputEvent::RotateCamera { rotation } => self.player_camera.soft_rotate(rotation),
+                InputEvent::ResetCameraRotation => self.player_camera.reset_rotation(),
+                InputEvent::ToggleMenuWindow => {
+                    if self.client_state.try_follow(this_entity()).is_some() {
+                        match self.interface.is_window_with_class_open(WindowClass::Menu) {
+                            true => self.interface.close_window_with_class(WindowClass::Menu),
+                            false => self.interface.open_window(MenuWindow),
+                        }
+                    }
+                }
+                InputEvent::ToggleInventoryWindow => {
+                    if self.client_state.try_follow(this_entity()).is_some() {
+                        match self.interface.is_window_with_class_open(WindowClass::Inventory) {
+                            true => self.interface.close_window_with_class(WindowClass::Inventory),
+                            false => self.interface.open_window(InventoryWindow::new(client_state().gameplay().inventory().items())),
+                        }
+                    }
+                }
+                InputEvent::ToggleEquipmentWindow => {
+                    if self.client_state.try_follow(this_entity()).is_some() {
+                        match self.interface.is_window_with_class_open(WindowClass::Equipment) {
+                            true => self.interface.close_window_with_class(WindowClass::Equipment),
+                            false => self.interface.open_window(EquipmentWindow::new(client_state().gameplay().inventory().items())),
+                        }
+                    }
+                }
+                InputEvent::ToggleSkillTreeWindow => {
+                    if self.client_state.try_follow(this_entity()).is_some() {
+                        match self.interface.is_window_with_class_open(WindowClass::SkillTree) {
+                            true => self.interface.close_window_with_class(WindowClass::SkillTree),
+                            false => self.interface.open_window(SkillTreeWindow::new(
+                                client_state().skill_tree_window(),
+                                client_state().gameplay().skill_tree().layout(),
+                                client_state().gameplay().skill_tree().skills(),
+                                this_player().manually_asserted().skill_points(),
+                            )),
+                        }
+                    }
+                }
+                InputEvent::ToggleStatsWindow => {
+                    if self.client_state.try_follow(this_entity()).is_some() {
+                        match self.interface.is_window_with_class_open(WindowClass::Stats) {
+                            true => self.interface.close_window_with_class(WindowClass::Stats),
+                            false => self.interface.open_window(StatsWindow::new(this_player().manually_asserted())),
+                        }
+                    }
+                }
+                InputEvent::ToggleGameSettingsWindow => match self.interface.is_window_with_class_open(WindowClass::GameSettings) {
+                    true => self.interface.close_window_with_class(WindowClass::GameSettings),
+                    false => self.interface.open_window(GameSettingsWindow::new(client_state().game_settings())),
+                },
+                InputEvent::ToggleInterfaceSettingsWindow => match self.interface.is_window_with_class_open(WindowClass::InterfaceSettings)
+                {
+                    true => self.interface.close_window_with_class(WindowClass::InterfaceSettings),
+                    false => self.interface.open_window(InterfaceSettingsWindow::new(
+                        client_state().interface_settings(),
+                        client_state().interface_settings_capabilities(),
+                    )),
+                },
+                InputEvent::ToggleGraphicsSettingsWindow => match self.interface.is_window_with_class_open(WindowClass::GraphicsSettings) {
+                    true => self.interface.close_window_with_class(WindowClass::GraphicsSettings),
+                    false => self.interface.open_window(GraphicsSettingsWindow::new(
+                        client_state().graphics_settings(),
+                        client_state().graphics_settings_capabilities(),
+                    )),
+                },
+                InputEvent::ToggleAudioSettingsWindow => match self.interface.is_window_with_class_open(WindowClass::AudioSettings) {
+                    true => self.interface.close_window_with_class(WindowClass::AudioSettings),
+                    false => self
+                        .interface
+                        .open_window(AudioSettingsWindow::new(client_state().audio_settings())),
+                },
+                InputEvent::ToggleFriendListWindow => {
+                    if self.client_state.try_follow(this_entity()).is_some() {
+                        match self.interface.is_window_with_class_open(WindowClass::FriendList) {
+                            true => self.interface.close_window_with_class(WindowClass::FriendList),
+                            false => self.interface.open_window(FriendListWindow::new(
+                                client_state().friend_list_window(),
+                                client_state().gameplay().friend_list(),
+                            )),
+                        }
+                    }
+                }
+                InputEvent::CloseTopWindow => self.interface.close_top_window(&self.client_state),
+                InputEvent::ToggleShowInterface => self.show_interface = !self.show_interface,
+                InputEvent::SelectCharacter { slot } => {
+                    let _ = self.sim.networking_system.select_character(slot);
+                }
+                InputEvent::OpenCharacterCreationWindow { slot } => {
+                    // Clear the name before opening the window.
+                    self.client_state.follow_mut(client_state().gameplay()).create_character_name.clear();
+
+                    self.interface
+                        .open_window(CharacterCreationWindow::new(client_state().gameplay().create_character_name(), slot))
+                }
+                InputEvent::CreateCharacter { slot, name } => {
+                    let _ = self.sim.networking_system.create_character(slot, name);
+                }
+                InputEvent::DeleteCharacter { character_id } => {
+                    let gameplay = self.client_state.follow_mut(client_state().gameplay());
+                    if !gameplay.is_deletion_in_progress() {
+                        let _ = self.sim.networking_system.delete_character(character_id);
+                        gameplay.start_character_deletion(character_id);
+                    }
+                }
+                InputEvent::SwitchCharacterSlot {
+                    origin_slot,
+                    destination_slot,
+                } => {
+                    let _ = self.sim.networking_system.switch_character_slot(origin_slot, destination_slot);
+                }
+                InputEvent::PlayerMove { destination } => {
+                    if self.client_state.try_follow(this_entity()).is_some() {
+                        let _ = self.sim.networking_system.player_move(WorldPosition {
+                            x: destination.x,
+                            y: destination.y,
+                            direction: Direction::North,
+                        });
+                    }
+
+                    // Unbuffer any buffered action.
+                    self.client_state.follow_mut(client_state().gameplay()).clear_buffered_action();
+                }
+                InputEvent::PlayerInteract { entity_id } => {
+                    let entity = self
+                        .client_state
+                        .follow_mut(client_state().gameplay()).entities
+                        .iter_mut()
+                        .find(|entity| entity.get_entity_id() == entity_id);
+
+                    if let Some(entity) = entity {
+                        let _ = match entity.get_entity_type() {
+                            EntityType::Npc => self.sim.networking_system.start_dialog(entity_id),
+                            EntityType::Monster => {
+                                let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
+
+                                if auto_attack {
+                                    self.client_state.follow_mut(client_state().gameplay()).buffer_attack(entity_id);
+                                }
+
+                                self.sim.networking_system.player_attack(entity_id)
+                            }
+                            EntityType::Warp => self.sim.networking_system.player_move({
+                                let position = entity.get_tile_position();
+                                WorldPosition {
+                                    x: position.x,
+                                    y: position.y,
+                                    direction: Direction::North,
+                                }
+                            }),
+                            _ => Ok(()),
+                        };
+                    }
+                }
+                InputEvent::PickUpItem { entity_id } => {
+                    self.mouse_cursor.set_state(MouseCursorState::PickUpItem, client_tick);
+
+                    if let Some(map) = &self.map {
+                        let player_position = self.client_state.try_follow(this_entity()).map(|player| player.get_tile_position());
+                        let item_position = self
+                            .client_state
+                            .follow(client_state().gameplay()).ground_items
+                            .iter()
+                            .find(|item| item.get_entity_id() == entity_id)
+                            .map(|item| item.get_tile_position());
+
+                        if let (Some(player_position), Some(item_position)) = (player_position, item_position) {
+                            if player_position
+                                .x
+                                .abs_diff(item_position.x)
+                                .max(player_position.y.abs_diff(item_position.y))
+                                <= ITEM_PICKUP_RANGE.0
+                            {
+                                let _ = self.sim.networking_system.pick_up_item(entity_id);
+
+                                self.client_state.follow_mut(client_state().gameplay()).clear_buffered_action();
+                            } else if let Some(path) =
+                                self.sim.path_finder
+                                    .find_walkable_path_in_range(&**map, player_position, item_position, ITEM_PICKUP_RANGE)
+                                && let Some(nearest_tile) = path.last()
+                            {
+                                let _ = self.sim.networking_system.player_move(WorldPosition {
+                                    x: nearest_tile.x,
+                                    y: nearest_tile.y,
+                                    direction: Direction::North,
+                                });
+
+                                self.client_state.follow_mut(client_state().gameplay()).buffer_pickup(entity_id);
+                            } else {
+                                self.client_state.follow_mut(client_state().gameplay()).clear_buffered_action();
+                            }
+                        }
+                    }
+                }
+                #[cfg(feature = "debug")]
+                InputEvent::WarpToMap { map_name, position } => {
+                    let _ = self.sim.networking_system.warp_to_map(map_name, position);
+                }
+                InputEvent::SendMessage { text } => {
+                    // Handle special client commands.
+                    if text.as_str() == "/nc" {
+                        let auto_attack = self.client_state.follow_mut(client_state().game_settings().auto_attack());
+                        *auto_attack = !*auto_attack;
+                        return;
+                    }
+
+                    let _ = self
+                        .sim.networking_system
+                        .send_chat_message(&self.client_state.follow(client_state().gameplay()).player_name, &text);
+                }
+                InputEvent::NextDialog { npc_id } => {
+                    let _ = self.sim.networking_system.next_dialog(npc_id);
+                }
+                InputEvent::CloseDialog { npc_id } => {
+                    let _ = self.sim.networking_system.close_dialog(npc_id);
+                    self.client_state.follow_mut(client_state().dialog_window()).end();
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
+                }
+                InputEvent::ChooseDialogOption { npc_id, option } => {
+                    let _ = self.sim.networking_system.choose_dialog_option(npc_id, option);
+
+                    if option == -1 {
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
+                    }
+                }
+                InputEvent::MoveItem { source, destination, item } => match (source, destination) {
+                    (ItemSource::Inventory, ItemSource::Equipment { position }) => {
+                        let _ = self.sim.networking_system.request_item_equip(item.index, position);
+                    }
+                    (ItemSource::Equipment { .. }, ItemSource::Inventory) => {
+                        let _ = self.sim.networking_system.request_item_unequip(item.index);
+                    }
+                    _ => {}
+                },
+                InputEvent::MoveSkill {
+                    source,
+                    destination,
+                    skill,
+                } => match (source, destination) {
+                    (SkillSource::SkillTree, SkillSource::Hotbar { slot }) => {
+                        self.client_state
+                            .follow_mut(client_state().gameplay()).hotbar
+                            .update_slot(&mut self.sim.networking_system, slot, skill);
+                    }
+                    (SkillSource::Hotbar { slot }, SkillSource::SkillTree) => {
+                        self.client_state
+                            .follow_mut(client_state().gameplay()).hotbar
+                            .clear_slot(&mut self.sim.networking_system, slot);
+                    }
+                    (SkillSource::Hotbar { slot: source_slot }, SkillSource::Hotbar { slot: destination_slot }) => {
+                        self.client_state.follow_mut(client_state().gameplay()).hotbar.swap_slot(
+                            &mut self.sim.networking_system,
+                            source_slot,
+                            destination_slot,
+                        );
+                    }
+                    _ => {}
+                },
+                InputEvent::CastSkill { slot } => {
+                    if let Some(learnable_skill) = self.client_state.follow(client_state().gameplay()).hotbar.get_skill_in_slot(slot).as_ref()
+                        && let Some(learned_skill) =
+                            self.client_state
+                                .follow(client_state().gameplay()).skill_tree.skills()
+                                .iter()
+                                .find(|learned_skill| {
+                                    learned_skill.skill_id == learnable_skill.skill_id
+                                        && learned_skill.skill_level.0 >= learnable_skill.maximum_level.0
+                                })
+                    {
+                        match learned_skill.skill_type {
+                            SkillType::Passive => {}
+                            SkillType::Attack => {
+                                if let PickerTarget::Entity(entity_id) = input_report.mouse_target {
+                                    let _ = self.sim.networking_system.cast_skill(
+                                        learnable_skill.skill_id,
+                                        learnable_skill.maximum_level,
+                                        entity_id,
+                                    );
+                                }
+                            }
+                            SkillType::Ground | SkillType::Trap => {
+                                if let PickerTarget::Tile { x, y } = input_report.mouse_target {
+                                    let _ = self.sim.networking_system.cast_ground_skill(
+                                        learnable_skill.skill_id,
+                                        learnable_skill.maximum_level,
+                                        TilePosition { x, y },
+                                    );
+                                }
+                            }
+                            SkillType::SelfCast => match learnable_skill.skill_id == ROLLING_CUTTER_ID {
+                                true => {
+                                    let _ = self.sim.networking_system.cast_channeling_skill(
+                                        learnable_skill.skill_id,
+                                        learnable_skill.maximum_level,
+                                        self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
+                                    );
+                                }
+                                false => {
+                                    let _ = self.sim.networking_system.cast_skill(
+                                        learnable_skill.skill_id,
+                                        learnable_skill.maximum_level,
+                                        self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
+                                    );
+                                }
+                            },
+                            SkillType::Support => {
+                                if let PickerTarget::Entity(entity_id) = input_report.mouse_target {
+                                    let _ = self.sim.networking_system.cast_skill(
+                                        learnable_skill.skill_id,
+                                        learnable_skill.maximum_level,
+                                        entity_id,
+                                    );
+                                } else {
+                                    let _ = self.sim.networking_system.cast_skill(
+                                        learnable_skill.skill_id,
+                                        learnable_skill.maximum_level,
+                                        self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                InputEvent::StopSkill { slot } => {
+                    if let Some(skill) = self.client_state.follow(client_state().gameplay()).hotbar.get_skill_in_slot(slot).as_ref()
+                        && skill.skill_id == ROLLING_CUTTER_ID
+                    {
+                        let _ = self.sim.networking_system.stop_channeling_skill(skill.skill_id);
+                    }
+                }
+                InputEvent::AddFriend { character_name } => {
+                    if character_name.len() > 24 {
+                        #[cfg(feature = "debug")]
+                        print_debug!("[{}] friend name {} is too long", "error".red(), character_name.magenta());
+                    } else {
+                        let _ = self.sim.networking_system.add_friend(character_name);
+                    }
+                }
+                InputEvent::RemoveFriend { account_id, character_id } => {
+                    let _ = self.sim.networking_system.remove_friend(account_id, character_id);
+                }
+                InputEvent::RejectFriendRequest { account_id, character_id } => {
+                    let _ = self.sim.networking_system.reject_friend_request(account_id, character_id);
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::FriendRequest));
+                }
+                InputEvent::AcceptFriendRequest { account_id, character_id } => {
+                    let _ = self.sim.networking_system.accept_friend_request(account_id, character_id);
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::FriendRequest));
+                }
+                InputEvent::BuyItems { items } => {
+                    let _ = self.sim.networking_system.purchase_items(items);
+                }
+                InputEvent::CloseShop => {
+                    let _ = self.sim.networking_system.close_shop();
+
+                    self.client_state.follow_mut(client_state().gameplay()).clear_shop_carts();
+
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Buy));
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyCart));
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Sell));
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
+                }
+                InputEvent::BuyOrSell { shop_id, buy_or_sell } => {
+                    let _ = self.sim.networking_system.select_buy_or_sell(shop_id, buy_or_sell);
+                    self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyOrSell));
+                }
+                InputEvent::SellItems { items } => {
+                    let _ = self.sim.networking_system.sell_items(items);
+                }
+                InputEvent::StatUp { stat_type } => {
+                    let _ = self.sim.networking_system.request_stat_up(stat_type);
+                }
+                InputEvent::DistributePointsForSkill { skill_id } => {
+                    if let Some(available_skill_points) = self.client_state.try_follow(this_player().skill_points()).copied() {
+                        let job_id = self.client_state.follow(this_entity().manually_asserted()).get_job_id();
+                        let pending_skill_points = self
+                            .client_state
+                            .follow(client_state().skill_tree_window().pending_skill_points())
+                            .len();
+                        let available_skill_points = (available_skill_points as usize).saturating_sub(pending_skill_points);
+
+                        let skill_information = self.library.get::<SkillListInformation>(skill_id);
+                        let learned_skills = self.client_state.follow(client_state().gameplay()).skill_tree.skills();
+
+                        let mut new_skill_points = self
+                            .client_state
+                            .follow(client_state().skill_tree_window().pending_skill_points())
+                            .clone();
+
+                        let current_skill_level = learned_skills
+                            .iter()
+                            .find(|skill| skill.skill_id == skill_id)
+                            .map(|skill| skill.skill_level.0)
+                            .unwrap_or_default()
+                            + new_skill_points
+                                .iter()
+                                .filter(|pending_skill_level| **pending_skill_level == skill_id)
+                                .count() as u16;
+
+                        // If the skill is already at max level we don't do anything
+                        if current_skill_level < skill_information.maximum_level.0 {
+                            let target_skill_level = SkillLevel(current_skill_level + 1);
+
+                            bring_skill_to_level(
+                                &mut new_skill_points,
+                                &self.library,
+                                learned_skills,
+                                job_id,
+                                skill_id,
+                                target_skill_level,
+                                available_skill_points,
+                            );
+
+                            *self
+                                .client_state
+                                .follow_mut(client_state().skill_tree_window().pending_skill_points()) = new_skill_points;
+                        }
+                    }
+                }
+                InputEvent::LevelUpSkills { skill_ids } => {
+                    for skill_id in skill_ids {
+                        if self.sim.networking_system.level_up_skill(skill_id).is_err() {
+                            break;
+                        }
+                    }
+                }
+                #[cfg(feature = "debug")]
+                InputEvent::ReloadLanguage => {
+                    let language = *self.client_state.follow(client_state().interface_settings().language());
+                    *self.client_state.follow_mut(client_state().localization()) =
+                        Localization::load_language(&self.game_file_loader, language);
+                }
+                #[cfg(feature = "debug")]
+                InputEvent::SaveLanguage => {
+                    let language = *self.client_state.follow(client_state().interface_settings().language());
+                    self.client_state.follow(client_state().localization()).save_language(language);
+                }
+                #[cfg(feature = "debug")]
+                InputEvent::OpenMarkerDetails { marker_identifier } => {
+                    if let Some(map) = &self.map {
+                        match marker_identifier {
+                            MarkerIdentifier::Object(key) => {
+                                let inspecting_objects = self.client_state.follow_mut(client_state().inspecting_objects());
+                                let object = map.get_object(key);
+                                let object_path = state::prepare_object_inspection(inspecting_objects, object);
+
+                                self.interface.open_state_window(object_path);
+                            }
+                            MarkerIdentifier::LightSource(key) => {
+                                let inspecting_lights = self.client_state.follow_mut(client_state().inspecting_light_sources());
+                                let light_source = map.get_light_source(key);
+                                let light_source_path = state::prepare_light_source_inspection(inspecting_lights, light_source);
+
+                                self.interface.open_state_window(light_source_path);
+                            }
+                            MarkerIdentifier::SoundSource(index) => {
+                                let inspecting_sounds = self.client_state.follow_mut(client_state().inspecting_sound_sources());
+                                let sound_source = map.get_sound_source(index);
+                                let sound_source_path = state::prepare_sound_source_inspection(inspecting_sounds, sound_source);
+
+                                self.interface.open_state_window(sound_source_path);
+                            }
+                            MarkerIdentifier::EffectSource(index) => {
+                                let inspecting_effects = self.client_state.follow_mut(client_state().inspecting_effect_sources());
+                                let effect_source = map.get_effect_source(index);
+                                let effect_source_path = state::prepare_effect_source_inspection(inspecting_effects, effect_source);
+
+                                self.interface.open_state_window(effect_source_path);
+                            }
+                            MarkerIdentifier::Particle(..) => {
+                                // TODO:
+                            }
+                            MarkerIdentifier::Entity(index) => {
+                                let entity_id = self
+                                    .client_state
+                                    .try_follow(client_state().gameplay().entities().index(index as usize))
+                                    .expect("entity should exist")
+                                    .get_entity_id();
+
+                                // This can technically still be `None`, violating the API but we handle this
+                                // case in the state window.
+                                let entity_path = client_state().gameplay().entities().lookup(entity_id).manually_asserted();
+
+                                self.interface.open_state_window(entity_path);
+                            }
+                            MarkerIdentifier::Shadow(..) => {
+                                // TODO:
+                            }
+                        }
+                    }
+                }
+                #[cfg(feature = "debug")]
+                InputEvent::ToggleRenderOptionsWindow => match self.interface.is_window_with_class_open(WindowClass::RenderOptions) {
+                    true => self.interface.close_window_with_class(WindowClass::RenderOptions),
+                    false => self
+                        .interface
+                        .open_window(RenderOptionsWindow::new(client_state().render_options())),
+                },
+                #[cfg(feature = "debug")]
+                InputEvent::OpenMapDataWindow => {
+                    if let Some(map) = self.map.as_ref() {
+                        let inspecting_maps = self.client_state.follow_mut(client_state().inspecting_maps());
+                        let map_data_path = state::prepare_map_inspection(inspecting_maps, map.get_map_data());
+
+                        self.interface.open_state_window(map_data_path);
+                    }
+                }
+                #[cfg(feature = "debug")]
+                InputEvent::ToggleClientStateInspectorWindow => {
+                    match self.interface.is_window_with_class_open(WindowClass::ClientStateInspector) {
+                        true => self.interface.close_window_with_class(WindowClass::ClientStateInspector),
+                        false => self.interface.open_state_window_mut(client_state()),
+                    }
+                }
+                #[cfg(feature = "debug")]
+                InputEvent::ToggleMapsWindow => {
+                    if self.map.is_some() {
+                        match self.interface.is_window_with_class_open(WindowClass::Maps) {
+                            true => self.interface.close_window_with_class(WindowClass::Maps),
+                            false => self.interface.open_window(MapsWindow),
+                        }
+                    }
+                }
+                #[cfg(feature = "debug")]
+                InputEvent::ToggleCommandsWindow => {
+                    if self.map.is_some() {
+                        match self.interface.is_window_with_class_open(WindowClass::Commands) {
+                            true => self.interface.close_window_with_class(WindowClass::Commands),
+                            false => self.interface.open_window(CommandsWindow),
+                        }
+                    }
+                }
+                #[cfg(feature = "debug")]
+                InputEvent::ToggleThemeInspectorWindow => match self.interface.is_window_with_class_open(WindowClass::ThemeInspector) {
+                    true => self.interface.close_window_with_class(WindowClass::ThemeInspector),
+                    false => self.interface.open_window(ThemeInspectorWindow::new(
+                        client_state().theme_inspector_window(),
+                        client_state().menu_theme(),
+                        client_state().in_game_theme(),
+                        client_state().world_theme(),
+                    )),
+                },
+                #[cfg(feature = "debug")]
+                InputEvent::ToggleProfilerWindow => match self.interface.is_window_with_class_open(WindowClass::Profiler) {
+                    true => self.interface.close_window_with_class(WindowClass::Profiler),
+                    false => self.interface.open_window(ProfilerWindow::new(client_state().profiler_window())),
+                },
+                #[cfg(feature = "debug")]
+                InputEvent::TogglePacketInspectorWindow => match self.interface.is_window_with_class_open(WindowClass::PacketInspector) {
+                    true => self.interface.close_window_with_class(WindowClass::PacketInspector),
+                    false => self
+                        .interface
+                        .open_window(PacketInspectorWindow::new(client_state().packet_history())),
+                },
+                #[cfg(feature = "debug")]
+                InputEvent::ToggleCacheStatisticsWindow => match self.interface.is_window_with_class_open(WindowClass::CacheStatistics) {
+                    true => self.interface.close_window_with_class(WindowClass::CacheStatistics),
+                    false => self.interface.open_state_window(client_state().cache_statistics()),
+                },
+                #[cfg(feature = "debug")]
+                InputEvent::CameraLookAround { offset } => self.debug_camera.look_around(offset),
+                #[cfg(feature = "debug")]
+                InputEvent::CameraMoveForward => self.debug_camera.move_forward(delta_time as f32),
+                #[cfg(feature = "debug")]
+                InputEvent::CameraMoveBackward => self.debug_camera.move_backward(delta_time as f32),
+                #[cfg(feature = "debug")]
+                InputEvent::CameraMoveLeft => self.debug_camera.move_left(delta_time as f32),
+                #[cfg(feature = "debug")]
+                InputEvent::CameraMoveRight => self.debug_camera.move_right(delta_time as f32),
+                #[cfg(feature = "debug")]
+                InputEvent::CameraMoveUp => self.debug_camera.move_up(delta_time as f32),
+                #[cfg(feature = "debug")]
+                InputEvent::CameraAccelerate => self.debug_camera.accelerate(),
+                #[cfg(feature = "debug")]
+                InputEvent::CameraDecelerate => self.debug_camera.decelerate(),
+                #[cfg(feature = "debug")]
+                InputEvent::InspectFrame { measurement } => self.interface.open_window(FrameInspectorWindow::new(measurement)),
+            }
+    }
 }
 
 impl ApplicationHandler for Client {
@@ -3667,7 +3622,8 @@ impl ApplicationHandler for Client {
                 let window = Arc::new(event_loop.create_window(window_attributes).unwrap());
 
                 let backend_name = self.graphics_engine.get_backend_name();
-                window.set_title(&format!("{CLIENT_NAME} ({})", str::to_uppercase(&backend_name)));
+                let git_hash = option_env!("KORANGAR_GIT_HASH").unwrap_or("unknown");
+                window.set_title(&format!("{CLIENT_NAME} ({}) [{}]", str::to_uppercase(&backend_name), git_hash));
                 window.set_cursor_visible(false);
 
                 self.window = Some(window);

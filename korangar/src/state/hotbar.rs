@@ -88,4 +88,8 @@ impl Hotbar {
     pub fn get_skill_in_slot(&self, slot: HotbarSlot) -> &Option<LearnableSkill> {
         &self.skills[slot.0 as usize]
     }
+
+    pub fn skills_mut(&mut self) -> &mut [Option<LearnableSkill>; 10] {
+        &mut self.skills
+    }
 }

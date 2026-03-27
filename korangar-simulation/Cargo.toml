@@ -1,0 +1,12 @@
+[package]
+name = "korangar-simulation"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cgmath = { workspace = true }
+korangar-networking = { workspace = true }
+ragnarok-packets = { workspace = true }
+
+[features]
+debug = []

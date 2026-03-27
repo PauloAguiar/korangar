@@ -1861,6 +1861,7 @@ dependencies = [
  "korangar-interface",
  "korangar-loaders",
  "korangar-networking",
+ "korangar-simulation",
  "korangar-video",
  "lunify",
  "mlua",
@@ -1973,6 +1974,15 @@ dependencies = [
  "rust-state",
  "serde",
  "tokio",
+]
+
+[[package]]
+name = "korangar-simulation"
+version = "0.1.0"
+dependencies = [
+ "cgmath",
+ "korangar-networking",
+ "ragnarok-packets",
 ]
 
 [[package]]

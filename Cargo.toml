@@ -30,6 +30,7 @@ korangar-debug = { path = "korangar-debug" }
 korangar-interface = { path = "korangar-interface" }
 korangar-loaders = { path = "korangar-loaders" }
 korangar-networking = { path = "korangar-networking" }
+korangar-simulation = { path = "korangar-simulation" }
 korangar-video = { path = "korangar-video" }
 libc = "0.2"
 lunify = "1"

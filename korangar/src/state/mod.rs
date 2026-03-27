@@ -1,10 +1,12 @@
 #[cfg(feature = "debug")]
 pub mod cache_statistics;
 pub mod character_slots;
+mod gameplay_action;
 pub mod hotbar;
 pub mod inventory;
 pub mod localization;
 pub mod skills;
+mod snapshot;
 pub mod theme;
 
 use std::cell::Cell;
@@ -95,6 +97,67 @@ impl BufferedAction {
     }
 }
 
+/// Gameplay state that will eventually move to the simulation thread.
+/// Contains all state related to the game world, player data, and
+/// server communication -- everything that is NOT purely a UI/rendering
+/// concern.
+#[derive(RustState, StateElement)]
+pub struct GameplayState {
+    /// All entities on the map.
+    pub entities: Vec<Entity>,
+    /// All dead entities on the map.
+    pub dead_entities: Vec<Entity>,
+    /// All ground items on the map.
+    pub ground_items: Vec<GroundItem>,
+
+    /// List of all received chat messages.
+    pub chat_messages: Vec<ChatMessage>,
+    /// List of all friends.
+    pub friend_list: Vec<Friend>,
+    /// List of items offered in the shop.
+    // TODO: Unhide this
+    #[hidden_element]
+    pub shop_items: Vec<ShopItem<ResourceMetadata>>,
+    /// List of items in the buying cart.
+    // TODO: Unhide this
+    #[hidden_element]
+    pub buy_cart: Vec<ShopItem<(ResourceMetadata, u32)>>,
+    /// List of items that should be sold.
+    // TODO: Unhide this
+    #[hidden_element]
+    pub sell_items: Vec<SellItem<(ResourceMetadata, u16)>>,
+    /// List of items in the selling cart.
+    // TODO: Unhide this
+    #[hidden_element]
+    pub sell_cart: Vec<SellItem<(ResourceMetadata, u16)>>,
+    /// The name of the active character. This information is not available
+    /// while playing if we don't save it here.
+    pub player_name: String,
+    /// Player configured hotbar.
+    pub hotbar: Hotbar,
+    /// Player inventory.
+    pub inventory: Inventory,
+    /// Player skill tree.
+    pub skill_tree: SkillTree,
+
+    /// List of all available character servers.
+    pub character_servers: Vec<CharacterServerInformation>,
+    /// List of all the slots and characters on the current character server.
+    pub character_slots: CharacterSlots,
+    /// Id of the character that is currently being deleted. The server does not
+    /// send back information about which character was deleted
+    /// successfully, so we store it instead.
+    pub currently_deleting: Option<CharacterId>,
+    /// Slot of the character currently being moved.
+    pub switch_request: Option<usize>,
+    /// Name of the character being created currently.
+    pub create_character_name: String,
+
+    /// Buffered player action. For example, attacking a target that is out of
+    /// range.
+    pub buffered_action: Option<BufferedAction>,
+}
+
 /// Internal state of the client. Everything that can be viewed or modified via
 /// the user interface should be in here. State that takes care of managing OS
 /// or rendering resources should be in [`Client`](super::Client).
@@ -103,6 +166,10 @@ impl BufferedAction {
 #[window_title("Client State Inspector")]
 #[state_root]
 pub struct ClientState {
+    /// Gameplay state (entities, inventory, skills, etc.) that will eventually
+    /// move to the simulation thread.
+    pub gameplay: GameplayState,
+
     /// Localization for the selected language.
     localization: Localization,
 
@@ -142,62 +209,8 @@ pub struct ClientState {
     /// Internal state of the skill tree window.
     skill_tree_window: SkillTreeWindowState,
 
-    /// All entities on the map.
-    entities: Vec<Entity>,
-    /// All dead entities on the map.
-    dead_entities: Vec<Entity>,
-    /// All ground items on the map.
-    ground_items: Vec<GroundItem>,
-
-    /// List of all received chat messages.
-    chat_messages: Vec<ChatMessage>,
-    /// List of all friends.
-    friend_list: Vec<Friend>,
-    /// List of items offered in the shop.
-    // TODO: Unhide this
-    #[hidden_element]
-    shop_items: Vec<ShopItem<ResourceMetadata>>,
-    /// List of items in the buying cart.
-    // TODO: Unhide this
-    #[hidden_element]
-    buy_cart: Vec<ShopItem<(ResourceMetadata, u32)>>,
-    /// List of items that should be sold.
-    // TODO: Unhide this
-    #[hidden_element]
-    sell_items: Vec<SellItem<(ResourceMetadata, u16)>>,
-    /// List of items in the selling cart.
-    // TODO: Unhide this
-    #[hidden_element]
-    sell_cart: Vec<SellItem<(ResourceMetadata, u16)>>,
-    /// The name of the active character. This information is not available
-    /// while playing if we don't save it here.
-    player_name: String,
-    /// Player configured hotbar.
-    hotbar: Hotbar,
-    /// Player inventory.
-    inventory: Inventory,
-    /// Player skill tree.
-    skill_tree: SkillTree,
-
-    /// List of all available character servers.
-    character_servers: Vec<CharacterServerInformation>,
-    /// List of all the slots and characters on the current character server.
-    character_slots: CharacterSlots,
-    /// Id of the character that is currently being deleted. The server does not
-    /// send back information about which character was deleted
-    /// successfully, so we store it instead.
-    currently_deleting: Option<CharacterId>,
-    /// Slot of the character currently being moved.
-    switch_request: Option<usize>,
-    /// Name of the character being created currently.
-    create_character_name: String,
-
     /// Size of the Korangar window.
     window_size: ScreenSize,
-
-    /// Buffered player action. For example, attacking a target that is out of
-    /// range.
-    buffered_action: Option<BufferedAction>,
 
     /// Map data that is viewed in the inspector. Once added to this vector they
     /// are never removed so we can ensure the user interface remains valid.
@@ -369,24 +382,7 @@ impl ClientState {
         #[cfg(feature = "debug")]
         debug_timer.stop();
 
-        ClientState {
-            localization,
-            login_settings,
-            audio_settings,
-            game_settings,
-            interface_settings,
-            interface_settings_capabilities,
-            graphics_settings,
-            graphics_settings_capabilities,
-            menu_theme,
-            in_game_theme,
-            world_theme,
-            client_info,
-            login_window,
-            chat_window,
-            friend_list_window,
-            dialog_window,
-            skill_tree_window,
+        let gameplay = GameplayState {
             entities: Vec::new(),
             dead_entities: Vec::new(),
             ground_items: Vec::new(),
@@ -405,8 +401,29 @@ impl ClientState {
             currently_deleting,
             switch_request,
             create_character_name,
-            window_size,
             buffered_action,
+        };
+
+        ClientState {
+            gameplay,
+            localization,
+            login_settings,
+            audio_settings,
+            game_settings,
+            interface_settings,
+            interface_settings_capabilities,
+            graphics_settings,
+            graphics_settings_capabilities,
+            menu_theme,
+            in_game_theme,
+            world_theme,
+            client_info,
+            login_window,
+            chat_window,
+            friend_list_window,
+            dialog_window,
+            skill_tree_window,
+            window_size,
             #[cfg(feature = "debug")]
             inspecting_maps,
             #[cfg(feature = "debug")]
@@ -556,7 +573,7 @@ pub fn this_player() -> impl Path<ClientState, Player, false> {
     impl Path<ClientState, Player, false> for CustomPath {
         fn follow<'a>(&self, state: &'a ClientState) -> Option<&'a Player> {
             // TODO: Select our player better.
-            match state.entities.first()? {
+            match state.gameplay.entities.first()? {
                 Entity::Player(player) => Some(player),
                 _ => unreachable!(),
             }
@@ -564,7 +581,7 @@ pub fn this_player() -> impl Path<ClientState, Player, false> {
 
         fn follow_mut<'a>(&self, state: &'a mut ClientState) -> Option<&'a mut Player> {
             // TODO: Select our player better.
-            match state.entities.first_mut()? {
+            match state.gameplay.entities.first_mut()? {
                 Entity::Player(player) => Some(player),
                 _ => unreachable!(),
             }
@@ -588,12 +605,12 @@ pub fn this_entity() -> impl Path<ClientState, Entity, false> {
     impl Path<ClientState, Entity, false> for CustomPath {
         fn follow<'a>(&self, state: &'a ClientState) -> Option<&'a Entity> {
             // TODO: Select our player better.
-            state.entities.first()
+            state.gameplay.entities.first()
         }
 
         fn follow_mut<'a>(&self, state: &'a mut ClientState) -> Option<&'a mut Entity> {
             // TODO: Select our player better.
-            state.entities.first_mut()
+            state.gameplay.entities.first_mut()
         }
     }
 

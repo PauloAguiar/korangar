@@ -425,6 +425,10 @@ impl Common {
         get_entity_part_files(library, self.entity_type, self.job_id, self.sex, None)
     }
 
+    pub fn get_fade_state(&self) -> FadeState {
+        self.fade_state
+    }
+
     pub fn is_dead(&self) -> bool {
         self.animation_state.is_dead()
     }
@@ -440,8 +444,17 @@ impl Common {
         self.fade_state.is_fading()
     }
 
+    /// Full update: simulation state + interface-dependent sound/animation frame.
     pub fn update(&mut self, audio_engine: &AudioEngine<GameFileLoader>, map: &Map, camera: &dyn Camera, client_tick: ClientTick) {
-        self.update_movement(map, client_tick);
+        self.update_simulation(|pos| map.get_world_position(pos), client_tick);
+        self.update_interface(audio_engine, camera, client_tick);
+    }
+
+    /// Simulation-only update: movement, animation timing, fade state.
+    /// Does NOT depend on camera or audio -- can run on the simulation thread.
+    /// Takes a position lookup function instead of a full Map reference.
+    pub fn update_simulation(&mut self, get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>, client_tick: ClientTick) {
+        self.update_movement_with(&get_world_position, client_tick);
         self.animation_state.update(client_tick);
 
         if self.fade_state.is_fading() && self.fade_state.is_done_fading_in(client_tick) {
@@ -454,7 +467,13 @@ impl Common {
             {
                 self.animation_state.idle(self.entity_type, client_tick);
             }
+        }
+    }
 
+    /// Interface-only update: animation frame lookup (needs camera) and sound events.
+    /// Runs on the main/interface thread after simulation update.
+    pub fn update_interface(&mut self, audio_engine: &AudioEngine<GameFileLoader>, camera: &dyn Camera, client_tick: ClientTick) {
+        if let Some(animation_data) = self.animation_data.as_ref() {
             let frame = animation_data.get_frame(&self.animation_state, camera, self.direction);
 
             match frame.event {
@@ -471,14 +490,15 @@ impl Common {
         }
     }
 
-    fn update_movement(&mut self, map: &Map, client_tick: ClientTick) {
+    /// Movement update that takes a position lookup function instead of Map.
+    fn update_movement_with(&mut self, get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>, client_tick: ClientTick) {
         self.stopped_moving = false;
 
         if let Some(active_movement) = self.active_movement.take() {
             let last_step = active_movement.steps.last().unwrap();
 
             if client_tick.0 > last_step.arrival_timestamp {
-                self.set_position(map, last_step.arrival_position, client_tick);
+                self.set_position_with(&get_world_position, last_step.arrival_position, client_tick);
                 self.stopped_moving = true;
             } else {
                 let mut last_step_index = 0;
@@ -498,11 +518,11 @@ impl Common {
                 let array: &[isize; 2] = array.as_ref();
                 self.direction = (*array).try_into().unwrap();
 
-                let Some(last_step_position) = map.get_world_position(last_step.arrival_position) else {
+                let Some(last_step_position) = get_world_position(last_step.arrival_position) else {
                     self.active_movement = active_movement.into();
                     return;
                 };
-                let Some(next_step_position) = map.get_world_position(next_step.arrival_position) else {
+                let Some(next_step_position) = get_world_position(next_step.arrival_position) else {
                     self.active_movement = active_movement.into();
                     return;
                 };
@@ -521,7 +541,11 @@ impl Common {
     }
 
     fn set_position(&mut self, map: &Map, position: TilePosition, client_tick: ClientTick) {
-        let Some(world_position) = map.get_world_position(position) else {
+        self.set_position_with(|pos| map.get_world_position(pos), position, client_tick);
+    }
+
+    fn set_position_with(&mut self, get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>, position: TilePosition, client_tick: ClientTick) {
+        let Some(world_position) = get_world_position(position) else {
             #[cfg(feature = "debug")]
             korangar_debug::logging::print_debug!("[{}] entity position is out of map bounds", "error".red());
             return;
@@ -1203,17 +1227,17 @@ pub enum Entity {
 }
 
 impl Entity {
-    fn get_common(&self) -> &Common {
-        match self {
-            Self::Player(player) => player.get_common(),
-            Self::Npc(npc) => npc.get_common(),
-        }
-    }
-
     fn get_common_mut(&mut self) -> &mut Common {
         match self {
             Self::Player(player) => player.get_common_mut(),
             Self::Npc(npc) => npc.get_common_mut(),
+        }
+    }
+
+    pub(crate) fn get_common(&self) -> &Common {
+        match self {
+            Self::Player(player) => player.get_common(),
+            Self::Npc(npc) => npc.get_common(),
         }
     }
 
@@ -1379,6 +1403,16 @@ impl Entity {
 
     pub fn update(&mut self, audio_engine: &AudioEngine<GameFileLoader>, map: &Map, camera: &dyn Camera, client_tick: ClientTick) {
         self.get_common_mut().update(audio_engine, map, camera, client_tick);
+    }
+
+    /// Simulation-only update. See Common::update_simulation.
+    pub fn update_simulation(&mut self, get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>, client_tick: ClientTick) {
+        self.get_common_mut().update_simulation(get_world_position, client_tick);
+    }
+
+    /// Interface-only update. See Common::update_interface.
+    pub fn update_interface(&mut self, audio_engine: &AudioEngine<GameFileLoader>, camera: &dyn Camera, client_tick: ClientTick) {
+        self.get_common_mut().update_interface(audio_engine, camera, client_tick);
     }
 
     pub fn move_from_to(

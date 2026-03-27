@@ -222,6 +222,14 @@ fn main() {
     }
 
     create_shader_archive(&output_dir, &passes_output_dir);
+
+    // Embed git commit hash for window title identification.
+    if let Ok(output) = Command::new("git").args(["rev-parse", "--short", "HEAD"]).output() {
+        let hash = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        println!("cargo:rustc-env=KORANGAR_GIT_HASH={hash}");
+    }
+    // Always re-run build script so the git hash stays current.
+    println!("cargo:rerun-if-changed=build_always");
 }
 
 fn check_rustc_version() {

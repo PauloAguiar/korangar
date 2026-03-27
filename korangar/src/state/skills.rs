@@ -179,6 +179,22 @@ impl SkillTree {
     pub fn remove_skill(&mut self, skill_id: SkillId) {
         self.skills.retain(|skill| skill.skill_id != skill_id);
     }
+
+    pub fn set_layout(&mut self, layout: SkillTreeLayout) {
+        self.layout = layout;
+    }
+
+    pub fn layout_mut(&mut self) -> &mut SkillTreeLayout {
+        &mut self.layout
+    }
+
+    pub fn skills(&self) -> &[LearnedSkill] {
+        &self.skills
+    }
+
+    pub fn set_skills(&mut self, skills: Vec<LearnedSkill>) {
+        self.skills = skills;
+    }
 }
 
 pub fn bring_skill_to_level(
