@@ -965,6 +965,8 @@ impl Client {
         #[cfg(feature = "debug")]
         let network_event_measurement = Profiler::start_measurement("process ui effects");
 
+        if !sim_ui_effects.is_empty() {
+        }
         for effect in sim_ui_effects {
             self.process_ui_effect(effect, client_tick);
         }
@@ -1164,8 +1166,9 @@ impl Client {
                             // Signal the sim thread that map data is current.
                             // This is sent AFTER SetCollisionData and SetPlayerEntity,
                             // so the sim thread processes them first (commands are sequential).
+                            // The sim thread sends MapLoaded + RequestClientTick to the
+                            // server automatically when it processes MapReady.
                             self.sim_thread.send(korangar_simulation::SimThreadCommand::MapReady);
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::MapLoaded));
                         }
                     }
                 }

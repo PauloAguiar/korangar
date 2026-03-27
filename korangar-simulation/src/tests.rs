@@ -186,6 +186,7 @@ mod sim_state_tests {
     use crate::network_command::{MockNetworkSender, NetworkCommand, NetworkSender};
     use crate::sim_thread::{BufferedAction, SimThreadCommand};
     use crate::simulation_state::SimulationState;
+    use crate::UIEffect;
 
     fn new_mock_net() -> MockNetworkSender {
         MockNetworkSender::default()
@@ -3452,5 +3453,337 @@ mod sim_state_tests {
 
         // ChatMessage events are NOT forwarded.
         assert!(result.ui_effects.is_empty());
+    }
+
+    /// Regression: UI events (inventory, hotbar, dialog, shop, effects) must be
+    /// processed even when collision_data is None (during map load). Previously
+    /// they were trapped inside the collision_data guard and deferred, causing
+    /// missing UI data on first login.
+    #[test]
+    fn map_ui_effects_emitted_without_collision_data() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_net();
+        // Do NOT set collision data -- simulates during-map-load state.
+        assert!(state.collision_data.is_none());
+
+        // SetInventory should produce UIEffect even without collision data.
+        let result = state.tick(vec![], vec![
+            NetworkEvent::SetInventory { items: vec![] },
+        ], &mut net);
+        assert!(result.ui_effects.iter().any(|e| matches!(e, UIEffect::SetInventory { .. })));
+
+        // SetHotkeyData should produce UIEffect even without collision data.
+        let result = state.tick(vec![], vec![
+            NetworkEvent::SetHotkeyData {
+                tab: ragnarok_packets::HotbarTab(0),
+                hotkeys: vec![],
+            },
+        ], &mut net);
+        assert!(result.ui_effects.iter().any(|e| matches!(e, UIEffect::SetHotkeyData { .. })));
+
+        // Dialog events should produce UIEffect even without collision data.
+        let result = state.tick(vec![], vec![
+            NetworkEvent::OpenDialog {
+                text: "Hello".to_string(),
+                npc_id: ragnarok_packets::EntityId(100),
+            },
+        ], &mut net);
+        assert!(result.ui_effects.iter().any(|e| matches!(e, UIEffect::OpenDialog { .. })));
+
+        // Shop events should produce UIEffect even without collision data.
+        let result = state.tick(vec![], vec![
+            NetworkEvent::AskBuyOrSell { shop_id: ragnarok_packets::ShopId(1) },
+        ], &mut net);
+        assert!(result.ui_effects.iter().any(|e| matches!(e, UIEffect::AskBuyOrSell { .. })));
+
+        // HealEffect should produce UIEffect even without collision data.
+        let result = state.tick(vec![], vec![
+            NetworkEvent::HealEffect {
+                entity_id: ragnarok_packets::EntityId(1),
+                heal_amount: 100,
+            },
+        ], &mut net);
+        assert!(result.ui_effects.iter().any(|e| matches!(e, UIEffect::HealEffect { .. })));
+
+        // Entity events SHOULD be deferred (they need collision data).
+        let result = state.tick(vec![], vec![
+            NetworkEvent::AddEntity {
+                entity_data: korangar_networking::EntityData {
+                    entity_id: ragnarok_packets::EntityId(50),
+                    movement_speed: 150,
+                    job_id: ragnarok_packets::JobId(0),
+                    head: 0,
+                    position: ragnarok_packets::WorldPosition { x: 1, y: 1, direction: ragnarok_packets::Direction::South },
+                    destination: None,
+                    health_points: -1,
+                    maximum_health_points: -1,
+                    head_direction: 0,
+                    sex: ragnarok_packets::Sex::Male,
+                },
+            },
+        ], &mut net);
+        // AddEntity does NOT produce a UIEffect -- it only updates entity_states.
+        // And since there's no collision data, the entity is deferred.
+        assert!(state.entities.is_empty());
+        assert!(!state.deferred_events.is_empty());
+    }
+
+    // ── Map load boundary tests ──────────────────────────────────
+
+    #[test]
+    fn map_ready_sends_map_loaded_and_request_client_tick() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_net();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![SimThreadCommand::MapReady], vec![], &mut net);
+
+        assert!(state.ready);
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
+    }
+
+    #[test]
+    fn map_ready_sets_ready_true() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_net();
+
+        assert!(!state.ready);
+        state.tick(vec![SimThreadCommand::MapReady], vec![], &mut net);
+        assert!(state.ready);
+    }
+
+    #[test]
+    fn map_set_collision_data_enables_entity_processing() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_net();
+
+        // Without collision data, AddEntity is deferred.
+        state.tick(vec![], vec![NetworkEvent::AddEntity {
+            entity_data: EntityData {
+                entity_id: EntityId(1),
+                movement_speed: 150,
+                job_id: JobId(0),
+                head: 0,
+                position: WorldPosition { x: 1, y: 1, direction: ragnarok_packets::Direction::South },
+                destination: None,
+                health_points: 100,
+                maximum_health_points: 100,
+                head_direction: 0,
+                sex: Sex::Male,
+            },
+        }], &mut net);
+        assert!(state.entities.is_empty());
+
+        // Set collision data → deferred events are replayed.
+        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].entity_id, EntityId(1));
+    }
+
+    #[test]
+    fn map_deferred_events_replayed_after_collision_data() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_net();
+
+        // Defer multiple entity events that need collision data.
+        state.tick(vec![], vec![
+            NetworkEvent::AddEntity {
+                entity_data: EntityData {
+                    entity_id: EntityId(10),
+                    movement_speed: 150,
+                    job_id: JobId(0),
+                    head: 0,
+                    position: WorldPosition { x: 1, y: 1, direction: ragnarok_packets::Direction::South },
+                    destination: None,
+                    health_points: 100,
+                    maximum_health_points: 100,
+                    head_direction: 0,
+                    sex: Sex::Male,
+                },
+            },
+            NetworkEvent::AddEntity {
+                entity_data: EntityData {
+                    entity_id: EntityId(20),
+                    movement_speed: 150,
+                    job_id: JobId(0),
+                    head: 0,
+                    position: WorldPosition { x: 2, y: 2, direction: ragnarok_packets::Direction::South },
+                    destination: None,
+                    health_points: 200,
+                    maximum_health_points: 200,
+                    head_direction: 0,
+                    sex: Sex::Male,
+                },
+            },
+        ], &mut net);
+        assert!(state.entities.is_empty());
+        assert_eq!(state.deferred_events.len(), 2);
+
+        // Provide collision data → both events replayed in order.
+        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        assert_eq!(state.entities.len(), 2);
+        assert_eq!(state.entities[0].entity_id, EntityId(10));
+        assert_eq!(state.entities[1].entity_id, EntityId(20));
+    }
+
+    #[test]
+    fn map_change_map_resets_ready_false() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_net();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+
+        state.tick(vec![], vec![NetworkEvent::ChangeMap {
+            map_name: "new_map".to_string(),
+            position: TilePosition { x: 50, y: 50 },
+        }], &mut net);
+
+        assert!(!state.ready);
+        assert!(state.collision_data.is_none());
+    }
+
+    #[test]
+    fn map_change_map_while_events_deferred_clears_them() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_net();
+
+        // Defer some events (no collision data).
+        state.tick(vec![], vec![NetworkEvent::AddEntity {
+            entity_data: EntityData {
+                entity_id: EntityId(1),
+                movement_speed: 150,
+                job_id: JobId(0),
+                head: 0,
+                position: WorldPosition { x: 1, y: 1, direction: ragnarok_packets::Direction::South },
+                destination: None,
+                health_points: 100,
+                maximum_health_points: 100,
+                head_direction: 0,
+                sex: Sex::Male,
+            },
+        }], &mut net);
+        assert!(!state.deferred_events.is_empty());
+
+        // ChangeMap clears deferred events.
+        state.tick(vec![], vec![NetworkEvent::ChangeMap {
+            map_name: "other_map".to_string(),
+            position: TilePosition { x: 10, y: 10 },
+        }], &mut net);
+        assert!(state.deferred_events.is_empty());
+    }
+
+    #[test]
+    fn map_multiple_change_map_rapid_succession() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_net();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+
+        // Two ChangeMap in the same tick (rapid warp).
+        state.tick(vec![], vec![
+            NetworkEvent::ChangeMap {
+                map_name: "map_a".to_string(),
+                position: TilePosition { x: 10, y: 10 },
+            },
+            NetworkEvent::ChangeMap {
+                map_name: "map_b".to_string(),
+                position: TilePosition { x: 20, y: 20 },
+            },
+        ], &mut net);
+
+        // State should reflect the LAST ChangeMap.
+        assert!(!state.ready);
+        assert!(state.collision_data.is_none());
+        assert!(state.entities.is_empty());
+    }
+
+    #[test]
+    fn map_set_player_entity_at_index_zero() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_net();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Add a non-player entity first.
+        state.tick(vec![], vec![NetworkEvent::AddEntity {
+            entity_data: EntityData {
+                entity_id: EntityId(100),
+                movement_speed: 200,
+                job_id: JobId(0),
+                head: 0,
+                position: WorldPosition { x: 2, y: 2, direction: ragnarok_packets::Direction::South },
+                destination: None,
+                health_points: 100,
+                maximum_health_points: 100,
+                head_direction: 0,
+                sex: Sex::Male,
+            },
+        }], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].entity_id, EntityId(100));
+
+        // SetPlayerEntity inserts at index 0.
+        let player = crate::entity_state::SimEntityState {
+            entity_id: EntityId(1),
+            position: cgmath::Point3::new(5.0, 0.0, 5.0),
+            tile_position: TilePosition { x: 1, y: 1 },
+            direction: ragnarok_packets::Direction::South,
+            movement: None,
+            movement_speed: 150,
+            idle: true,
+            job_id: JobId(0),
+            head: 0,
+            sex: Sex::Male,
+            details: None,
+            health_points: 100,
+            maximum_health_points: 100,
+            disappearing: None,
+            picking_up_item: None,
+        };
+        state.tick(vec![SimThreadCommand::SetPlayerEntity(player)], vec![], &mut net);
+        assert_eq!(state.entities.len(), 2);
+        assert_eq!(state.entities[0].entity_id, EntityId(1)); // Player at index 0.
+        assert_eq!(state.entities[1].entity_id, EntityId(100)); // NPC after.
+    }
+
+    #[test]
+    fn map_entity_events_deferred_between_change_map_and_collision_data() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_net();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+
+        // ChangeMap clears collision data.
+        state.tick(vec![], vec![NetworkEvent::ChangeMap {
+            map_name: "new_map".to_string(),
+            position: TilePosition { x: 50, y: 50 },
+        }], &mut net);
+        assert!(state.collision_data.is_none());
+
+        // Entity events arrive before new collision data → deferred.
+        state.tick(vec![], vec![
+            NetworkEvent::AddEntity {
+                entity_data: EntityData {
+                    entity_id: EntityId(50),
+                    movement_speed: 150,
+                    job_id: JobId(0),
+                    head: 0,
+                    position: WorldPosition { x: 1, y: 1, direction: ragnarok_packets::Direction::South },
+                    destination: None,
+                    health_points: 100,
+                    maximum_health_points: 100,
+                    head_direction: 0,
+                    sex: Sex::Male,
+                },
+            },
+        ], &mut net);
+        assert!(state.entities.is_empty());
+        assert!(!state.deferred_events.is_empty());
+
+        // New collision data arrives → deferred events processed.
+        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        assert_eq!(state.entities.len(), 1);
+        assert_eq!(state.entities[0].entity_id, EntityId(50));
+        assert!(state.deferred_events.is_empty());
     }
 }

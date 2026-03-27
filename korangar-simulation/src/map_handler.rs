@@ -201,7 +201,196 @@ impl SimulationState {
             _ => {}
         }
 
-        // Entity events: need collision data. Defer if unavailable.
+        // UI-only events and entity events: handle in a consuming match.
+        self.process_map_event_owned(event, notifications, ui_effects, net);
+    }
+
+    fn process_map_event_owned(
+        &mut self,
+        event: NetworkEvent,
+        _notifications: &mut Vec<SimulationNotification>,
+        ui_effects: &mut Vec<UIEffect>,
+        net: &mut impl crate::network_command::NetworkSender,
+    ) {
+        // UI-only events: don't need collision data, process immediately.
+        match event {
+            NetworkEvent::OpenDialog { text, npc_id } => {
+                ui_effects.push(UIEffect::OpenDialog { text, npc_id });
+                return;
+            }
+            NetworkEvent::AddNextButton { npc_id } => {
+                ui_effects.push(UIEffect::AddNextButton { npc_id });
+                return;
+            }
+            NetworkEvent::AddCloseButton { npc_id } => {
+                ui_effects.push(UIEffect::AddCloseButton { npc_id });
+                return;
+            }
+            NetworkEvent::AddChoiceButtons { choices, npc_id } => {
+                ui_effects.push(UIEffect::AddChoiceButtons { choices, npc_id });
+                return;
+            }
+            NetworkEvent::OpenShop { items } => {
+                ui_effects.push(UIEffect::OpenShop { items });
+                return;
+            }
+            NetworkEvent::AskBuyOrSell { shop_id } => {
+                ui_effects.push(UIEffect::AskBuyOrSell { shop_id });
+                return;
+            }
+            NetworkEvent::BuyingCompleted { result } => {
+                ui_effects.push(UIEffect::BuyingCompleted { result });
+                return;
+            }
+            NetworkEvent::SellItemList { items } => {
+                ui_effects.push(UIEffect::SellItemList { items });
+                return;
+            }
+            NetworkEvent::SellingCompleted { result } => {
+                ui_effects.push(UIEffect::SellingCompleted { result });
+                return;
+            }
+            NetworkEvent::SetHotkeyData { tab, hotkeys } => {
+                ui_effects.push(UIEffect::SetHotkeyData { tab, hotkeys });
+                return;
+            }
+            NetworkEvent::FriendRequest { requestee } => {
+                ui_effects.push(UIEffect::FriendRequest { requestee });
+                return;
+            }
+            NetworkEvent::ItemObtained { item_id, quantity, is_identified } => {
+                ui_effects.push(UIEffect::ItemObtained { item_id, quantity, is_identified });
+                return;
+            }
+            NetworkEvent::HealEffect { entity_id, heal_amount } => {
+                ui_effects.push(UIEffect::HealEffect { entity_id, heal_amount });
+                return;
+            }
+            NetworkEvent::VisualEffect { effect_path, entity_id } => {
+                ui_effects.push(UIEffect::VisualEffect { effect_path, entity_id });
+                return;
+            }
+            NetworkEvent::AddQuestEffect { quest_effect } => {
+                ui_effects.push(UIEffect::AddQuestEffect { quest_effect });
+                return;
+            }
+            NetworkEvent::RemoveQuestEffect { entity_id } => {
+                ui_effects.push(UIEffect::RemoveQuestEffect { entity_id });
+                return;
+            }
+            NetworkEvent::AddSkillUnit { entity_id, unit_id, position } => {
+                ui_effects.push(UIEffect::AddSkillUnit { entity_id, unit_id, position });
+                return;
+            }
+            NetworkEvent::RemoveSkillUnit { entity_id } => {
+                ui_effects.push(UIEffect::RemoveSkillUnit { entity_id });
+                return;
+            }
+            _ => {}
+        }
+
+        // Entity events that don't need collision data: process immediately.
+        match event {
+            NetworkEvent::RemoveEntity { entity_id, reason } => {
+                // Mark as disappearing instead of removing -- the main thread
+                // needs to see the entity for one more frame to trigger death/fade.
+                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                    entity.disappearing = Some(if reason == ragnarok_packets::DisappearanceReason::Died {
+                        crate::entity_state::DisappearanceState::Died
+                    } else {
+                        crate::entity_state::DisappearanceState::Vanished
+                    });
+                }
+                let targets_removed = self.buffered_action.as_ref().is_some_and(|a| match a {
+                    BufferedAction::AttackEntity { entity_id: id } => *id == entity_id,
+                    BufferedAction::PickUpItem { entity_id: id } => *id == entity_id,
+                });
+                if targets_removed {
+                    self.buffered_action = None;
+                }
+                return;
+            }
+            NetworkEvent::PlayerStandUp { entity_id } => {
+                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                    entity.movement = None;
+                    entity.idle = true;
+                }
+                return;
+            }
+            NetworkEvent::UpdateEntityDetails { entity_id, name } => {
+                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                    entity.details = Some(name);
+                }
+                return;
+            }
+            NetworkEvent::UpdateEntityHealth { entity_id, health_points, maximum_health_points } => {
+                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                    entity.health_points = health_points as i64;
+                    entity.maximum_health_points = maximum_health_points as i64;
+                }
+                return;
+            }
+            NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
+                // Store the item's tile position on the entity for pickup animation.
+                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                    if let Some(&item_pos) = self.ground_items.get(&item_entity_id) {
+                        entity.picking_up_item = Some(item_pos);
+                    }
+                }
+                return;
+            }
+            NetworkEvent::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset } => {
+                self.ground_items.insert(entity_id, position);
+                ui_effects.push(UIEffect::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset });
+                return;
+            }
+            NetworkEvent::RemoveGroundItem { entity_id } => {
+                self.ground_items.remove(&entity_id);
+                if let Some(BufferedAction::PickUpItem { entity_id: id }) = &self.buffered_action {
+                    if *id == entity_id {
+                        self.buffered_action = None;
+                    }
+                }
+                ui_effects.push(UIEffect::RemoveGroundItem { entity_id });
+                return;
+            }
+            NetworkEvent::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical } => {
+                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == destination_entity_id) {
+                    entity.movement = None;
+                    entity.idle = true;
+                }
+                ui_effects.push(UIEffect::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical });
+                return;
+            }
+            NetworkEvent::ChangeJob { account_id, job_id } => {
+                // Update sim entity's job_id. The main thread detects the
+                // change reactively and reloads the model/skill tree layout.
+                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id.0 == account_id.0) {
+                    entity.job_id = job_id;
+                }
+                // Push UIEffect for skill tree layout reload (needs async_loader).
+                ui_effects.push(UIEffect::ChangeJob { account_id, job_id });
+                return;
+            }
+            NetworkEvent::ChangeHair { account_id, hair_id } => {
+                // Update sim entity's head. Main thread detects change and reloads model.
+                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id.0 == account_id.0) {
+                    entity.head = hair_id as u16;
+                }
+                // Push UIEffect for animation data reload (needs async_loader).
+                ui_effects.push(UIEffect::ChangeHair { account_id, hair_id });
+                return;
+            }
+            NetworkEvent::ResurrectPlayer { entity_id } => {
+                // Main thread needs this to close respawn window.
+                ui_effects.push(UIEffect::ResurrectPlayer { entity_id });
+                return;
+            }
+            _ => {}
+        }
+
+        // Entity events that need collision data for pathfinding/world position.
+        // Defer if collision data is unavailable.
         if let Some(ref cd) = self.collision_data {
             match event {
                 NetworkEvent::AddEntity { entity_data } => {
@@ -249,24 +438,6 @@ impl SimulationState {
                         self.entities.push(new_entity);
                     }
                 }
-                NetworkEvent::RemoveEntity { entity_id, reason } => {
-                    // Mark as disappearing instead of removing -- the main thread
-                    // needs to see the entity for one more frame to trigger death/fade.
-                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
-                        entity.disappearing = Some(if reason == ragnarok_packets::DisappearanceReason::Died {
-                            crate::entity_state::DisappearanceState::Died
-                        } else {
-                            crate::entity_state::DisappearanceState::Vanished
-                        });
-                    }
-                    let targets_removed = self.buffered_action.as_ref().is_some_and(|a| match a {
-                        BufferedAction::AttackEntity { entity_id: id } => *id == entity_id,
-                        BufferedAction::PickUpItem { entity_id: id } => *id == entity_id,
-                    });
-                    if targets_removed {
-                        self.buffered_action = None;
-                    }
-                }
                 NetworkEvent::EntityMove { entity_id, origin, destination, starting_timestamp } => {
                     if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
                         entity.move_from_to(
@@ -289,44 +460,6 @@ impl SimulationState {
                         );
                     }
                 }
-                NetworkEvent::PlayerStandUp { entity_id } => {
-                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
-                        entity.movement = None;
-                        entity.idle = true;
-                    }
-                }
-                NetworkEvent::UpdateEntityDetails { entity_id, name } => {
-                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
-                        entity.details = Some(name);
-                    }
-                }
-                NetworkEvent::UpdateEntityHealth { entity_id, health_points, maximum_health_points } => {
-                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
-                        entity.health_points = health_points as i64;
-                        entity.maximum_health_points = maximum_health_points as i64;
-                    }
-                }
-                NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
-                    // Store the item's tile position on the entity for pickup animation.
-                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
-                        if let Some(&item_pos) = self.ground_items.get(&item_entity_id) {
-                            entity.picking_up_item = Some(item_pos);
-                        }
-                    }
-                }
-                NetworkEvent::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset } => {
-                    self.ground_items.insert(entity_id, position);
-                    ui_effects.push(UIEffect::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset });
-                }
-                NetworkEvent::RemoveGroundItem { entity_id } => {
-                    self.ground_items.remove(&entity_id);
-                    if let Some(BufferedAction::PickUpItem { entity_id: id }) = &self.buffered_action {
-                        if *id == entity_id {
-                            self.buffered_action = None;
-                        }
-                    }
-                    ui_effects.push(UIEffect::RemoveGroundItem { entity_id });
-                }
                 NetworkEvent::AttackFailed { target_entity_id, target_position, player_position, attack_range } => {
                     if let Some(path) = self.path_finder.find_walkable_path_in_range(
                         cd.as_ref(), player_position, target_position, attack_range,
@@ -341,91 +474,8 @@ impl SimulationState {
                         }
                     }
                 }
-                NetworkEvent::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical } => {
-                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == destination_entity_id) {
-                        entity.movement = None;
-                        entity.idle = true;
-                    }
-                    ui_effects.push(UIEffect::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical });
-                }
-                NetworkEvent::ChangeJob { account_id, job_id } => {
-                    // Update sim entity's job_id. The main thread detects the
-                    // change reactively and reloads the model/skill tree layout.
-                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id.0 == account_id.0) {
-                        entity.job_id = job_id;
-                    }
-                    // Push UIEffect for skill tree layout reload (needs async_loader).
-                    ui_effects.push(UIEffect::ChangeJob { account_id, job_id });
-                }
-                NetworkEvent::ChangeHair { account_id, hair_id } => {
-                    // Update sim entity's head. Main thread detects change and reloads model.
-                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id.0 == account_id.0) {
-                        entity.head = hair_id as u16;
-                    }
-                    // Push UIEffect for animation data reload (needs async_loader).
-                    ui_effects.push(UIEffect::ChangeHair { account_id, hair_id });
-                }
-                NetworkEvent::ResurrectPlayer { entity_id } => {
-                    // Main thread needs this to close respawn window.
-                    ui_effects.push(UIEffect::ResurrectPlayer { entity_id });
-                }
-                // Events that map directly to UIEffect variants.
-                NetworkEvent::HealEffect { entity_id, heal_amount } => {
-                    ui_effects.push(UIEffect::HealEffect { entity_id, heal_amount });
-                }
-                NetworkEvent::VisualEffect { effect_path, entity_id } => {
-                    ui_effects.push(UIEffect::VisualEffect { effect_path, entity_id });
-                }
-                NetworkEvent::AddQuestEffect { quest_effect } => {
-                    ui_effects.push(UIEffect::AddQuestEffect { quest_effect });
-                }
-                NetworkEvent::RemoveQuestEffect { entity_id } => {
-                    ui_effects.push(UIEffect::RemoveQuestEffect { entity_id });
-                }
-                NetworkEvent::AddSkillUnit { entity_id, unit_id, position } => {
-                    ui_effects.push(UIEffect::AddSkillUnit { entity_id, unit_id, position });
-                }
-                NetworkEvent::RemoveSkillUnit { entity_id } => {
-                    ui_effects.push(UIEffect::RemoveSkillUnit { entity_id });
-                }
-                NetworkEvent::OpenDialog { text, npc_id } => {
-                    ui_effects.push(UIEffect::OpenDialog { text, npc_id });
-                }
-                NetworkEvent::AddNextButton { npc_id } => {
-                    ui_effects.push(UIEffect::AddNextButton { npc_id });
-                }
-                NetworkEvent::AddCloseButton { npc_id } => {
-                    ui_effects.push(UIEffect::AddCloseButton { npc_id });
-                }
-                NetworkEvent::AddChoiceButtons { choices, npc_id } => {
-                    ui_effects.push(UIEffect::AddChoiceButtons { choices, npc_id });
-                }
-                NetworkEvent::OpenShop { items } => {
-                    ui_effects.push(UIEffect::OpenShop { items });
-                }
-                NetworkEvent::AskBuyOrSell { shop_id } => {
-                    ui_effects.push(UIEffect::AskBuyOrSell { shop_id });
-                }
-                NetworkEvent::BuyingCompleted { result } => {
-                    ui_effects.push(UIEffect::BuyingCompleted { result });
-                }
-                NetworkEvent::SellItemList { items } => {
-                    ui_effects.push(UIEffect::SellItemList { items });
-                }
-                NetworkEvent::SellingCompleted { result } => {
-                    ui_effects.push(UIEffect::SellingCompleted { result });
-                }
-                NetworkEvent::SetHotkeyData { tab, hotkeys } => {
-                    ui_effects.push(UIEffect::SetHotkeyData { tab, hotkeys });
-                }
-                NetworkEvent::FriendRequest { requestee } => {
-                    ui_effects.push(UIEffect::FriendRequest { requestee });
-                }
-                NetworkEvent::ItemObtained { item_id, quantity, is_identified } => {
-                    ui_effects.push(UIEffect::ItemObtained { item_id, quantity, is_identified });
-                }
-                // Events fully consumed by the sim thread or lobby handler.
-                // No UI effect needed.
+                // All other events are consumed by the sim thread or handled
+                // in the early-return sections above.
                 _ => {}
             }
         } else {

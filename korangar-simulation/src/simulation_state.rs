@@ -108,6 +108,11 @@ impl SimulationState {
                 }
                 SimThreadCommand::MapReady => {
                     self.ready = true;
+                    // Tell the server we're ready. Both collision data (sim) and
+                    // rendering data (UI) are produced by the same loader, so
+                    // MapReady means everything is available.
+                    net.send(crate::NetworkCommand::MapLoaded);
+                    net.send(crate::NetworkCommand::RequestClientTick);
                 }
                 SimThreadCommand::Network(_) => {
                     // Network commands are handled by the thread wrapper.
