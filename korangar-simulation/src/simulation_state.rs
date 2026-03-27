@@ -7,6 +7,7 @@ use ragnarok_packets::{ClientTick, Direction, EntityId, TilePosition};
 
 use crate::collision::MapCollisionData;
 use crate::entity_state::SimEntityState;
+use crate::game_timer::GameTimer;
 use crate::network_command::NetworkCommand;
 use crate::notification::SimulationNotification;
 use crate::pathing::PathFinder;
@@ -44,6 +45,9 @@ pub struct SimulationState {
     /// Ground items tracked by the sim thread: entity_id → tile position.
     /// Used for pickup distance checks and existence validation.
     pub(crate) ground_items: HashMap<EntityId, TilePosition>,
+    /// Game timer for computing client ticks from server sync.
+    /// Uses the same proven algorithm as the original main thread GameTimer.
+    pub(crate) game_timer: GameTimer,
 }
 
 impl SimulationState {
@@ -57,7 +61,13 @@ impl SimulationState {
             auto_attack: false,
             path_finder: PathFinder::default(),
             ground_items: HashMap::new(),
+            game_timer: GameTimer::new(),
         }
+    }
+
+    /// Set the current tick directly (for tests).
+    pub fn set_tick(&mut self, tick: ClientTick) {
+        self.current_tick = tick;
     }
 
     /// Process commands (from the main thread). Returns outgoing network commands.
@@ -150,6 +160,15 @@ impl SimulationState {
         let mut outgoing = Vec::new();
 
         for event in events {
+            // UpdateClientTick must be handled regardless of collision_data state.
+            // It arrives during map transitions (collision_data=None) and must sync
+            // the timer before entities appear.
+            if let NetworkEvent::UpdateClientTick { client_tick, received_at } = &event {
+                self.game_timer.set_client_tick(*client_tick, *received_at);
+                forwarded.push(event);
+                continue;
+            }
+
             if let Some(ref cd) = self.collision_data {
                 match event {
                     NetworkEvent::AddEntity { entity_data } => {
@@ -295,6 +314,8 @@ impl SimulationState {
                         }
                         continue;
                     }
+                    // UpdateClientTick handled above (outside collision_data check).
+                    NetworkEvent::UpdateClientTick { .. } => unreachable!(),
                     NetworkEvent::DamageEffect { destination_entity_id, .. } => {
                         if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == destination_entity_id) {
                             entity.movement = None;
@@ -315,10 +336,36 @@ impl SimulationState {
         (notifications, forwarded, outgoing)
     }
 
-    /// Run one simulation tick: update entity positions, check buffered actions.
+    /// Run one simulation tick: update current_tick from internal timer,
+    /// update entity positions, check buffered actions.
     /// Returns entity states and any outgoing network commands.
     pub fn update(&mut self) -> (Vec<SimEntityOutput>, Vec<NetworkCommand>) {
         let mut outgoing = Vec::new();
+
+        // Compute current tick from the sim thread's GameTimer, but only
+        // after the first server sync. Before sync, the timer returns
+        // elapsed-since-construction which doesn't match server ticks.
+        // Tests use set_tick() which sets current_tick directly and doesn't
+        // call set_client_tick(), so first_tick_received stays false.
+        if self.game_timer.is_synced() {
+            let old = self.current_tick;
+            self.current_tick = self.game_timer.get_client_tick();
+            if self.ready {
+                static CTR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let c = CTR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if c % 60 == 0 {
+                    let has_moving = self.entities.iter().any(|e| e.movement.is_some());
+                    eprintln!("[TICK] old={} new={} entities={} moving={}",
+                        old.0, self.current_tick.0, self.entities.len(), has_moving);
+                }
+            }
+        } else if self.ready {
+            static CTR2: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let c = CTR2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if c % 60 == 0 {
+                eprintln!("[TICK] NOT SYNCED, current_tick={}, entities={}", self.current_tick.0, self.entities.len());
+            }
+        }
 
         if let Some(ref cd) = self.collision_data {
             let get_pos = |pos: TilePosition| -> Point3<f32> {

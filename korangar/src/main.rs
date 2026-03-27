@@ -226,10 +226,8 @@ fn initialize_shutdown_signal() {
     .expect("Error setting Ctrl-C handler");
 }
 
-/// Groups all simulation-related state that will eventually move to its own
-/// thread: the networking system, saved connection data, and the path finder.
-/// This is separate from the `rust_state::State<ClientState>` system because
-/// these types don't need reactive UI bindings.
+/// Saved connection/login data for reconnecting to servers.
+/// The networking system itself lives on the sim thread.
 struct ConnectionState {
     saved_login_data: Option<LoginServerLoginData>,
     saved_character_server: Option<CharacterServerInformation>,
@@ -1075,10 +1073,8 @@ impl Client {
 
         let currently_playing = self.client_state.try_follow(this_player()).is_some();
 
-        // Send the current tick to the simulation thread.
-        // Entity management is handled by the sim thread from network events
-        // (AddEntity, RemoveEntity, EntityMove, PlayerMove). No SyncEntities needed.
-        self.sim_thread.send(korangar_simulation::SimThreadCommand::Tick(client_tick));
+        // The sim thread computes its own tick from its GameTimer
+        // (synced via UpdateClientTick events). No Tick command needed.
 
         // Update entities (before borrowing map for rendering).
         if self.map.is_some() {
@@ -2035,9 +2031,6 @@ impl Client {
                 self.client_state
                     .follow_mut(client_state().gameplay())
                     .entity_pick_up_item(entity_id, item_entity_id, client_tick);
-            }
-            _ => {
-                // Other notifications (effects, etc.) -- TODO: handle in future batches.
             }
         }
     }
