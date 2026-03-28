@@ -4373,4 +4373,109 @@ mod sim_state_tests {
         // Command should be forwarded immediately.
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::PlayerAttack(id) if *id == EntityId(42))));
     }
+
+    // ══════════════════════════════════════════════════════════════
+    // Status effects
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn map_status_change_active_adds_to_shared_state() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let gen_before = state.shared_state.read().unwrap().status_effects_generation;
+
+        state.tick(vec![], vec![NetworkEvent::StatusChange {
+            index: 10,
+            entity_id: EntityId(1),
+            active: true,
+            duration_ms: 5000,
+            remaining_ms: 5000,
+            values: [1, 2, 3],
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.status_effects.len(), 1);
+        assert_eq!(shared.status_effects[0].index, 10);
+        assert_eq!(shared.status_effects[0].entity_id, EntityId(1));
+        assert!(shared.status_effects[0].active);
+        assert_eq!(shared.status_effects[0].duration_ms, 5000);
+        assert!(shared.status_effects_generation > gen_before);
+    }
+
+    #[test]
+    fn map_status_change_inactive_removes_from_shared_state() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Add a status effect.
+        state.tick(vec![], vec![NetworkEvent::StatusChange {
+            index: 10,
+            entity_id: EntityId(1),
+            active: true,
+            duration_ms: 5000,
+            remaining_ms: 5000,
+            values: [0; 3],
+        }], &mut net);
+        assert_eq!(state.shared_state.read().unwrap().status_effects.len(), 1);
+
+        // Remove it.
+        state.tick(vec![], vec![NetworkEvent::StatusChange {
+            index: 10,
+            entity_id: EntityId(1),
+            active: false,
+            duration_ms: 0,
+            remaining_ms: 0,
+            values: [0; 3],
+        }], &mut net);
+        assert!(state.shared_state.read().unwrap().status_effects.is_empty());
+    }
+
+    #[test]
+    fn map_status_change_sequence_adds_to_shared_state() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![NetworkEvent::StatusChangeSequence {
+            index: 20,
+            entity_id: EntityId(1),
+            active: true,
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.status_effects.len(), 1);
+        assert_eq!(shared.status_effects[0].index, 20);
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Movement speed sync
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn map_update_stat_movement_speed_updates_entity() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Add player entity with speed 150.
+        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
+        assert_eq!(state.entities[0].movement_speed, 150);
+
+        // Server sends MovementSpeed stat update.
+        state.tick(vec![], vec![NetworkEvent::UpdateStat {
+            stat_type: ragnarok_packets::StatType::MovementSpeed(200),
+        }], &mut net);
+
+        // Entity speed should be updated.
+        assert_eq!(state.entities[0].movement_speed, 200);
+
+        // Shared state player_stats should also have the update.
+        let shared = state.shared_state.read().unwrap();
+        assert!(shared.player_stats.iter().any(|s|
+            matches!(s, ragnarok_packets::StatType::MovementSpeed(200))
+        ));
+    }
 }
