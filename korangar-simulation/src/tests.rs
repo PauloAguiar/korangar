@@ -4478,4 +4478,174 @@ mod sim_state_tests {
             matches!(s, ragnarok_packets::StatType::MovementSpeed(200))
         ));
     }
+
+    // ══════════════════════════════════════════════════════════════
+    // Generation counters: entity_states, stat_costs
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn orchestrator_bumps_entity_states_generation() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+        enter_map(&mut orch, &mut net);
+
+        let gen_before = orch.shared_game_state().read().unwrap().entity_states_generation;
+
+        // Any pump in Map mode writes entity_states and bumps generation.
+        orch.pump(vec![], vec![], &mut net);
+        let gen_after = orch.shared_game_state().read().unwrap().entity_states_generation;
+        assert!(gen_after > gen_before);
+    }
+
+    #[test]
+    fn map_initial_stats_bumps_stat_costs_generation() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let gen_before = state.shared_state.read().unwrap().stat_costs_generation;
+
+        state.tick(vec![], vec![NetworkEvent::InitialStats {
+            strength_stat_points_cost: 2,
+            agility_stat_points_cost: 3,
+            vitality_stat_points_cost: 4,
+            intelligence_stat_points_cost: 5,
+            dexterity_stat_points_cost: 6,
+            luck_stat_points_cost: 7,
+        }], &mut net);
+
+        let gen_after = state.shared_state.read().unwrap().stat_costs_generation;
+        assert!(gen_after > gen_before);
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // UseItemAcknowledged and ItemSkill
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn map_use_item_acknowledged_updates_inventory() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Set up inventory with one regular item at index 5, amount 10.
+        {
+            let mut shared = state.shared_state.write().unwrap();
+            shared.inventory.push(korangar_networking::InventoryItem {
+                index: ragnarok_packets::InventoryIndex(5),
+                item_id: ragnarok_packets::ItemId(501),
+                item_type: 0,
+                slot: [0; 4],
+                hire_expiration_date: 0,
+                details: korangar_networking::InventoryItemDetails::Regular {
+                    amount: 10,
+                    equipped_position: ragnarok_packets::EquipPosition::empty(),
+                    flags: ragnarok_packets::RegularItemFlags::empty(),
+                },
+                metadata: korangar_networking::NoMetadata,
+            });
+            shared.inventory_generation = 1;
+        }
+
+        let gen_before = state.shared_state.read().unwrap().inventory_generation;
+
+        // UseItemAcknowledged with success=true should update the amount.
+        state.tick(vec![], vec![NetworkEvent::UseItemAcknowledged {
+            index: ragnarok_packets::InventoryIndex(5),
+            amount: 9,
+            success: true,
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        let item = shared.inventory.iter().find(|i| i.index == ragnarok_packets::InventoryIndex(5)).unwrap();
+        if let korangar_networking::InventoryItemDetails::Regular { amount, .. } = &item.details {
+            assert_eq!(*amount, 9);
+        } else {
+            panic!("Expected Regular item details");
+        }
+        assert!(shared.inventory_generation > gen_before);
+    }
+
+    #[test]
+    fn map_use_item_acknowledged_failure_does_not_update() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        {
+            let mut shared = state.shared_state.write().unwrap();
+            shared.inventory.push(korangar_networking::InventoryItem {
+                index: ragnarok_packets::InventoryIndex(5),
+                item_id: ragnarok_packets::ItemId(501),
+                item_type: 0,
+                slot: [0; 4],
+                hire_expiration_date: 0,
+                details: korangar_networking::InventoryItemDetails::Regular {
+                    amount: 10,
+                    equipped_position: ragnarok_packets::EquipPosition::empty(),
+                    flags: ragnarok_packets::RegularItemFlags::empty(),
+                },
+                metadata: korangar_networking::NoMetadata,
+            });
+        }
+
+        // UseItemAcknowledged with success=false should NOT update.
+        state.tick(vec![], vec![NetworkEvent::UseItemAcknowledged {
+            index: ragnarok_packets::InventoryIndex(5),
+            amount: 9,
+            success: false,
+        }], &mut net);
+
+        let shared = state.shared_state.read().unwrap();
+        let item = shared.inventory.iter().find(|i| i.index == ragnarok_packets::InventoryIndex(5)).unwrap();
+        if let korangar_networking::InventoryItemDetails::Regular { amount, .. } = &item.details {
+            assert_eq!(*amount, 10); // Unchanged.
+        }
+    }
+
+    #[test]
+    fn map_item_skill_casts_on_player() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Add player entity.
+        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
+        net.drain();
+
+        // ItemSkill with non-passive type should cast on the player.
+        state.tick(vec![], vec![NetworkEvent::ItemSkill {
+            skill_id: ragnarok_packets::SkillId(28),
+            skill_type: ragnarok_packets::SkillType::Attack,
+            skill_level: ragnarok_packets::SkillLevel(1),
+            attack_range: ragnarok_packets::AttackRange(0),
+        }], &mut net);
+
+        assert!(net.commands.iter().any(|c| matches!(c,
+            NetworkCommand::CastSkill { skill_id, skill_level, target_id }
+            if *skill_id == ragnarok_packets::SkillId(28)
+            && *skill_level == ragnarok_packets::SkillLevel(1)
+            && *target_id == EntityId(1)
+        )));
+    }
+
+    #[test]
+    fn map_item_skill_passive_is_ignored() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
+        net.drain();
+
+        // Passive ItemSkill should not cast anything.
+        state.tick(vec![], vec![NetworkEvent::ItemSkill {
+            skill_id: ragnarok_packets::SkillId(28),
+            skill_type: ragnarok_packets::SkillType::Passive,
+            skill_level: ragnarok_packets::SkillLevel(1),
+            attack_range: ragnarok_packets::AttackRange(0),
+        }], &mut net);
+
+        assert!(net.commands.is_empty());
+    }
 }
