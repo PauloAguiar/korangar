@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hashbrown::HashMap;
 use korangar_interface::element::StateElement;
-use ragnarok_packets::{AttackRange, JobId, SkillId, SkillInformation, SkillLevel, SkillType};
+use korangar_simulation::{AttackRange, JobId, SkillId, SkillInformation, SkillLevel, SkillType};
 use rust_state::{Path, PathExt, RustState, Selector};
 
 use crate::loaders::Sprite;

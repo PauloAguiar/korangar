@@ -1,5 +1,5 @@
 use korangar_interface::window::{CustomWindow, Window};
-use ragnarok_packets::{BuyOrSellOption, ShopId};
+use korangar_simulation::{BuyOrSellOption, ShopId};
 
 use super::WindowClass;
 use crate::input::InputEvent;

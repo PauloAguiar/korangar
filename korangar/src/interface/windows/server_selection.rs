@@ -4,7 +4,7 @@ use korangar_interface::element::store::{ElementStore, ElementStoreMut};
 use korangar_interface::element::{DefaultLayoutInfo, Element};
 use korangar_interface::layout::{Resolvers, WindowLayout, with_single_resolver};
 use korangar_interface::window::{CustomWindow, Window};
-use ragnarok_packets::{CharacterServerInformation, CharacterServerInformationPathExt};
+use korangar_simulation::{CharacterServerInformation, CharacterServerInformationPathExt};
 use rust_state::{Path, State};
 
 use crate::input::InputEvent;

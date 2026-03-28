@@ -1,7 +1,7 @@
 use std::cell::{Cell, UnsafeCell};
 
 use korangar_interface::window::{CustomWindow, Window};
-use ragnarok_packets::StatUpType;
+use korangar_simulation::StatUpType;
 use rust_state::{Path, PathExt, Selector};
 
 use crate::input::InputEvent;

@@ -22,3 +22,23 @@ pub use orchestrator::{LobbyState, SimMode, SimOrchestrator};
 pub use shared_state::{MapTransitionData, PendingMapChange, SharedDialogState, SharedGameStateHandle, SharedLobbyStateHandle, SharedShopState, StatCosts, new_shared_game_state, new_shared_lobby_state};
 pub use sim_thread::{BufferedAction, SimThreadCommand, SimThreadHandle};
 pub use sim_event::SimEvent;
+
+// Re-export networking and packet data types so the UI crate imports
+// from here instead of depending on korangar-networking or
+// ragnarok-packets directly. The UI sees these as simulation types.
+pub use korangar_networking::{
+    EntityData, HotkeyState, InventoryItem, InventoryItemDetails,
+    ItemQuantity, MessageColor, NoMetadata, SellItem, ShopItem,
+    CharacterServerLoginData, LoginServerLoginData, SupportedPacketVersion,
+};
+pub use ragnarok_packets::{
+    AccountId, AttackRange, BuyOrSellOption, BuyShopItemsResult,
+    CharacterId, CharacterInformation, CharacterInformationPathExt,
+    CharacterServerInformation, CharacterServerInformationPathExt,
+    ClientTick, Direction, DisappearanceReason, EntityId, EquipPosition,
+    Friend, FriendPathExt, HotbarSlot, HotbarTab, HotkeyData, HotkeyType,
+    InventoryIndex, ItemId, JobId, QuestColor, QuestEffectPacket,
+    SellItemsResult, Sex, ShopId, SkillId, SkillInformation, SkillLevel,
+    SkillType, SoldItemInformation, StatType, StatUpType, TilePosition,
+    UnitId, WorldPosition,
+};

@@ -4,7 +4,7 @@ use cgmath::{Point3, Rad, Vector2, Vector3};
 use korangar_collision::{Frustum, Sphere};
 use korangar_container::Cacheable;
 use ragnarok_formats::map::EffectSource;
-use ragnarok_packets::EntityId;
+use korangar_simulation::EntityId;
 use wgpu::BlendFactor;
 
 use crate::graphics::{Color, Texture};

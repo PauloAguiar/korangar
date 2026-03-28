@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use cgmath::{Point3, Vector3};
 use korangar_interface::element::StateElement;
-use ragnarok_packets::{ClientTick, Direction, EntityId, ItemId, TilePosition};
+use korangar_simulation::{ClientTick, Direction, EntityId, ItemId, TilePosition};
 use rust_state::RustState;
 
 use crate::FadeDirection;

@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use hashbrown::HashMap;
 use mlua::Lua;
-use ragnarok_packets::{SkillId, SkillLevel};
+use korangar_simulation::{SkillId, SkillLevel};
 
 use super::{HashMapExt, Library, Table, fix_encoding};
 use crate::loaders::GameFileLoader;

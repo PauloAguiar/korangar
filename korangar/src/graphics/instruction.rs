@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use cgmath::{Deg, Matrix4, Point3, SquareMatrix, Vector2, Vector3, Vector4, Zero};
-use ragnarok_packets::EntityId;
+use korangar_simulation::EntityId;
 use wgpu::BlendFactor;
 
 use super::color::Color;

@@ -7,6 +7,7 @@ mod map_sky_data;
 mod skill_information;
 mod skill_requirements;
 mod skill_tree;
+mod state_icon_info;
 
 use std::hash::Hash;
 
@@ -22,6 +23,7 @@ pub use self::item_resource::{ItemResource, ItemResourceKey};
 pub use self::job_identity::JobIdentity;
 pub use self::map_sky_data::MapSkyData;
 pub use self::skill_tree::SkillTreeLayout;
+pub use self::state_icon_info::StateIconInfo;
 use crate::loaders::GameFileLoader;
 pub use crate::world::library::skill_information::SkillListInformation;
 pub use crate::world::library::skill_requirements::{SkillListKey, SkillListRequirements};
@@ -34,6 +36,7 @@ pub struct Library {
     skill_requirements_table: <SkillListRequirements as Table>::Storage,
     skill_tree_table: <SkillTreeLayout as Table>::Storage,
     baby_job_table: <IsBabyJob as Table>::Storage,
+    state_icon_info_table: <StateIconInfo as Table>::Storage,
 }
 
 impl Library {
@@ -45,6 +48,9 @@ impl Library {
         let skill_requirements_table = SkillListRequirements::load(game_file_loader)?;
         let skill_tree_table = SkillTreeLayout::load(game_file_loader)?;
         let baby_job_table = IsBabyJob::load(game_file_loader)?;
+        let state_icon_info_table = StateIconInfo::load(game_file_loader).unwrap_or_default();
+        #[cfg(feature = "debug")]
+        korangar_debug::logging::print_debug!("Loaded {} state icon entries", state_icon_info_table.len());
 
         Ok(Self {
             job_identity_table,
@@ -54,6 +60,7 @@ impl Library {
             skill_requirements_table,
             skill_tree_table,
             baby_job_table,
+            state_icon_info_table,
         })
     }
 

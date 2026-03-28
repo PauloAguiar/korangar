@@ -5,7 +5,7 @@ use korangar_interface::event::{ClickHandler, Event, EventQueue};
 use korangar_interface::layout::tooltip::TooltipExt;
 use korangar_interface::layout::{Icon, MouseButton, Resolvers, WindowLayout, with_single_resolver};
 use korangar_interface::prelude::{HorizontalAlignment, VerticalAlignment};
-use ragnarok_packets::SkillLevel;
+use korangar_simulation::SkillLevel;
 use rust_state::{Path, State};
 
 use super::{SkillTreeWindowState, SkillTreeWindowStatePathExt};

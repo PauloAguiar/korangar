@@ -5,7 +5,7 @@ use cgmath::{Point3, Vector3};
 #[cfg(feature = "debug")]
 use korangar_debug::logging::Colorize;
 use korangar_interface::application::Clip;
-use ragnarok_packets::{EntityId, QuestColor, QuestEffectPacket, TilePosition};
+use korangar_simulation::{EntityId, QuestColor, QuestEffectPacket, TilePosition};
 use rand_aes::tls::rand_f32;
 
 use crate::graphics::{Color, ScreenClip, ScreenPosition, ScreenSize, Texture};

@@ -1,4 +1,4 @@
-use ragnarok_packets::{EquipPosition, HotbarSlot};
+use korangar_simulation::{EquipPosition, HotbarSlot};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ItemSource {

@@ -1,6 +1,6 @@
 use hashbrown::{HashMap, HashSet};
 use mlua::Lua;
-use ragnarok_packets::{JobId, SkillId, SkillLevel};
+use korangar_simulation::{JobId, SkillId, SkillLevel};
 
 use super::{HashMapExt, Library, Table};
 use crate::loaders::GameFileLoader;

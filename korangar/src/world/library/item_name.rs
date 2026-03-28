@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fmt::{Display, Formatter};
 
-use ragnarok_packets::ItemId;
+use korangar_simulation::ItemId;
 
 use super::item_info::ItemInfo;
 use super::{Library, Table};

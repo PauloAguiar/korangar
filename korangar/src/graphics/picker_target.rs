@@ -1,6 +1,6 @@
 #[cfg(feature = "debug")]
 use korangar_container::SimpleKey;
-use ragnarok_packets::EntityId;
+use korangar_simulation::EntityId;
 
 #[cfg(feature = "debug")]
 use crate::world::MarkerIdentifier;
@@ -122,7 +122,7 @@ impl From<PickerTarget> for (u32, u32) {
 #[cfg(test)]
 #[allow(clippy::unusual_byte_groupings)]
 mod encoding {
-    use ragnarok_packets::EntityId;
+    use korangar_simulation::EntityId;
 
     use crate::graphics::PickerTarget;
     #[cfg(feature = "debug")]

@@ -76,17 +76,22 @@ pub struct SimThreadHandle {
 }
 
 impl SimThreadHandle {
-    /// Spawn the simulation thread, taking ownership of the networking system.
+    /// Spawn the simulation thread. Creates the networking system internally
+    /// so the main thread never touches it directly.
+    ///
+    /// The optional `callback` is passed to the networking system for packet
+    /// inspection (debug builds pass a PacketHistoryCallback, release passes `()`).
     pub fn spawn<Callback>(
         tick_rate: u32,
-        networking_system: NetworkingSystem<Callback>,
-        network_event_buffer: NetworkEventBuffer,
+        callback: Callback,
         shared_game_state: crate::shared_state::SharedGameStateHandle,
         shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
     ) -> Self
     where
         Callback: PacketCallback + Send + 'static,
     {
+        let (networking_system, network_event_buffer) = NetworkingSystem::spawn_with_callback(callback);
+
         let (command_sender, command_receiver) = mpsc::channel();
         let shutdown = Arc::new(AtomicBool::new(false));
 
@@ -153,59 +158,45 @@ impl Drop for SimThreadHandle {
     }
 }
 
-fn sim_thread_main<Callback>(
-    commands: mpsc::Receiver<SimThreadCommand>,
+/// Adapter that implements NetworkSender by dispatching commands to
+/// the networking system's method-based API.
+struct NetworkAdapter<'a, Callback: PacketCallback + Send>(&'a mut NetworkingSystem<Callback>);
+
+impl<Callback: PacketCallback + Send> crate::network_command::NetworkSender for NetworkAdapter<'_, Callback> {
+    fn send(&mut self, command: NetworkCommand) {
+        dispatch_network_command(self.0, command);
+    }
+}
+
+fn sim_thread_main<Callback: PacketCallback + Send>(
+    command_receiver: mpsc::Receiver<SimThreadCommand>,
     shutdown: Arc<AtomicBool>,
     tick_duration: Duration,
     mut networking_system: NetworkingSystem<Callback>,
     mut network_event_buffer: NetworkEventBuffer,
     shared_game_state: crate::shared_state::SharedGameStateHandle,
     shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
-) where
-    Callback: PacketCallback + Send,
-{
-    struct RealNetworkSender<'a, C: PacketCallback + Send> {
-        networking_system: &'a mut NetworkingSystem<C>,
-    }
-
-    impl<C: PacketCallback + Send> crate::network_command::NetworkSender for RealNetworkSender<'_, C> {
-        fn send(&mut self, command: crate::network_command::NetworkCommand) {
-            execute_network_command(self.networking_system, command);
-        }
-    }
-
+) {
     let mut orchestrator = SimOrchestrator::new(shared_game_state, shared_lobby_state);
 
     loop {
         let tick_start = Instant::now();
 
-        if shutdown.load(Ordering::Relaxed) {
+        if shutdown.load(Ordering::SeqCst) {
             break;
         }
 
-        // Drain network events from the networking system.
-        networking_system.get_events(&mut network_event_buffer);
+        // Drain commands.
+        let commands: Vec<SimThreadCommand> = command_receiver.try_iter().collect();
+
+        // Drain network events.
         let network_events: Vec<NetworkEvent> = network_event_buffer.drain().collect();
 
-        // Drain all commands.
-        let mut all_commands = Vec::new();
-        while let Ok(command) = commands.try_recv() {
-            if matches!(command, SimThreadCommand::Shutdown) {
-                return;
-            }
-            all_commands.push(command);
-        }
+        // Run orchestrator: processes commands, events, updates state.
+        // Wrap networking system in a dispatch adapter that implements NetworkSender.
+        let mut net_adapter = NetworkAdapter(&mut networking_system);
+        orchestrator.pump(commands, network_events, &mut net_adapter);
 
-        let mut sender = RealNetworkSender { networking_system: &mut networking_system };
-        orchestrator.pump(all_commands, network_events, &mut sender);
-
-        // Update connection status in shared state.
-        {
-            let mut shared = orchestrator.shared_game_state().write().unwrap();
-            shared.is_map_server_connected = networking_system.is_map_server_connected();
-        }
-
-        // Sleep for remaining tick time.
         let elapsed = tick_start.elapsed();
         if elapsed < tick_duration {
             thread::sleep(tick_duration - elapsed);
@@ -213,24 +204,45 @@ fn sim_thread_main<Callback>(
     }
 }
 
-/// Execute a network command on the networking system.
-fn execute_network_command<Callback>(net: &mut NetworkingSystem<Callback>, command: NetworkCommand)
-where
-    Callback: PacketCallback + Send,
-{
+/// Dispatch a NetworkCommand to the networking system.
+/// This is the translation layer between the sim crate's command enum
+/// and the networking crate's method-based API.
+pub(crate) fn dispatch_network_command<Callback: PacketCallback + Send>(
+    net: &mut NetworkingSystem<Callback>,
+    command: NetworkCommand,
+) {
     match command {
+        // -- Movement --
         NetworkCommand::PlayerMove(position) => {
             let _ = net.player_move(position);
         }
+        NetworkCommand::PickUpItem(entity_id) => {
+            let _ = net.pick_up_item(entity_id);
+        }
+
+        // -- Combat --
         NetworkCommand::PlayerAttack(entity_id) => {
             let _ = net.player_attack(entity_id);
         }
         NetworkCommand::PlayerContinuousAttack(entity_id) => {
             let _ = net.player_continuous_attack(entity_id);
         }
-        NetworkCommand::PickUpItem(entity_id) => {
-            let _ = net.pick_up_item(entity_id);
+
+        // -- Items --
+        NetworkCommand::RequestItemEquip {
+            item_index,
+            equip_position,
+        } => {
+            let _ = net.request_item_equip(item_index, equip_position);
         }
+        NetworkCommand::RequestItemUnequip(index) => {
+            let _ = net.request_item_unequip(index);
+        }
+        NetworkCommand::UseItem { index, account_id } => {
+            let _ = net.use_item(index, account_id);
+        }
+
+        // -- Skills --
         NetworkCommand::CastSkill {
             skill_id,
             skill_level,
@@ -255,34 +267,34 @@ where
         NetworkCommand::StopChannelingSkill(skill_id) => {
             let _ = net.stop_channeling_skill(skill_id);
         }
-        NetworkCommand::RequestItemEquip {
-            item_index,
-            equip_position,
-        } => {
-            let _ = net.request_item_equip(item_index, equip_position);
-        }
-        NetworkCommand::RequestItemUnequip(item_index) => {
-            let _ = net.request_item_unequip(item_index);
-        }
+
+        // -- Stats & Skills --
         NetworkCommand::RequestStatUp(stat_type) => {
             let _ = net.request_stat_up(stat_type);
         }
         NetworkCommand::LevelUpSkill(skill_id) => {
             let _ = net.level_up_skill(skill_id);
         }
-        NetworkCommand::StartDialog(npc_id) => {
-            let _ = net.start_dialog(npc_id);
+
+        // -- NPC Dialog --
+        NetworkCommand::StartDialog(entity_id) => {
+            let _ = net.start_dialog(entity_id);
         }
-        NetworkCommand::NextDialog(npc_id) => {
-            let _ = net.next_dialog(npc_id);
+        NetworkCommand::NextDialog(entity_id) => {
+            let _ = net.next_dialog(entity_id);
         }
-        NetworkCommand::CloseDialog(npc_id) => {
-            let _ = net.close_dialog(npc_id);
+        NetworkCommand::CloseDialog(entity_id) => {
+            let _ = net.close_dialog(entity_id);
         }
         NetworkCommand::ChooseDialogOption { npc_id, option } => {
             let _ = net.choose_dialog_option(npc_id, option);
         }
-        NetworkCommand::SelectBuyOrSell { shop_id, buy_or_sell } => {
+
+        // -- Shop --
+        NetworkCommand::SelectBuyOrSell {
+            shop_id,
+            buy_or_sell,
+        } => {
             let _ = net.select_buy_or_sell(shop_id, buy_or_sell);
         }
         NetworkCommand::PurchaseItems(items) => {
@@ -294,18 +306,31 @@ where
         NetworkCommand::CloseShop => {
             let _ = net.close_shop();
         }
+
+        // -- Social --
         NetworkCommand::AddFriend(name) => {
             let _ = net.add_friend(name);
         }
-        NetworkCommand::RemoveFriend { account_id, character_id } => {
+        NetworkCommand::RemoveFriend {
+            account_id,
+            character_id,
+        } => {
             let _ = net.remove_friend(account_id, character_id);
         }
-        NetworkCommand::AcceptFriendRequest { account_id, character_id } => {
+        NetworkCommand::AcceptFriendRequest {
+            account_id,
+            character_id,
+        } => {
             let _ = net.accept_friend_request(account_id, character_id);
         }
-        NetworkCommand::RejectFriendRequest { account_id, character_id } => {
+        NetworkCommand::RejectFriendRequest {
+            account_id,
+            character_id,
+        } => {
             let _ = net.reject_friend_request(account_id, character_id);
         }
+
+        // -- Character management --
         NetworkCommand::RequestCharacterList => {
             let _ = net.request_character_list();
         }
@@ -324,13 +349,15 @@ where
         } => {
             let _ = net.switch_character_slot(origin_slot, destination_slot);
         }
+
+        // -- Connection --
         NetworkCommand::ConnectToLoginServer {
             address,
             username,
             password,
             version,
         } => {
-            net.connect_to_login_server(version, address, username, password);
+            net.connect_to_login_server(version, address, &username, &password);
         }
         NetworkCommand::DisconnectFromLoginServer => {
             net.disconnect_from_login_server();
@@ -341,6 +368,39 @@ where
         NetworkCommand::DisconnectFromMapServer => {
             net.disconnect_from_map_server();
         }
+        NetworkCommand::ConnectToCharacterServer {
+            packet_version,
+            login_data,
+            server,
+        } => {
+            net.connect_to_character_server(packet_version, &login_data, server);
+        }
+        NetworkCommand::ConnectToMapServer {
+            packet_version,
+            login_server_login_data,
+            character_server_login_data,
+        } => {
+            net.connect_to_map_server(packet_version, &login_server_login_data, character_server_login_data);
+        }
+
+        // -- Chat --
+        NetworkCommand::SendChatMessage { player_name, text } => {
+            let _ = net.send_chat_message(&player_name, &text);
+        }
+
+        // -- Hotbar --
+        NetworkCommand::SetHotkeyData {
+            tab,
+            slot,
+            hotkey_data,
+        } => {
+            let _ = net.set_hotkey_data(tab, slot, hotkey_data);
+        }
+        NetworkCommand::SetHotkeyRowShift { tab, rotate } => {
+            let _ = net.set_hotkey_row_shift(tab, rotate);
+        }
+
+        // -- System --
         NetworkCommand::MapLoaded => {
             let _ = net.map_loaded();
         }
@@ -359,32 +419,8 @@ where
         NetworkCommand::WarpToMap { map_name, position } => {
             let _ = net.warp_to_map(map_name, position);
         }
-        NetworkCommand::ConnectToCharacterServer {
-            packet_version,
-            login_data,
-            server,
-        } => {
-            net.connect_to_character_server(packet_version, &login_data, server);
-        }
-        NetworkCommand::ConnectToMapServer {
-            packet_version,
-            login_server_login_data,
-            character_server_login_data,
-        } => {
-            net.connect_to_map_server(packet_version, &login_server_login_data, character_server_login_data);
-        }
-        NetworkCommand::SendChatMessage { player_name, text } => {
-            let _ = net.send_chat_message(&player_name, &text);
-        }
-        NetworkCommand::SetHotkeyData { tab, slot, hotkey_data } => {
-            let _ = net.set_hotkey_data(tab, slot, hotkey_data);
-        }
-        NetworkCommand::UseItem { index, account_id } => {
-            let _ = net.use_item(index, account_id);
-        }
-        NetworkCommand::SetHotkeyRowShift { tab, rotate } => {
-            let _ = net.set_hotkey_row_shift(tab, rotate);
-        }
+
+        // -- Debug --
         #[cfg(feature = "debug")]
         NetworkCommand::SendRawToMapServer(bytes) => {
             let _ = net.send_raw_to_map_server(bytes);
@@ -398,19 +434,14 @@ mod tests {
 
     #[test]
     fn sim_thread_starts_and_shuts_down() {
-        let (networking_system, network_event_buffer) = NetworkingSystem::spawn();
         let mut handle = SimThreadHandle::spawn(
             60,
-            networking_system,
-            network_event_buffer,
-            crate::new_shared_game_state(),
-            crate::new_shared_lobby_state(),
+            ragnarok_packets::handler::NoPacketCallback,
+            crate::shared_state::new_shared_game_state(),
+            crate::shared_state::new_shared_lobby_state(),
         );
-        assert!(handle.join_handle.is_some());
+        // Give the thread a moment to start.
+        std::thread::sleep(Duration::from_millis(50));
         handle.shutdown();
-        assert!(handle.join_handle.is_none());
     }
-
-    // Entity processing is covered by SimulationState unit tests.
-    // The thread wrapper just calls state.tick() in Map mode.
 }

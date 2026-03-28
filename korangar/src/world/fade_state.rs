@@ -1,4 +1,4 @@
-use ragnarok_packets::ClientTick;
+use korangar_simulation::ClientTick;
 
 #[derive(Copy, Clone, Debug, PartialOrd, PartialEq)]
 pub enum FadeDirection {

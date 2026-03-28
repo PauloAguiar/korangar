@@ -20,7 +20,7 @@ use ragnarok_formats::map::MapData;
 use ragnarok_formats::map::{LightSource, SoundSource, Tile, TileFlags};
 #[cfg(feature = "debug")]
 use ragnarok_formats::transform::Transform;
-use ragnarok_packets::{ClientTick, TilePosition};
+use korangar_simulation::{ClientTick, TilePosition};
 use rust_state::RustState;
 use wgpu::Queue;
 
@@ -94,6 +94,36 @@ impl WaterPlane {
             vertex_buffer,
             index_buffer,
         }
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn water_opacity_mut(&mut self) -> &mut f32 {
+        &mut self.water_opacity
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn wave_height_mut(&mut self) -> &mut f32 {
+        &mut self.wave_height
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn wave_speed_mut(&mut self) -> &mut f32 {
+        &mut self.wave_speed.0
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn wave_pitch_mut(&mut self) -> &mut f32 {
+        &mut self.wave_pitch.0
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn texture_cycling_interval_mut(&mut self) -> &mut u32 {
+        &mut self.texture_cycling_interval
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn texture_repeat_mut(&mut self) -> &mut f32 {
+        &mut self.texture_repeat
     }
 }
 
@@ -611,6 +641,26 @@ impl Map {
     }
 
     #[cfg(feature = "debug")]
+    pub fn map_dimensions(&self) -> (u16, u16) {
+        (self.width, self.height)
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn tiles(&self) -> &[Tile] {
+        &self.tiles
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn water_plane_mut(&mut self) -> Option<&mut WaterPlane> {
+        self.water_plane.as_mut()
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn lighting_mut(&mut self) -> &mut Lighting {
+        &mut self.lighting
+    }
+
+    #[cfg(feature = "debug")]
     pub fn get_object(&self, key: u32) -> &Object {
         self.objects.get(ObjectKey::new(key)).expect("object key should be valid")
     }
@@ -630,6 +680,46 @@ impl Map {
     #[cfg(feature = "debug")]
     pub fn get_effect_source(&self, index: u32) -> &EffectSource {
         &self.effect_sources[index as usize]
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn objects_iter(&self) -> impl Iterator<Item = (u32, &Object)> {
+        self.objects.iter().map(|(key, obj)| (key.key(), obj))
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn light_sources_iter(&self) -> impl Iterator<Item = (u32, &LightSource)> {
+        self.light_sources.iter().map(|(key, ls)| (key.key(), ls))
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn sound_sources(&self) -> &[SoundSource] {
+        &self.sound_sources
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn effect_sources(&self) -> &[EffectSource] {
+        &self.effect_sources
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn light_source_mut(&mut self, key: u32) -> Option<&mut LightSource> {
+        self.light_sources.get_mut(LightSourceKey::new(key))
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn object_mut(&mut self, key: u32) -> Option<&mut Object> {
+        self.objects.get_mut(ObjectKey::new(key))
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn sound_source_mut(&mut self, index: u32) -> Option<&mut SoundSource> {
+        self.sound_sources.get_mut(index as usize)
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn effect_source_mut(&mut self, index: u32) -> Option<&mut EffectSource> {
+        self.effect_sources.get_mut(index as usize)
     }
 
     #[cfg(feature = "debug")]
@@ -664,41 +754,6 @@ impl Map {
         });
     }
 
-    #[cfg(feature = "debug")]
-    #[korangar_debug::profile]
-    pub fn render_entity_pathing(
-        &self,
-        model_instructions: &mut Vec<ModelInstruction>,
-        model_batches: &mut Vec<ModelBatch>,
-        entities: &[Entity],
-        path_texture_set: &Arc<TextureSet>,
-    ) {
-        entities.iter().for_each(|entity| {
-            if let Some(pathing) = entity.get_pathing() {
-                let offset = model_instructions.len();
-
-                pathing.submeshes.iter().for_each(|mesh| {
-                    model_instructions.push(ModelInstruction {
-                        model_matrix: Matrix4::identity(),
-                        index_offset: mesh.index_offset,
-                        index_count: mesh.index_count,
-                        base_vertex: mesh.base_vertex,
-                        texture_index: mesh.texture_index,
-                        distance: f32::MAX,
-                        transparent: mesh.transparent,
-                    });
-                });
-
-                model_batches.push(ModelBatch {
-                    offset,
-                    count: pathing.submeshes.len(),
-                    texture_set: path_texture_set.clone(),
-                    vertex_buffer: pathing.vertex_buffer.clone(),
-                    index_buffer: pathing.index_buffer.clone(),
-                });
-            }
-        });
-    }
 
     #[cfg(feature = "debug")]
     #[korangar_debug::profile]

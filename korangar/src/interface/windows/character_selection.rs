@@ -22,7 +22,7 @@ mod character_slot_preview {
     use korangar_interface::layout::alignment::{HorizontalAlignment, VerticalAlignment};
     use korangar_interface::layout::tooltip::TooltipExt;
     use korangar_interface::layout::{MouseButton, Resolvers, WindowLayout, with_single_resolver};
-    use ragnarok_packets::{CharacterInformation, CharacterInformationPathExt};
+    use korangar_simulation::{CharacterInformation, CharacterInformationPathExt};
     use rust_state::{ManuallyAssertExt, Path, State};
 
     use crate::graphics::{Color, CornerDiameter, ScreenPosition, ScreenSize, ShadowPadding};

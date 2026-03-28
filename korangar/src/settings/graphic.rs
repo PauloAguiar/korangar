@@ -11,6 +11,7 @@ use crate::graphics::{
 };
 
 #[derive(Clone, Serialize, Deserialize, RustState, StateElement)]
+#[serde(default)]
 pub struct GraphicsSettings {
     pub lighting_mode: LightingMode,
     pub vsync: bool,
@@ -25,6 +26,18 @@ pub struct GraphicsSettings {
     pub shadow_detail: ShadowDetail,
     pub sdsm: bool,
     pub high_quality_interface: bool,
+    /// Persisted window width in logical pixels.
+    #[hidden_element]
+    pub window_width: f32,
+    /// Persisted window height in logical pixels.
+    #[hidden_element]
+    pub window_height: f32,
+    /// Persisted window X position in physical pixels. `None` = OS default.
+    #[hidden_element]
+    pub window_x: Option<i32>,
+    /// Persisted window Y position in physical pixels. `None` = OS default.
+    #[hidden_element]
+    pub window_y: Option<i32>,
 }
 
 impl Default for GraphicsSettings {
@@ -43,6 +56,10 @@ impl Default for GraphicsSettings {
             shadow_detail: ShadowDetail::Medium,
             sdsm: true,
             high_quality_interface: true,
+            window_width: 1920.0,
+            window_height: 1080.0,
+            window_x: None,
+            window_y: None,
         }
     }
 }

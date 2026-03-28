@@ -6,7 +6,7 @@ use korangar_interface::layout::area::Area;
 use korangar_interface::layout::{Resolvers, WindowLayout, with_single_resolver};
 use korangar_interface::prelude::{HorizontalAlignment, VerticalAlignment};
 use korangar_interface::window::{CustomWindow, Window};
-use korangar_networking::MessageColor;
+use korangar_simulation::MessageColor;
 use rust_state::{Path, RustState, State};
 
 use super::WindowClass;

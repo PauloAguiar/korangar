@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use korangar_interface::element::StateElement;
-use korangar_networking::{InventoryItem, InventoryItemDetails, NoMetadata};
-use ragnarok_packets::{EquipPosition, InventoryIndex, ItemId};
+use korangar_simulation::{InventoryItem, InventoryItemDetails, NoMetadata};
+use korangar_simulation::{EquipPosition, InventoryIndex, ItemId};
 use rust_state::RustState;
 
 use crate::graphics::Texture;
@@ -51,11 +51,11 @@ impl Inventory {
     }
 
     pub fn remove_item(&mut self, index: InventoryIndex, remove_amount: u16) {
-        let position = self
-            .items
-            .iter()
-            .position(|item| item.index == index)
-            .expect("item not in inventory");
+        let Some(position) = self.items.iter().position(|item| item.index == index) else {
+            // Item may have already been removed (e.g. @itemreset sends
+            // multiple deletion packets).
+            return;
+        };
 
         if let InventoryItemDetails::Regular { amount, .. } = &mut self.items[position].details
             && *amount > remove_amount

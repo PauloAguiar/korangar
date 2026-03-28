@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use korangar_interface::MouseMode;
-use korangar_networking::InventoryItem;
-use ragnarok_packets::TilePosition;
+use korangar_simulation::InventoryItem;
+use korangar_simulation::TilePosition;
 
 use crate::graphics::Texture;
 use crate::interface::resource::{ItemSource, SkillSource};

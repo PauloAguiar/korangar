@@ -7,7 +7,7 @@ use korangar_interface::element::StateElement;
 use ragnarok_formats::action::Action;
 #[cfg(feature = "debug")]
 use ragnarok_formats::action::ActionsData;
-use ragnarok_packets::ClientTick;
+use korangar_simulation::ClientTick;
 use rust_state::RustState;
 
 use crate::graphics::{Color, ScreenClip, ScreenPosition, ScreenSize};

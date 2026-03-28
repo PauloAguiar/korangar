@@ -1,7 +1,6 @@
 use std::string::String;
 use std::sync::Arc;
 
-use arrayvec::ArrayVec;
 use cgmath::{EuclideanSpace, InnerSpace, Point3};
 #[cfg(feature = "debug")]
 use cgmath::Vector2;
@@ -10,8 +9,8 @@ use korangar_audio::{AudioEngine, SoundEffectKey};
 use korangar_debug::logging::Colorize;
 use korangar_interface::element::StateElement;
 use korangar_interface::window::{StateWindow, Window};
-use korangar_networking::EntityData;
-use ragnarok_packets::{
+use korangar_simulation::EntityData;
+use korangar_simulation::{
     AccountId, CharacterInformation, ClientTick, Direction, DisappearanceReason, EntityId, JobId, Sex, StatType, TilePosition,
     WorldPosition,
 };
@@ -36,7 +35,7 @@ use crate::renderer::MarkerRenderer;
 use crate::state::ClientState;
 use crate::state::theme::{InterfaceThemeType, WorldTheme};
 use crate::world::{
-    ActionEvent, AnimationData, AnimationState, Camera, FadeDirection, FadeState, IsBabyJob, JobIdentity, Library, MAX_WALK_PATH_SIZE, Map,
+    ActionEvent, AnimationData, AnimationState, Camera, FadeDirection, FadeState, IsBabyJob, JobIdentity, Library, Map,
 };
 #[cfg(feature = "debug")]
 use crate::world::{MarkerIdentifier, SubMesh};
@@ -64,45 +63,6 @@ impl<T> ResourceState<T> {
             _requested_or_unavailable => None,
         }
     }
-}
-
-/// Movement data for debug pathing mesh visualization.
-/// In release builds, active_movement is always None (sim thread owns movement).
-#[derive(Clone, RustState, StateElement)]
-#[allow(dead_code)]
-pub struct Movement {
-    #[hidden_element]
-    steps: ArrayVec<Step, MAX_WALK_PATH_SIZE>,
-    starting_timestamp: u32,
-    #[cfg(feature = "debug")]
-    #[hidden_element]
-    pub pathing: Option<Pathing>,
-}
-
-impl Movement {
-    pub fn new(steps: ArrayVec<Step, MAX_WALK_PATH_SIZE>, starting_timestamp: u32) -> Self {
-        Self {
-            steps,
-            starting_timestamp,
-            #[cfg(feature = "debug")]
-            pathing: None,
-        }
-    }
-}
-
-#[cfg(feature = "debug")]
-#[derive(Clone)]
-pub struct Pathing {
-    pub vertex_buffer: Arc<Buffer<ModelVertex>>,
-    pub index_buffer: Arc<Buffer<u32>>,
-    pub submeshes: Vec<SubMesh>,
-}
-
-#[derive(Copy, Clone)]
-#[allow(dead_code)]
-pub struct Step {
-    arrival_position: TilePosition,
-    arrival_timestamp: u32,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -170,7 +130,6 @@ pub struct Common {
 
     #[hidden_element]
     pub entity_type: EntityType,
-    pub active_movement: Option<Movement>,
     pub animation_data: Option<Arc<AnimationData>>,
     pub tile_position: TilePosition,
     pub world_position: Point3<f32>,
@@ -393,7 +352,6 @@ impl Common {
         let maximum_health_points = entity_data.maximum_health_points as usize;
         let sex = entity_data.sex;
 
-        let active_movement = None;
         let entity_type = job_id.into();
 
         let details = ResourceState::Unavailable;
@@ -411,7 +369,6 @@ impl Common {
             direction,
             head_direction,
             sex,
-            active_movement,
             entity_type,
             movement_speed,
             health_points,
@@ -505,270 +462,12 @@ impl Common {
 
         self.tile_position = position;
         self.world_position = world_position;
-        self.active_movement = None;
+        
         self.animation_state.idle(self.entity_type, client_tick);
     }
 
-    // move_from_to removed -- movement is handled by the sim thread's
-    // SimEntityState::move_from_to via PathFinder.
 
-    #[cfg(feature = "debug")]
-    fn pathing_texture_coordinates(steps: &[Step], step: Vector2<usize>, index: usize) -> ([Vector2<f32>; 4], i32) {
-        if steps.len() - 1 == index {
-            return (
-                [
-                    Vector2::new(0.0, 1.0),
-                    Vector2::new(1.0, 1.0),
-                    Vector2::new(0.0, 0.0),
-                    Vector2::new(1.0, 0.0),
-                ],
-                0,
-            );
-        }
 
-        let arrival_position = steps[index + 1].arrival_position;
-        let delta = Vector2::new(
-            arrival_position.x as isize - step.x as isize,
-            arrival_position.y as isize - step.y as isize,
-        );
-
-        match delta {
-            Vector2 { x: 1, y: 0 } => (
-                [
-                    Vector2::new(0.0, 0.0),
-                    Vector2::new(1.0, 0.0),
-                    Vector2::new(0.0, 1.0),
-                    Vector2::new(1.0, 1.0),
-                ],
-                1,
-            ),
-            Vector2 { x: -1, y: 0 } => (
-                [
-                    Vector2::new(1.0, 0.0),
-                    Vector2::new(0.0, 0.0),
-                    Vector2::new(1.0, 1.0),
-                    Vector2::new(0.0, 1.0),
-                ],
-                1,
-            ),
-            Vector2 { x: 0, y: 1 } => (
-                [
-                    Vector2::new(0.0, 0.0),
-                    Vector2::new(0.0, 1.0),
-                    Vector2::new(1.0, 0.0),
-                    Vector2::new(1.0, 1.0),
-                ],
-                1,
-            ),
-            Vector2 { x: 0, y: -1 } => (
-                [
-                    Vector2::new(1.0, 0.0),
-                    Vector2::new(1.0, 1.0),
-                    Vector2::new(0.0, 0.0),
-                    Vector2::new(0.0, 1.0),
-                ],
-                1,
-            ),
-            Vector2 { x: 1, y: 1 } => (
-                [
-                    Vector2::new(0.0, 1.0),
-                    Vector2::new(0.0, 0.0),
-                    Vector2::new(1.0, 1.0),
-                    Vector2::new(1.0, 0.0),
-                ],
-                2,
-            ),
-            Vector2 { x: -1, y: 1 } => (
-                [
-                    Vector2::new(0.0, 0.0),
-                    Vector2::new(0.0, 1.0),
-                    Vector2::new(1.0, 0.0),
-                    Vector2::new(1.0, 1.0),
-                ],
-                2,
-            ),
-            Vector2 { x: 1, y: -1 } => (
-                [
-                    Vector2::new(1.0, 1.0),
-                    Vector2::new(1.0, 0.0),
-                    Vector2::new(0.0, 1.0),
-                    Vector2::new(0.0, 0.0),
-                ],
-                2,
-            ),
-            Vector2 { x: -1, y: -1 } => (
-                [
-                    Vector2::new(1.0, 0.0),
-                    Vector2::new(1.0, 1.0),
-                    Vector2::new(0.0, 0.0),
-                    Vector2::new(0.0, 1.0),
-                ],
-                2,
-            ),
-            _other => panic!("incorrent pathing"),
-        }
-    }
-
-    #[cfg(feature = "debug")]
-    pub fn generate_pathing_mesh(&mut self, device: &Device, queue: &Queue, bindless_support: BindlessSupport, map: &Map) {
-        use crate::{Color, NativeModelVertex};
-
-        const PATHING_MESH_OFFSET: f32 = 0.95;
-
-        let mut pathing_native_vertices = Vec::new();
-
-        let Some(active_movement) = self.active_movement.as_mut() else {
-            return;
-        };
-
-        let mesh_color = match self.entity_type {
-            EntityType::Player => Color::rgb_u8(25, 250, 225),
-            EntityType::Npc => Color::rgb_u8(170, 250, 25),
-            EntityType::Monster => Color::rgb_u8(250, 100, 25),
-            _ => Color::WHITE,
-        };
-
-        for (index, Step { arrival_position, .. }) in active_movement.steps.iter().copied().enumerate() {
-            let Some(tile) = map.get_tile(arrival_position) else {
-                korangar_debug::logging::print_debug!("[{}] movement is out of map bounds", "error".red());
-                continue;
-            };
-
-            let offset = Vector2::new(
-                arrival_position.x as f32 * GAT_TILE_SIZE,
-                arrival_position.y as f32 * GAT_TILE_SIZE,
-            );
-
-            let first_position = Point3::new(offset.x, tile.southwest_corner_height + PATHING_MESH_OFFSET, offset.y);
-            let second_position = Point3::new(
-                offset.x + GAT_TILE_SIZE,
-                tile.southeast_corner_height + PATHING_MESH_OFFSET,
-                offset.y,
-            );
-            let third_position = Point3::new(
-                offset.x,
-                tile.northwest_corner_height + PATHING_MESH_OFFSET,
-                offset.y + GAT_TILE_SIZE,
-            );
-            let fourth_position = Point3::new(
-                offset.x + GAT_TILE_SIZE,
-                tile.northeast_corner_height + PATHING_MESH_OFFSET,
-                offset.y + GAT_TILE_SIZE,
-            );
-
-            let first_normal = NativeModelVertex::calculate_normal(first_position, second_position, third_position);
-            let second_normal = NativeModelVertex::calculate_normal(third_position, second_position, fourth_position);
-
-            let (texture_coordinates, texture_index) = Self::pathing_texture_coordinates(
-                &active_movement.steps,
-                Vector2::new(arrival_position.x as usize, arrival_position.y as usize),
-                index,
-            );
-
-            if let Some(first_normal) = first_normal {
-                pathing_native_vertices.push(NativeModelVertex::new(
-                    first_position,
-                    first_normal,
-                    texture_coordinates[0],
-                    texture_index,
-                    mesh_color,
-                    0.0,
-                    smallvec_inline![0; 3],
-                ));
-                pathing_native_vertices.push(NativeModelVertex::new(
-                    second_position,
-                    first_normal,
-                    texture_coordinates[1],
-                    texture_index,
-                    mesh_color,
-                    0.0,
-                    smallvec_inline![0; 3],
-                ));
-                pathing_native_vertices.push(NativeModelVertex::new(
-                    third_position,
-                    first_normal,
-                    texture_coordinates[2],
-                    texture_index,
-                    mesh_color,
-                    0.0,
-                    smallvec_inline![0; 3],
-                ));
-            }
-
-            if let Some(second_normal) = second_normal {
-                pathing_native_vertices.push(NativeModelVertex::new(
-                    third_position,
-                    second_normal,
-                    texture_coordinates[2],
-                    texture_index,
-                    mesh_color,
-                    0.0,
-                    smallvec_inline![0; 3],
-                ));
-                pathing_native_vertices.push(NativeModelVertex::new(
-                    second_position,
-                    second_normal,
-                    texture_coordinates[1],
-                    texture_index,
-                    mesh_color,
-                    0.0,
-                    smallvec_inline![0; 3],
-                ));
-                pathing_native_vertices.push(NativeModelVertex::new(
-                    fourth_position,
-                    second_normal,
-                    texture_coordinates[3],
-                    texture_index,
-                    mesh_color,
-                    0.0,
-                    smallvec_inline![0; 3],
-                ));
-            }
-        }
-
-        let pathing_vertices = NativeModelVertex::convert_to_model_vertices(pathing_native_vertices, None);
-        let (pathing_vertices, mut pathing_indices) = reduce_vertices(&pathing_vertices);
-
-        let submeshes = match bindless_support {
-            BindlessSupport::Full | BindlessSupport::Limited => {
-                vec![SubMesh {
-                    index_offset: 0,
-                    index_count: pathing_indices.len() as u32,
-                    base_vertex: 0,
-                    texture_index: 0,
-                    transparent: true,
-                }]
-            }
-            BindlessSupport::None => split_mesh_by_texture(&pathing_vertices, &mut pathing_indices, None, None, None),
-        };
-
-        if let Some(pathing) = active_movement.pathing.as_mut() {
-            pathing.vertex_buffer.write_exact(queue, pathing_vertices.as_slice());
-            pathing.submeshes = submeshes;
-        } else {
-            let pathing_vertex_buffer = Arc::new(Buffer::with_data(
-                device,
-                queue,
-                "pathing vertex buffer",
-                BufferUsages::VERTEX | BufferUsages::COPY_DST,
-                &pathing_vertices,
-            ));
-
-            let pathing_index_buffer = Arc::new(Buffer::with_data(
-                device,
-                queue,
-                "pathing index buffer",
-                BufferUsages::INDEX | BufferUsages::COPY_DST,
-                &pathing_indices,
-            ));
-
-            active_movement.pathing = Some(Pathing {
-                vertex_buffer: pathing_vertex_buffer,
-                index_buffer: pathing_index_buffer,
-                submeshes,
-            });
-        }
-    }
 
     pub fn render(&self, instructions: &mut Vec<EntityInstruction>, camera: &dyn Camera, add_to_picker: bool, client_tick: ClientTick) {
         if let Some(animation_data) = self.animation_data.as_ref() {
@@ -1362,11 +1061,6 @@ impl Entity {
 
     // move_from_to() removed -- sim thread owns entity movement via PathFinder.
 
-    #[cfg(feature = "debug")]
-    pub fn generate_pathing_mesh(&mut self, device: &Device, queue: &Queue, bindless_support: BindlessSupport, map: &Map) {
-        self.get_common_mut().generate_pathing_mesh(device, queue, bindless_support, map);
-    }
-
     pub fn render(&self, instructions: &mut Vec<EntityInstruction>, camera: &dyn Camera, add_to_picker: bool, client_tick: ClientTick) {
         self.get_common().render(instructions, camera, add_to_picker, client_tick);
     }
@@ -1374,14 +1068,6 @@ impl Entity {
     #[cfg(feature = "debug")]
     pub fn render_debug(&self, instructions: &mut Vec<DebugRectangleInstruction>, camera: &dyn Camera) {
         self.get_common().render_debug(instructions, camera);
-    }
-
-    #[cfg(feature = "debug")]
-    pub fn get_pathing(&self) -> Option<&Pathing> {
-        self.get_common()
-            .active_movement
-            .as_ref()
-            .and_then(|movement| movement.pathing.as_ref())
     }
 
     #[cfg(feature = "debug")]

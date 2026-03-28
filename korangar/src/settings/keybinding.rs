@@ -3,7 +3,7 @@ use std::fmt;
 
 #[cfg(feature = "debug")]
 use korangar_debug::logging::{Colorize, print_debug};
-use ragnarok_packets::HotbarSlot;
+use korangar_simulation::HotbarSlot;
 use ron::ser::PrettyConfig;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -257,6 +257,8 @@ pub enum BindingAction {
     #[cfg(feature = "debug")]
     TogglePacketInspectorWindow,
     #[cfg(feature = "debug")]
+    ToggleDebugOverlay,
+    #[cfg(feature = "debug")]
     CameraAccelerate,
     #[cfg(feature = "debug")]
     CameraMoveForward,
@@ -309,6 +311,8 @@ impl BindingAction {
             #[cfg(feature = "debug")]
             Self::TogglePacketInspectorWindow => InputEvent::TogglePacketInspectorWindow,
             #[cfg(feature = "debug")]
+            Self::ToggleDebugOverlay => InputEvent::ToggleDebugOverlay,
+            #[cfg(feature = "debug")]
             Self::CameraAccelerate => InputEvent::CameraAccelerate,
             #[cfg(feature = "debug")]
             Self::CameraMoveForward => InputEvent::CameraMoveForward,
@@ -355,6 +359,121 @@ impl BindingAction {
                 | Self::CameraMoveRight
                 | Self::CameraMoveUp
         )
+    }
+
+    /// Human-readable display name for this action.
+    #[cfg(feature = "debug")]
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::ToggleMenuWindow => "Toggle Menu",
+            Self::ToggleInventoryWindow => "Toggle Inventory",
+            Self::ToggleEquipmentWindow => "Toggle Equipment",
+            Self::ToggleSkillTreeWindow => "Toggle Skill Tree",
+            Self::ToggleStatsWindow => "Toggle Stats",
+            Self::ToggleFriendListWindow => "Toggle Friend List",
+            Self::ToggleGameSettingsWindow => "Toggle Game Settings",
+            Self::ToggleInterfaceSettingsWindow => "Toggle Interface Settings",
+            Self::ToggleGraphicsSettingsWindow => "Toggle Graphics Settings",
+            Self::ToggleAudioSettingsWindow => "Toggle Audio Settings",
+            Self::ToggleShowInterface => "Toggle Interface Visibility",
+            Self::CloseTopWindow => "Close Top Window",
+            Self::CastSkillSlot0 => "Skill Slot 1",
+            Self::CastSkillSlot1 => "Skill Slot 2",
+            Self::CastSkillSlot2 => "Skill Slot 3",
+            Self::CastSkillSlot3 => "Skill Slot 4",
+            Self::CastSkillSlot4 => "Skill Slot 5",
+            Self::CastSkillSlot5 => "Skill Slot 6",
+            Self::CastSkillSlot6 => "Skill Slot 7",
+            Self::CastSkillSlot7 => "Skill Slot 8",
+            Self::CastSkillSlot8 => "Skill Slot 9",
+            Self::CastSkillSlot9 => "Skill Slot 10",
+            Self::ToggleMapsWindow => "Toggle Maps Window",
+            Self::ToggleClientStateInspectorWindow => "Toggle Client Inspector",
+            Self::ToggleRenderOptionsWindow => "Toggle Render Options",
+            Self::ToggleProfilerWindow => "Toggle Profiler",
+            Self::ToggleCommandsWindow => "Toggle Commands",
+            Self::TogglePacketInspectorWindow => "Toggle Packet Inspector",
+            Self::ToggleDebugOverlay => "Toggle Debug Overlay",
+            Self::CameraAccelerate => "Camera Accelerate",
+            Self::CameraMoveForward => "Camera Forward",
+            Self::CameraMoveBackward => "Camera Backward",
+            Self::CameraMoveLeft => "Camera Left",
+            Self::CameraMoveRight => "Camera Right",
+            Self::CameraMoveUp => "Camera Up",
+        }
+    }
+
+    /// Category for grouping in the keybinding editor.
+    #[cfg(feature = "debug")]
+    pub fn category(self) -> &'static str {
+        match self {
+            Self::ToggleMenuWindow
+            | Self::ToggleInventoryWindow
+            | Self::ToggleEquipmentWindow
+            | Self::ToggleSkillTreeWindow
+            | Self::ToggleStatsWindow
+            | Self::ToggleFriendListWindow
+            | Self::ToggleShowInterface
+            | Self::CloseTopWindow => "Window",
+            Self::ToggleGameSettingsWindow
+            | Self::ToggleInterfaceSettingsWindow
+            | Self::ToggleGraphicsSettingsWindow
+            | Self::ToggleAudioSettingsWindow => "Settings",
+            Self::CastSkillSlot0
+            | Self::CastSkillSlot1
+            | Self::CastSkillSlot2
+            | Self::CastSkillSlot3
+            | Self::CastSkillSlot4
+            | Self::CastSkillSlot5
+            | Self::CastSkillSlot6
+            | Self::CastSkillSlot7
+            | Self::CastSkillSlot8
+            | Self::CastSkillSlot9 => "Skill",
+            Self::ToggleMapsWindow
+            | Self::ToggleClientStateInspectorWindow
+            | Self::ToggleRenderOptionsWindow
+            | Self::ToggleProfilerWindow
+            | Self::ToggleCommandsWindow
+            | Self::TogglePacketInspectorWindow
+            | Self::ToggleDebugOverlay => "Debug",
+            Self::CameraAccelerate
+            | Self::CameraMoveForward
+            | Self::CameraMoveBackward
+            | Self::CameraMoveLeft
+            | Self::CameraMoveRight
+            | Self::CameraMoveUp => "Camera",
+        }
+    }
+
+    /// Whether this is a debug-only action.
+    #[cfg(feature = "debug")]
+    pub fn is_debug_only(self) -> bool {
+        matches!(
+            self,
+            Self::ToggleMapsWindow
+                | Self::ToggleClientStateInspectorWindow
+                | Self::ToggleRenderOptionsWindow
+                | Self::ToggleProfilerWindow
+                | Self::ToggleCommandsWindow
+                | Self::TogglePacketInspectorWindow
+                | Self::ToggleDebugOverlay
+                | Self::CameraAccelerate
+                | Self::CameraMoveForward
+                | Self::CameraMoveBackward
+                | Self::CameraMoveLeft
+                | Self::CameraMoveRight
+                | Self::CameraMoveUp
+        )
+    }
+
+    /// The exclusive binding mode for this action.
+    #[cfg(feature = "debug")]
+    pub fn binding_mode(self) -> &'static str {
+        if self.requires_debug_camera() {
+            "DebugCamera"
+        } else {
+            "Normal"
+        }
     }
 }
 
@@ -418,6 +537,65 @@ impl KeybindingSettings {
             map.entry(binding.combo.key).or_default().push(*binding);
         }
         map
+    }
+
+    /// Convert all bindings to display entries for the debug overlay.
+    #[cfg(feature = "debug")]
+    pub fn to_display_entries(&self) -> Vec<korangar_debug::overlay::KeybindingDisplayEntry> {
+        self.bindings
+            .iter()
+            .map(|b| korangar_debug::overlay::KeybindingDisplayEntry {
+                action: b.action.display_name().to_owned(),
+                key: format!("{:?}", b.combo.key),
+                alt: b.combo.alt,
+                ctrl: b.combo.ctrl,
+                shift: b.combo.shift,
+                trigger: format!("{:?}", b.trigger),
+                debug_only: b.action.is_debug_only(),
+                category: b.action.category().to_owned(),
+                mode: b.action.binding_mode().to_owned(),
+            })
+            .collect()
+    }
+
+    /// Update the key combo of a binding at the given index.
+    #[cfg(feature = "debug")]
+    pub fn update_key(&mut self, index: usize, new_key: &str, alt: bool, ctrl: bool, shift: bool) -> bool {
+        if let Some(key_code) = key_code_serde::parse_key_code(new_key) {
+            if let Some(binding) = self.bindings.get_mut(index) {
+                binding.combo = KeyCombo {
+                    key: key_code,
+                    alt,
+                    ctrl,
+                    shift,
+                };
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Clear the key combo of a binding at the given index by setting it to
+    /// an unbound placeholder key.
+    #[cfg(feature = "debug")]
+    pub fn clear_key(&mut self, index: usize) {
+        if let Some(binding) = self.bindings.get_mut(index) {
+            binding.combo = KeyCombo {
+                key: KeyCode::F24,
+                alt: false,
+                ctrl: false,
+                shift: false,
+            };
+        }
+    }
+
+    /// Reset a single binding at the given index to its default key combo.
+    #[cfg(feature = "debug")]
+    pub fn reset_key(&mut self, index: usize) {
+        let defaults = Self::default();
+        if let (Some(binding), Some(default)) = (self.bindings.get_mut(index), defaults.bindings.get(index)) {
+            binding.combo = default.combo;
+        }
     }
 }
 
@@ -573,6 +751,12 @@ impl Default for KeybindingSettings {
                 Keybinding {
                     combo: KeyCombo::ctrl(KeyCode::KeyN),
                     action: BindingAction::TogglePacketInspectorWindow,
+                    trigger: TriggerMode::OnPress,
+                },
+                #[cfg(feature = "debug")]
+                Keybinding {
+                    combo: KeyCombo::new(KeyCode::F12),
+                    action: BindingAction::ToggleDebugOverlay,
                     trigger: TriggerMode::OnPress,
                 },
                 #[cfg(feature = "debug")]

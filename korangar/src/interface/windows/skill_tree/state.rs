@@ -1,7 +1,7 @@
 use std::cell::UnsafeCell;
 
 use hashbrown::HashMap;
-use ragnarok_packets::SkillId;
+use korangar_simulation::SkillId;
 use rust_state::{Path, PathExt, Selector, SelectorExt};
 
 use crate::state::ClientState;

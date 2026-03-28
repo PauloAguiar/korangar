@@ -1,7 +1,7 @@
 use korangar_interface::element::Element;
 use korangar_interface::window::{CustomWindow, Window};
-use korangar_networking::{InventoryItem, InventoryItemDetails};
-use ragnarok_packets::EquipPosition;
+use korangar_simulation::{InventoryItem, InventoryItemDetails};
+use korangar_simulation::EquipPosition;
 use rust_state::{Path, PathExt, Selector};
 
 use crate::ItemSource;

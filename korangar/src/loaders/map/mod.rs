@@ -305,7 +305,8 @@ impl MapLoader {
         let light_sources_kdtree = KDTree::from_objects(&light_source_spheres);
         let background_music_track_name = self.audio_engine.get_track_for_map(&map_file_name);
 
-        let map = Arc::new(Map::new(
+        let cache_key = resource_file;
+        let map = Map::new(
             gat_data.map_width as u16,
             gat_data.map_height as u16,
             object_kdtree.root_boundary(),
@@ -335,16 +336,18 @@ impl MapLoader {
             videos,
             #[cfg(feature = "debug")]
             map_data_clone,
-        ));
+        );
 
-        let _result = self.cache.lock().as_mut().unwrap().insert(resource_file.clone(), map.clone());
+        let map = Arc::new(map);
+
+        let _result = self.cache.lock().as_mut().unwrap().insert(cache_key.clone(), map.clone());
 
         #[cfg(feature = "debug")]
         if let Err(error) = _result {
             print_debug!(
                 "[{}] map could not be added to cache. Path: '{}': {:?}",
                 "error".red(),
-                &resource_file,
+                &cache_key,
                 error
             );
         }

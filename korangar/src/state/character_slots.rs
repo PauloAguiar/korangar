@@ -1,5 +1,5 @@
 use korangar_interface::element::StateElement;
-use ragnarok_packets::{CharacterId, CharacterInformation};
+use korangar_simulation::{CharacterId, CharacterInformation};
 use rust_state::{Path, PathExt, RustState, Selector};
 
 use crate::state::ClientState;

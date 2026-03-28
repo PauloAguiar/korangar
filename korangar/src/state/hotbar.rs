@@ -1,5 +1,5 @@
 use korangar_interface::element::StateElement;
-use ragnarok_packets::{HotbarSlot, HotbarTab, HotkeyData, HotkeyType};
+use korangar_simulation::{HotbarSlot, HotbarTab, HotkeyData, HotkeyType};
 use rust_state::RustState;
 
 use crate::state::skills::LearnableSkill;

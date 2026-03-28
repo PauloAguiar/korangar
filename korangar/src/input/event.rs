@@ -3,8 +3,8 @@ use cgmath::Vector2;
 #[cfg(feature = "debug")]
 use korangar_debug::profiling::FrameMeasurement;
 use korangar_interface::event::{ClickHandler, Event, EventQueue};
-use korangar_networking::{InventoryItem, ShopItem};
-use ragnarok_packets::{
+use korangar_simulation::{InventoryItem, ShopItem};
+use korangar_simulation::{
     AccountId, BuyOrSellOption, CharacterId, CharacterServerInformation, EntityId, HotbarSlot, InventoryIndex, ShopId, SkillId,
     SoldItemInformation, StatUpType, TilePosition,
 };
@@ -323,6 +323,9 @@ pub enum InputEvent {
     /// Set the debug camera speed to its lower value.
     #[cfg(feature = "debug")]
     CameraDecelerate,
+    /// Toggle the debug overlay visibility.
+    #[cfg(feature = "debug")]
+    ToggleDebugOverlay,
     /// Open a window to inspect a frame.
     #[cfg(feature = "debug")]
     InspectFrame { measurement: FrameMeasurement },

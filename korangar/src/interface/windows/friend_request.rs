@@ -1,5 +1,5 @@
 use korangar_interface::window::{CustomWindow, Window};
-use ragnarok_packets::Friend;
+use korangar_simulation::Friend;
 
 use crate::input::InputEvent;
 use crate::interface::windows::WindowClass;

@@ -90,6 +90,11 @@ impl<'a> ByteReader<'a> {
         self.offset
     }
 
+    /// Return a slice of the underlying data between two offsets.
+    pub fn get_range(&self, start: usize, end: usize) -> &[u8] {
+        &self.data[start..end]
+    }
+
     // TODO: Implement this only for readers with metadata that can not be mutated
     // while reading.
     //

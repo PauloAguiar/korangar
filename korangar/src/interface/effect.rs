@@ -1,7 +1,7 @@
 use korangar_audio::SoundEffectKey;
 #[cfg(feature = "debug")]
 use korangar_debug::profiling::FrameMeasurement;
-use ragnarok_packets::{Friend, ShopId};
+use korangar_simulation::{Friend, ShopId};
 
 use crate::interface::windows::WindowClass;
 

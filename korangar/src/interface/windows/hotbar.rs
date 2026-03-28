@@ -1,6 +1,6 @@
 use korangar_components::skill_box;
 use korangar_interface::window::{CustomWindow, Window};
-use ragnarok_packets::HotbarSlot;
+use korangar_simulation::HotbarSlot;
 use rust_state::{ArrayLookupExt, OptionExt, Path};
 
 use crate::interface::resource::SkillSource;

@@ -5,7 +5,7 @@ use korangar_interface::element::store::{ElementStore, ElementStoreMut};
 use korangar_interface::element::{Element, ElementBox, StateElement};
 use korangar_interface::layout::{Resolvers, WindowLayout, with_single_resolver};
 use korangar_interface::window::{CustomWindow, Window};
-use ragnarok_packets::{Friend, FriendPathExt};
+use korangar_simulation::{Friend, FriendPathExt};
 use rust_state::{ManuallyAssertExt, Path, RustState, State, VecIndexExt};
 
 use crate::input::InputEvent;

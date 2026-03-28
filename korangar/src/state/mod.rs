@@ -23,11 +23,11 @@ use korangar_interface::element::StateElement;
 use korangar_interface::layout::tooltip::TooltipTheme;
 use korangar_interface::theme::ThemePathGetter;
 use korangar_interface::window::{StateWindow, WindowTheme};
-use korangar_networking::{MessageColor, SellItem, ShopItem};
+use korangar_simulation::{MessageColor, SellItem, ShopItem};
 use localization::Localization;
 #[cfg(feature = "debug")]
 use ragnarok_formats::map::{EffectSource, LightSource, MapData, SoundSource};
-use ragnarok_packets::{CharacterId, CharacterServerInformation, EntityId, Friend, SkillId, SkillLevel};
+use korangar_simulation::{CharacterId, CharacterServerInformation, EntityId, Friend, SkillId, SkillLevel};
 #[cfg(feature = "debug")]
 use rust_state::{ManuallyAssertExt, VecIndexExt};
 use rust_state::{Path, PathExt, RustState, Selector};
@@ -111,8 +111,6 @@ impl BufferedAction {
         matches!(self, BufferedAction::SkillTargetEntity { .. } | BufferedAction::SkillTargetGround { .. })
     }
 }
-
-// GameplayState removed -- fields flattened into ClientState.
 
 /// Internal state of the client. Everything that can be viewed or modified via
 /// the user interface should be in here. State that takes care of managing OS

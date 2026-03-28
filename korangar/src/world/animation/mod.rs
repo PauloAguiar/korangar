@@ -3,7 +3,7 @@ use std::sync::Arc;
 use cgmath::{Array, Matrix4, Point3, Transform, Vector2, Vector3, Zero};
 use korangar_container::Cacheable;
 use korangar_interface::element::StateElement;
-use ragnarok_packets::{ClientTick, Direction, EntityId};
+use korangar_simulation::{ClientTick, Direction, EntityId};
 use rust_state::RustState;
 
 #[cfg(feature = "debug")]

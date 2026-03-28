@@ -4,7 +4,7 @@ use korangar_interface::element::store::ElementStoreMut;
 use korangar_interface::element::{Element, ElementBox, ErasedElement, StateElement};
 use korangar_interface::layout::{Resolvers, with_single_resolver};
 use korangar_interface::window::{CustomWindow, Window};
-use ragnarok_packets::EntityId;
+use korangar_simulation::EntityId;
 use rust_state::{Path, RustState, State};
 
 use super::WindowClass;

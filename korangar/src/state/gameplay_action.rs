@@ -1,5 +1,5 @@
-use korangar_networking::MessageColor;
-use ragnarok_packets::{AccountId, AttackRange, CharacterId, ClientTick, EntityId, EquipPosition, Friend, InventoryIndex, SkillId, SkillLevel, StatType};
+use korangar_simulation::MessageColor;
+use korangar_simulation::{AccountId, AttackRange, CharacterId, ClientTick, EntityId, EquipPosition, Friend, InventoryIndex, SkillId, SkillLevel, StatType};
 
 use crate::state::{ChatMessage, ClientState};
 use crate::world::Entity;
@@ -130,9 +130,6 @@ impl ClientState {
         self.inventory.update_equipped_position(index, equipped_position);
     }
 
-    // buffer_attack, buffer_pickup, clear_buffered_action removed --
-    // buffered actions are owned by the sim thread (SimulationState).
-
     /// Clear all gameplay state on disconnect (map server disconnect).
     pub fn clear_on_disconnect(&mut self) {
         self.entities.clear();
@@ -148,10 +145,8 @@ impl ClientState {
         self.ground_items.clear();
     }
 
-    // has_ground_item removed -- sim thread tracks ground items.
-
     /// Start deleting a character (tracks which one is being deleted).
-    pub fn start_character_deletion(&mut self, character_id: ragnarok_packets::CharacterId) {
+    pub fn start_character_deletion(&mut self, character_id: korangar_simulation::CharacterId) {
         if self.currently_deleting.is_none() {
             self.currently_deleting = Some(character_id);
         }
@@ -179,17 +174,17 @@ impl ClientState {
     }
 
     /// Add a character to character slots.
-    pub fn add_character(&mut self, character_information: ragnarok_packets::CharacterInformation) {
+    pub fn add_character(&mut self, character_information: korangar_simulation::CharacterInformation) {
         self.character_slots.add_character(character_information);
     }
 
     /// Set characters from server response.
-    pub fn set_characters(&mut self, characters: Vec<ragnarok_packets::CharacterInformation>) {
+    pub fn set_characters(&mut self, characters: Vec<korangar_simulation::CharacterInformation>) {
         self.character_slots.set_characters(characters);
     }
 
     /// Set character servers list.
-    pub fn set_character_servers(&mut self, servers: Vec<ragnarok_packets::CharacterServerInformation>) {
+    pub fn set_character_servers(&mut self, servers: Vec<korangar_simulation::CharacterServerInformation>) {
         self.character_servers = servers;
     }
 
@@ -242,7 +237,7 @@ impl ClientState {
     }
 
     /// Handle entity disappearance (non-death). Start fading out.
-    pub fn handle_entity_disappear(&mut self, entity_id: EntityId, reason: ragnarok_packets::DisappearanceReason, client_tick: ClientTick) {
+    pub fn handle_entity_disappear(&mut self, entity_id: EntityId, reason: korangar_simulation::DisappearanceReason, client_tick: ClientTick) {
         if let Some(entity) = self.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
             entity.fade_out(reason, client_tick);
         }
@@ -292,7 +287,7 @@ impl ClientState {
     pub fn process_dead_entity_fades(&mut self, client_tick: ClientTick) {
         for entity in &mut self.dead_entities {
             if entity.is_death_animation_over() && !entity.is_fading() {
-                entity.fade_out(ragnarok_packets::DisappearanceReason::Died, client_tick);
+                entity.fade_out(korangar_simulation::DisappearanceReason::Died, client_tick);
             }
         }
     }

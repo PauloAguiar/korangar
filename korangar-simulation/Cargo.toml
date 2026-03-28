@@ -6,8 +6,8 @@ edition = "2024"
 [dependencies]
 cgmath = { workspace = true }
 hashbrown = { workspace = true }
-korangar-networking = { workspace = true }
-ragnarok-packets = { workspace = true }
+korangar-networking = { workspace = true, features = ["interface"] }
+ragnarok-packets = { workspace = true, features = ["interface", "packet-to-state-element"] }
 
 [features]
-debug = []
+debug = ["korangar-networking/debug"]

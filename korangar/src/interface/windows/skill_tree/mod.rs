@@ -5,7 +5,7 @@ mod tabs;
 use hashbrown::HashMap;
 use korangar_interface::element::StateElement;
 use korangar_interface::window::{CustomWindow, Window};
-use ragnarok_packets::{SkillId, SkillLevel};
+use korangar_simulation::{SkillId, SkillLevel};
 use rust_state::{ManuallyAssertExt, Path, PathExt, RustState, State, VecIndexExt};
 
 use crate::input::InputEvent;

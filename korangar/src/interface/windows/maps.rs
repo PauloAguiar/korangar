@@ -1,5 +1,5 @@
 use korangar_interface::window::{CustomWindow, Window};
-use ragnarok_packets::TilePosition;
+use korangar_simulation::TilePosition;
 
 use crate::input::InputEvent;
 use crate::interface::windows::WindowClass;

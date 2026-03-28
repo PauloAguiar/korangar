@@ -1,6 +1,6 @@
 use hashbrown::HashMap;
 use mlua::Lua;
-use ragnarok_packets::JobId;
+use korangar_simulation::JobId;
 
 use super::{HashMapExt, Library, LuaExt, Table};
 use crate::loaders::GameFileLoader;

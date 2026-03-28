@@ -35,6 +35,7 @@ const GAME_FILE_DERIVE_KEY: &str = "korangar 2025-03-09 14:17:23 game file key v
 struct LoaderArchive {
     archive: Box<dyn Archive>,
     is_game_archive: bool,
+    name: String,
 }
 
 /// Type implementing the game file loader.
@@ -44,20 +45,42 @@ struct LoaderArchive {
 /// - [`NativeArchive`] - Retrieve assets from GRF files.
 /// - [`FolderArchive`] - Retrieve assets from an OS folder.
 /// - [`SevenZipArchive`] - Retrieve assets from ZIP files.
-#[derive(Default)]
 pub struct GameFileLoader {
     archives: RwLock<Vec<LoaderArchive>>,
+    #[cfg(feature = "debug")]
+    accessed_files: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+impl Default for GameFileLoader {
+    fn default() -> Self {
+        Self {
+            archives: RwLock::default(),
+            #[cfg(feature = "debug")]
+            accessed_files: std::sync::Mutex::new(Vec::new()),
+        }
+    }
 }
 
 impl FileLoader for GameFileLoader {
     fn get(&self, path: &str) -> Result<Vec<u8>, FileNotFoundError> {
         let lowercase_path = path.to_lowercase();
-        self.archives
-            .read()
-            .unwrap()
-            .iter()
-            .find_map(|archive| archive.archive.get_file_by_path(&lowercase_path))
-            .ok_or_else(|| FileNotFoundError::new(path.to_owned()))
+        let archives = self.archives.read().unwrap();
+
+        for archive in archives.iter() {
+            if let Some(data) = archive.archive.get_file_by_path(&lowercase_path) {
+                #[cfg(feature = "debug")]
+                {
+                    let mut accessed = self.accessed_files.lock().unwrap();
+                    let entry = (lowercase_path.clone(), archive.name.clone());
+                    if !accessed.contains(&entry) {
+                        accessed.push(entry);
+                    }
+                }
+                return Ok(data);
+            }
+        }
+
+        Err(FileNotFoundError::new(path.to_owned()))
     }
 }
 
@@ -70,8 +93,8 @@ impl GameFileLoader {
             .any(|archive| archive.archive.file_exists(path))
     }
 
-    fn add_archive(&self, archive: Box<dyn Archive>, is_game_archive: bool) {
-        self.archives.write().unwrap().insert(0, LoaderArchive { archive, is_game_archive });
+    fn add_archive(&self, archive: Box<dyn Archive>, is_game_archive: bool, name: String) {
+        self.archives.write().unwrap().insert(0, LoaderArchive { archive, is_game_archive, name });
     }
 
     fn get_archive_type_by_path(path: &Path) -> ArchiveType {
@@ -108,7 +131,7 @@ impl GameFileLoader {
 
         game_archive_list.archives.iter().for_each(|path| {
             let game_archive = Self::load_archive_from_path(path);
-            self.add_archive(game_archive, true);
+            self.add_archive(game_archive, true, path.clone());
         });
 
         #[cfg(feature = "debug")]
@@ -138,7 +161,7 @@ impl GameFileLoader {
         }
 
         let lua_archive = Self::load_archive_from_path(LUA_ARCHIVE_FILE_NAME);
-        self.add_archive(lua_archive, false);
+        self.add_archive(lua_archive, false, LUA_ARCHIVE_FILE_NAME.to_owned());
     }
 
     pub fn get_files_with_extension(&self, extensions: &[&str]) -> Vec<String> {
@@ -249,7 +272,14 @@ impl GameFileLoader {
             print_debug!("[{}] Cache is out of sync. Please re-sync or delete the cache", "error".red());
         }
 
-        self.add_archive(archive, false);
+        self.add_archive(archive, false, CACHE_FILE_NAME.to_owned());
+    }
+
+    /// Returns a snapshot of all accessed files for the debug overlay.
+    /// Each entry is (file_path, archive_name).
+    #[cfg(feature = "debug")]
+    pub fn accessed_files_snapshot(&self) -> Vec<(String, String)> {
+        self.accessed_files.lock().unwrap().clone()
     }
 }
 

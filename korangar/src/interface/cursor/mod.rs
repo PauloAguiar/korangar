@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use korangar_interface::application::Clip;
-use ragnarok_packets::ClientTick;
+use korangar_simulation::ClientTick;
 
 use crate::graphics::{Color, ScreenClip, ScreenPosition, ScreenSize};
 use crate::input::Grabbed;

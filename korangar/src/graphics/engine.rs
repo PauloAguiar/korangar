@@ -742,6 +742,16 @@ impl GraphicsEngine {
         self.adapter.get_info().backend.to_string()
     }
 
+    #[cfg(feature = "debug")]
+    pub fn get_surface_format(&self) -> Option<TextureFormat> {
+        self.surface.as_ref().map(|s| s.format())
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn get_adapter_info(&self) -> wgpu::AdapterInfo {
+        self.adapter.get_info()
+    }
+
     pub fn get_present_mode_info(&self) -> PresentModeInfo {
         self.surface.as_ref().unwrap().present_mode_info()
     }
@@ -809,7 +819,12 @@ impl GraphicsEngine {
     }
 
     #[cfg_attr(feature = "debug", korangar_debug::profile)]
-    pub fn render_next_frame(&mut self, frame: SurfaceTexture, mut instruction: RenderInstruction) {
+    pub fn render_next_frame(
+        &mut self,
+        frame: SurfaceTexture,
+        mut instruction: RenderInstruction,
+        #[cfg(feature = "debug")] overlay_command_buffer: Option<CommandBuffer>,
+    ) {
         assert!(instruction.point_light_with_shadows.len() <= NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS);
 
         self.sort_instructions(&mut instruction);
@@ -846,6 +861,8 @@ impl GraphicsEngine {
             forward_command_buffer,
             sdsm_command_buffer,
             post_processing_command_buffer,
+            #[cfg(feature = "debug")]
+            overlay_command_buffer,
         );
 
         // Schedule the presentation of the frame.
@@ -914,16 +931,42 @@ impl GraphicsEngine {
         forward_command_buffer: CommandBuffer,
         sdsm_command_buffer: CommandBuffer,
         post_processing_command_buffer: CommandBuffer,
+        #[cfg(feature = "debug")] overlay_command_buffer: Option<CommandBuffer>,
     ) {
         // We have gathered all data for the next frame and can now wait until the GPU
         // is ready to accept the command buffers for the next frame. This is the
         // best time to resolve async operations like reading the piker value that need
         // to be synced with the GPU.
-        let _ = self.device.poll(PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(10)),
-        });
-        self.queue.submit([
+        let poll_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.device.poll(PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(10)),
+            })
+        }));
+
+        match poll_result {
+            Ok(Ok(_)) => {}
+            Ok(Err(_error)) => {
+                #[cfg(feature = "debug")]
+                korangar_debug::logging::print_debug!(
+                    "[{}] device poll failed: {}",
+                    korangar_debug::logging::Colorize::yellow(&"warning"),
+                    _error,
+                );
+                return;
+            }
+            Err(_panic) => {
+                #[cfg(feature = "debug")]
+                korangar_debug::logging::print_debug!(
+                    "[{}] device poll panicked (device likely lost)",
+                    korangar_debug::logging::Colorize::yellow(&"warning"),
+                );
+                return;
+            }
+        }
+
+        #[cfg_attr(not(feature = "debug"), allow(unused_mut))]
+        let mut buffers = vec![
             prepare_command_buffer,
             interface_command_buffer,
             picker_command_buffer,
@@ -933,7 +976,14 @@ impl GraphicsEngine {
             forward_command_buffer,
             sdsm_command_buffer,
             post_processing_command_buffer,
-        ]);
+        ];
+
+        #[cfg(feature = "debug")]
+        if let Some(overlay) = overlay_command_buffer {
+            buffers.push(overlay);
+        }
+
+        self.queue.submit(buffers);
     }
 
     #[cfg_attr(feature = "debug", korangar_debug::profile)]
