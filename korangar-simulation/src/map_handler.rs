@@ -184,6 +184,13 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::UpdateStat { stat_type } => {
+                // If the stat is MovementSpeed, also update the player entity's speed
+                // so the sim thread uses the correct value for pathfinding timing.
+                if let ragnarok_packets::StatType::MovementSpeed(speed) = stat_type {
+                    if let Some(player) = self.entities.first_mut() {
+                        player.movement_speed = *speed as usize;
+                    }
+                }
                 let mut state = self.shared_state.write().unwrap();
                 // Replace existing entry with the same discriminant, or add if new.
                 let discriminant = std::mem::discriminant(stat_type);
@@ -223,6 +230,52 @@ impl SimulationState {
                 let mut state = self.shared_state.write().unwrap();
                 state.skill_tree.retain(|s| s.skill_id != *skill_id);
                 state.skill_tree_generation += 1;
+                return;
+            }
+            NetworkEvent::StatusChange { index, entity_id, active, duration_ms, remaining_ms, values } => {
+                let mut state = self.shared_state.write().unwrap();
+                if *active {
+                    // Add or update the status effect.
+                    if let Some(existing) = state.status_effects.iter_mut().find(|e| e.index == *index && e.entity_id == *entity_id) {
+                        existing.duration_ms = *duration_ms;
+                        existing.remaining_ms = *remaining_ms;
+                        existing.values = *values;
+                        existing.started = std::time::Instant::now();
+                    } else {
+                        state.status_effects.push(crate::shared_state::SharedStatusEffect {
+                            index: *index,
+                            entity_id: *entity_id,
+                            active: true,
+                            duration_ms: *duration_ms,
+                            remaining_ms: *remaining_ms,
+                            values: *values,
+                            started: std::time::Instant::now(),
+                        });
+                    }
+                } else {
+                    state.status_effects.retain(|e| !(e.index == *index && e.entity_id == *entity_id));
+                }
+                state.status_effects_generation += 1;
+                return;
+            }
+            NetworkEvent::StatusChangeSequence { index, entity_id, active } => {
+                let mut state = self.shared_state.write().unwrap();
+                if *active {
+                    if !state.status_effects.iter().any(|e| e.index == *index && e.entity_id == *entity_id) {
+                        state.status_effects.push(crate::shared_state::SharedStatusEffect {
+                            index: *index,
+                            entity_id: *entity_id,
+                            active: true,
+                            duration_ms: 0,
+                            remaining_ms: 0,
+                            values: [0; 3],
+                            started: std::time::Instant::now(),
+                        });
+                    }
+                } else {
+                    state.status_effects.retain(|e| !(e.index == *index && e.entity_id == *entity_id));
+                }
+                state.status_effects_generation += 1;
                 return;
             }
             _ => {}

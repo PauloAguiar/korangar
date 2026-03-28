@@ -382,6 +382,13 @@ where
         NetworkCommand::UseItem { index, account_id } => {
             let _ = net.use_item(index, account_id);
         }
+        NetworkCommand::SetHotkeyRowShift { tab, rotate } => {
+            let _ = net.set_hotkey_row_shift(tab, rotate);
+        }
+        #[cfg(feature = "debug")]
+        NetworkCommand::SendRawToMapServer(bytes) => {
+            let _ = net.send_raw_to_map_server(bytes);
+        }
     }
 }
 

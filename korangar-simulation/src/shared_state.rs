@@ -106,6 +106,20 @@ impl Default for SharedShopState {
     }
 }
 
+// ── Status effects ──────────────────────────────────────
+
+/// A status effect active on an entity.
+#[derive(Debug, Clone)]
+pub struct SharedStatusEffect {
+    pub index: u16,
+    pub entity_id: EntityId,
+    pub active: bool,
+    pub duration_ms: u32,
+    pub remaining_ms: u32,
+    pub values: [u32; 3],
+    pub started: Instant,
+}
+
 // ── Map change data ──────────────────────────────────────
 
 /// Pending map change from the sim thread (replaces ChangeMap SimEvent).
@@ -178,6 +192,10 @@ pub struct SharedGameState {
     pub shop: SharedShopState,
     pub shop_generation: u64,
 
+    // ── Status effects ─────────────────────────────────────────
+    pub status_effects: Vec<SharedStatusEffect>,
+    pub status_effects_generation: u64,
+
     // ── Map change ────────────────────────────────────────────
     pub pending_map_change: Option<PendingMapChange>,
 
@@ -213,6 +231,8 @@ impl Default for SharedGameState {
             dialog_generation: 0,
             shop: SharedShopState::default(),
             shop_generation: 0,
+            status_effects: Vec::new(),
+            status_effects_generation: 0,
             pending_map_change: None,
             player_resurrected: false,
             pending_friend_request: None,

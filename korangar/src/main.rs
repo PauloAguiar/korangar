@@ -1002,7 +1002,7 @@ impl Client {
 
                 if let Some(entity) = existing {
                     // Update existing entity.
-                    entity.apply_sim_result(sim_entity, client_tick);
+                    entity.apply_sim_result(sim_entity, client_tick, delta_time);
 
                     // Detect job_id / head changes for model/animation reload.
                     let prev = self.entity_appearance.get(&sim_entity.entity_id).copied();

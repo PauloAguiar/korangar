@@ -141,6 +141,39 @@ impl AnimationState {
         self.looping = false;
     }
 
+    /// Human-readable name of the current animation action.
+    #[cfg(feature = "debug")]
+    pub fn action_name(&self) -> &'static str {
+        match self.action_type {
+            AnimationActionType::Idle => "Idle",
+            AnimationActionType::Walk => "Walk",
+            AnimationActionType::Sit => "Sit",
+            AnimationActionType::Pickup => "Pickup",
+            AnimationActionType::ReadyFight => "Ready Fight",
+            AnimationActionType::Attack1 => "Attack 1",
+            AnimationActionType::Attack2 => "Attack 2",
+            AnimationActionType::Attack3 => "Attack 3",
+            AnimationActionType::Die => "Die",
+            AnimationActionType::Hurt => "Hurt",
+            AnimationActionType::Freeze1 => "Freeze 1",
+            AnimationActionType::Freeze2 => "Freeze 2",
+            AnimationActionType::Skill => "Skill",
+            AnimationActionType::Special => "Special",
+        }
+    }
+
+    /// Animation elapsed time as fraction (0.0 to 1.0) if duration is known.
+    #[cfg(feature = "debug")]
+    pub fn progress(&self) -> Option<f32> {
+        self.duration.map(|d| if d == 0 { 1.0 } else { (self.time as f32 / d as f32).min(1.0) })
+    }
+
+    /// Whether the animation loops.
+    #[cfg(feature = "debug")]
+    pub fn is_looping(&self) -> bool {
+        self.looping
+    }
+
     pub fn is_attack(&self) -> bool {
         matches!(
             self.action_type,
@@ -234,6 +267,27 @@ impl Default for AnimationFramePart {
 }
 
 impl AnimationData {
+    /// For looping animations, returns true when the current cycle has
+    /// wrapped back to frame 0 (or past it). Used to find natural transition
+    /// points for walk→idle.
+    pub fn is_at_cycle_start(&self, animation_state: &AnimationState) -> bool {
+        let animation_action_index = animation_state.action_type.action_base_offset(self.entity_type) * 8;
+        let delay_index = animation_action_index % self.delays.len();
+        let animation_index = animation_action_index % self.animations.len();
+
+        let delay = self.delays[delay_index];
+        let animation = &self.animations[animation_index];
+        let num_frames = animation.frames.len();
+        if num_frames == 0 {
+            return true;
+        }
+
+        let factor = animation_state.factor.map(|f| delay * f).unwrap_or(delay * 50.0);
+        let frame_time = (animation_state.time as f32 / factor) as usize;
+        // At cycle start if frame_index is 0 or 1 (allow small window).
+        frame_time % num_frames <= 1
+    }
+
     pub fn is_animation_over(&self, animation_state: &AnimationState) -> bool {
         let animation_action_index = animation_state.action_type.action_base_offset(self.entity_type) * 8;
 

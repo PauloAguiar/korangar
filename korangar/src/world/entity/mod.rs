@@ -2,7 +2,7 @@ use std::string::String;
 use std::sync::Arc;
 
 use arrayvec::ArrayVec;
-use cgmath::{EuclideanSpace, Point3};
+use cgmath::{EuclideanSpace, InnerSpace, Point3};
 #[cfg(feature = "debug")]
 use cgmath::Vector2;
 use korangar_audio::{AudioEngine, SoundEffectKey};
@@ -431,6 +431,11 @@ impl Common {
 
     pub fn get_fade_state(&self) -> FadeState {
         self.fade_state
+    }
+
+    #[cfg(feature = "debug")]
+    pub fn animation_state(&self) -> &AnimationState {
+        &self.animation_state
     }
 
     pub fn is_dead(&self) -> bool {
@@ -1109,17 +1114,17 @@ pub enum Entity {
 }
 
 impl Entity {
+    pub fn get_common(&self) -> &Common {
+        match self {
+            Self::Player(player) => player.get_common(),
+            Self::Npc(npc) => npc.get_common(),
+        }
+    }
+
     fn get_common_mut(&mut self) -> &mut Common {
         match self {
             Self::Player(player) => player.get_common_mut(),
             Self::Npc(npc) => npc.get_common_mut(),
-        }
-    }
-
-    pub(crate) fn get_common(&self) -> &Common {
-        match self {
-            Self::Player(player) => player.get_common(),
-            Self::Npc(npc) => npc.get_common(),
         }
     }
 
@@ -1318,20 +1323,39 @@ impl Entity {
     /// Apply simulation results from the sim thread back to this entity.
     /// The sim thread is authoritative for position and movement state.
     /// Animation transitions are driven by the sim output's `idle` flag.
-    pub fn apply_sim_result(&mut self, output: &korangar_simulation::SimEntityState, client_tick: ClientTick) {
+    pub fn apply_sim_result(&mut self, output: &korangar_simulation::SimEntityState, client_tick: ClientTick, delta_time: f64) {
         let common = self.get_common_mut();
-        let was_idle = !common.animation_state.is_walking();
+        let was_walking = common.animation_state.is_walking();
 
-        common.world_position = output.position;
+        // Frame-rate-independent position smoothing. Uses exponential decay
+        // so the entity converges toward the sim position at the same real-time
+        // rate regardless of frame rate or sim tick rate.
+        //   t = 1 - e^(-speed * dt)
+        // Speed 20 gives ~16ms half-life: snappy but smooth.
+        let distance_sq = (common.world_position - output.position).magnitude2();
+        if distance_sq > 400.0 {
+            // Snap: teleport or warp (distance > 20 world units).
+            common.world_position = output.position;
+        } else if distance_sq > 0.001 {
+            // Smooth: exponential decay toward sim position.
+            let t = (1.0 - (-20.0 * delta_time as f32).exp()).clamp(0.0, 1.0);
+            common.world_position = Point3::from_vec(
+                common.world_position.to_vec() * (1.0 - t) + output.position.to_vec() * t,
+            );
+        }
         common.tile_position = output.tile_position;
         common.direction = output.direction;
+        common.movement_speed = output.movement_speed;
 
-        // Transition animations based on sim thread state.
-        if was_idle && !output.idle {
-            // Idle→walking: sim thread started a movement.
+        // Animation transitions based on sim state AND position convergence.
+        let still_converging = distance_sq > 0.5;
+
+        if !was_walking && !output.idle {
+            // Idle→walking: start immediately.
             common.animation_state.walk(common.entity_type, common.movement_speed, client_tick);
-        } else if !was_idle && output.idle {
-            // Walking→idle: sim thread completed movement.
+        } else if was_walking && output.idle && !still_converging {
+            // Walking→idle: only when rendering position has converged.
+            // The position smoothing provides natural deceleration.
             common.animation_state.idle(common.entity_type, client_tick);
         }
     }

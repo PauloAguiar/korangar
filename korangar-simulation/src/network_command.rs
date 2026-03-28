@@ -146,6 +146,14 @@ pub enum NetworkCommand {
         slot: HotbarSlot,
         hotkey_data: HotkeyData,
     },
+    SetHotkeyRowShift {
+        tab: HotbarTab,
+        rotate: u8,
+    },
+
+    // -- Debug --
+    #[cfg(feature = "debug")]
+    SendRawToMapServer(Vec<u8>),
 }
 
 /// Trait for sending network commands. The real implementation dispatches to
