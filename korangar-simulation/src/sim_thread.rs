@@ -189,7 +189,8 @@ fn sim_thread_main<Callback: PacketCallback + Send>(
         // Drain commands.
         let commands: Vec<SimThreadCommand> = command_receiver.try_iter().collect();
 
-        // Drain network events.
+        // Pump network events from the networking system into the buffer, then drain.
+        networking_system.get_events(&mut network_event_buffer);
         let network_events: Vec<NetworkEvent> = network_event_buffer.drain().collect();
 
         // Run orchestrator: processes commands, events, updates state.
