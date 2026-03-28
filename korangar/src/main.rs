@@ -289,6 +289,39 @@ impl SharedStateGenerations {
     }
 }
 
+/// Snapshot of data read from SharedGameState during the lock window.
+/// Passed to sub-methods to avoid a huge number of individual parameters.
+struct SharedStateSnapshot {
+    ready: bool,
+    entity_states: Option<Vec<korangar_simulation::SimEntityState>>,
+    entity_states_generation: u64,
+    buffered_target: Option<korangar_simulation::EntityId>,
+    sim_events: Vec<korangar_simulation::SimEvent>,
+    return_to_lobby: bool,
+    stat_costs: Option<Option<korangar_simulation::StatCosts>>,
+    stat_costs_generation: u64,
+    player_stats: Option<Vec<korangar_simulation::StatType>>,
+    player_stats_generation: u64,
+    skill_tree: Option<Vec<korangar_simulation::SkillInformation>>,
+    skill_tree_generation: u64,
+    friend_list: Option<Vec<korangar_simulation::Friend>>,
+    friend_list_generation: u64,
+    chat_count: usize,
+    new_chat_messages: Vec<korangar_simulation::shared_state::ChatMessage>,
+    inventory: Option<Vec<korangar_simulation::InventoryItem<korangar_simulation::NoMetadata>>>,
+    inventory_generation: u64,
+    hotbar: Option<Vec<korangar_simulation::HotkeyState>>,
+    hotbar_generation: u64,
+    dialog: Option<korangar_simulation::SharedDialogState>,
+    dialog_generation: u64,
+    shop: Option<korangar_simulation::SharedShopState>,
+    shop_generation: u64,
+    client_tick_sync: Option<(ClientTick, std::time::Instant)>,
+    pending_map_change: Option<korangar_simulation::PendingMapChange>,
+    player_resurrected: bool,
+    pending_friend_request: Option<korangar_simulation::Friend>,
+}
+
 struct Client {
     game_file_loader: Arc<GameFileLoader>,
     #[cfg(feature = "debug")]
@@ -953,33 +986,7 @@ impl Client {
         #[cfg(feature = "debug")]
         let clear_measurement = Profiler::start_measurement("clear instructions");
 
-        self.interface_renderer.clear();
-        self.bottom_interface_renderer.clear();
-        self.middle_interface_renderer.clear();
-        self.top_interface_renderer.clear();
-        self.effect_renderer.clear();
-        #[cfg(feature = "debug")]
-        self.debug_marker_renderer.clear();
-
-        #[cfg(feature = "debug")]
-        self.aabb_instructions.clear();
-        #[cfg(feature = "debug")]
-        self.circle_instructions.clear();
-        #[cfg(feature = "debug")]
-        self.rectangle_instructions.clear();
-        self.model_batches.clear();
-        self.model_instructions.clear();
-        self.entity_instructions.clear();
-        self.directional_shadow_model_batches.iter_mut().for_each(|batch| batch.clear());
-        self.directional_shadow_model_instructions.clear();
-        self.directional_shadow_entity_instructions
-            .iter_mut()
-            .for_each(|instructions| instructions.clear());
-        self.point_shadow_model_batches.clear();
-        self.point_shadow_model_instructions.clear();
-        self.point_shadow_entity_instructions.clear();
-        self.point_light_with_shadow_instructions.clear();
-        self.point_light_instructions.clear();
+        self.clear_render_buffers();
 
         #[cfg(feature = "debug")]
         clear_measurement.stop();
@@ -1011,243 +1018,16 @@ impl Client {
         // TODO: Rename
         let input_report = self.input_system.update_delta(client_tick);
 
-        // Read from shared game state. Take a write lock to drain one-shot
-        // fields (sim_events). Persistent fields are cloned.
-        let mut sim_state = self.sim_thread.lock_game_state();
-        let sim_ready = sim_state.ready;
-        let sim_entity_states_generation = sim_state.entity_states_generation;
-        let sim_entity_states = if sim_entity_states_generation != self.generations.entity_states {
-            Some(sim_state.entity_states.clone())
-        } else {
-            None
-        };
-        let sim_buffered_target = sim_state.buffered_target;
-        // Drain one-shot events.
-        let sim_sim_events = std::mem::take(&mut sim_state.sim_events);
-        // Read and reset return-to-lobby flag.
-        let sim_return_to_lobby = std::mem::take(&mut sim_state.return_to_lobby);
-        // Clone persistent state (never drained).
-        let sim_stat_costs_generation = sim_state.stat_costs_generation;
-        let sim_stat_costs = if sim_stat_costs_generation != self.generations.stat_costs {
-            Some(sim_state.stat_costs.clone())
-        } else {
-            None
-        };
-        let sim_player_stats_generation = sim_state.player_stats_generation;
-        let sim_player_stats = if sim_player_stats_generation != self.generations.player_stats {
-            Some(sim_state.player_stats.clone())
-        } else {
-            None
-        };
-        let sim_skill_tree_generation = sim_state.skill_tree_generation;
-        let sim_skill_tree = if sim_skill_tree_generation != self.generations.skill_tree {
-            Some(sim_state.skill_tree.clone())
-        } else {
-            None
-        };
-        let sim_friend_list_generation = sim_state.friend_list_generation;
-        let sim_friend_list = if sim_friend_list_generation != self.generations.friend_list {
-            Some(sim_state.friend_list.clone())
-        } else {
-            None
-        };
-        let sim_chat_count = sim_state.chat_messages.len();
-        let new_chat_messages: Vec<_> = if sim_chat_count > self.generations.chat_count {
-            sim_state.chat_messages[self.generations.chat_count..].to_vec()
-        } else {
-            Vec::new()
-        };
-        // Inventory generation polling.
-        let sim_inventory_generation = sim_state.inventory_generation;
-        let sim_inventory = if sim_inventory_generation != self.generations.inventory {
-            Some(sim_state.inventory.clone())
-        } else {
-            None
-        };
-        // Hotbar generation polling.
-        let sim_hotbar_generation = sim_state.hotbar_generation;
-        let sim_hotbar = if sim_hotbar_generation != self.generations.hotbar {
-            Some(sim_state.hotbar_slots.clone())
-        } else {
-            None
-        };
-        // Dialog generation polling.
-        let sim_dialog_generation = sim_state.dialog_generation;
-        let sim_dialog = if sim_dialog_generation != self.generations.dialog {
-            Some(sim_state.dialog.clone())
-        } else {
-            None
-        };
-        // Shop generation polling.
-        let sim_shop_generation = sim_state.shop_generation;
-        let sim_shop = if sim_shop_generation != self.generations.shop {
-            Some(sim_state.shop.clone())
-        } else {
-            None
-        };
-        // Client tick sync polling.
-        let sim_client_tick_sync = sim_state.client_tick_sync.take();
-        // Map change polling.
-        let sim_pending_map_change = sim_state.pending_map_change.take();
-        // Misc flags polling.
-        let sim_player_resurrected = std::mem::take(&mut sim_state.player_resurrected);
-        let sim_pending_friend_request = sim_state.pending_friend_request.take();
-        drop(sim_state); // Release lock immediately.
+        let mut snapshot = self.consume_shared_state();
 
-        // Reactive entity sync: read entity_states from shared state and
-        // create/update/remove rendering entities as needed.
-        // Collect job changes that need skill tree reload (deferred to avoid borrow conflict).
-        let mut player_job_changed: Option<korangar_simulation::JobId> = None;
+        self.sync_entities(&snapshot.entity_states, snapshot.entity_states_generation, snapshot.ready, client_tick, delta_time);
 
-        if let Some(ref sim_entity_states) = sim_entity_states {
-        if sim_ready && !sim_entity_states.is_empty() {
-            let client = self.client_state.follow_mut(client_state());
-            let player_entity_id = client.entities.first().map(|e| e.get_entity_id());
-
-            for sim_entity in sim_entity_states {
-                // Handle disappearing entities first.
-                if let Some(disappearing) = &sim_entity.disappearing {
-                    // Find the rendering entity and trigger death/fade.
-                    match disappearing {
-                        korangar_simulation::DisappearanceState::Died => {
-                            let player_died = client.handle_entity_death(sim_entity.entity_id, client_tick);
-                            if player_died.is_some() {
-                                self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
-                            }
-                        }
-                        korangar_simulation::DisappearanceState::Vanished => {
-                            client.handle_entity_disappear(sim_entity.entity_id, korangar_simulation::DisappearanceReason::OutOfSight, client_tick);
-                        }
-                    }
-                    self.entity_appearance.remove(&sim_entity.entity_id);
-                    continue;
-                }
-
-                // Check if we already have a rendering entity for this ID.
-                let existing = client.entities.iter_mut().find(|e| e.get_entity_id() == sim_entity.entity_id);
-
-                if let Some(entity) = existing {
-                    // Update existing entity.
-                    entity.apply_sim_result(sim_entity, client_tick, delta_time);
-
-                    // Detect job_id / head changes for model/animation reload.
-                    let prev = self.entity_appearance.get(&sim_entity.entity_id).copied();
-                    let current = (sim_entity.job_id, sim_entity.head);
-                    if let Some((prev_job, prev_head)) = prev {
-                        if prev_job != sim_entity.job_id {
-                            // Job changed: reload animation.
-                            entity.set_job(&self.library, sim_entity.job_id);
-
-                            if let Some(animation_data) = self.async_loader.request_animation_data_load(
-                                entity.get_entity_id(),
-                                entity.get_entity_type(),
-                                entity.get_entity_part_files(&self.library),
-                            ) {
-                                entity.set_animation_data(animation_data);
-                            }
-
-                            // If this is the player, defer skill tree reload.
-                            if player_entity_id == Some(sim_entity.entity_id) {
-                                player_job_changed = Some(sim_entity.job_id);
-                            }
-                        } else if prev_head != sim_entity.head {
-                            // Head changed: reload animation.
-                            entity.set_hair(sim_entity.head as usize);
-
-                            if let Some(animation_data) = self.async_loader.request_animation_data_load(
-                                entity.get_entity_id(),
-                                entity.get_entity_type(),
-                                entity.get_entity_part_files(&self.library),
-                            ) {
-                                entity.set_animation_data(animation_data);
-                            }
-                        }
-                    }
-                    self.entity_appearance.insert(sim_entity.entity_id, current);
-
-                    // Update details if changed.
-                    if let Some(name) = &sim_entity.details {
-                        if entity.get_details() != Some(name) {
-                            entity.set_details(name.clone());
-                        }
-                    }
-
-                    // Update health.
-                    entity.update_health(sim_entity.health_points as usize, sim_entity.maximum_health_points as usize);
-
-                    // Handle pickup animation.
-                    if let Some(item_pos) = sim_entity.picking_up_item {
-                        entity.rotate_towards(item_pos);
-                        entity.set_pickup(client_tick);
-                    }
-                } else {
-                    // New entity -- create rendering entity from sim state.
-                    if let Some(collision) = self.map_collision_data.as_ref() {
-                        let entity_data = korangar_simulation::EntityData {
-                            entity_id: sim_entity.entity_id,
-                            movement_speed: sim_entity.movement_speed as u16,
-                            job_id: sim_entity.job_id,
-                            head: sim_entity.head,
-                            position: korangar_simulation::WorldPosition {
-                                x: sim_entity.tile_position.x,
-                                y: sim_entity.tile_position.y,
-                                direction: sim_entity.direction,
-                            },
-                            destination: None,
-                            health_points: sim_entity.health_points as i32,
-                            maximum_health_points: sim_entity.maximum_health_points as i32,
-                            head_direction: 0,
-                            sex: sim_entity.sex,
-                        };
-
-                        if let Some(npc) = Npc::new(
-                            &self.library,
-                            |pos| collision.get_world_position(pos),
-                            entity_data,
-                            client_tick,
-                        ) {
-                            let mut npc = Entity::Npc(npc);
-
-                            let entity_id = npc.get_entity_id();
-                            let entity_type = npc.get_entity_type();
-                            let entity_part_files = npc.get_entity_part_files(&self.library);
-
-                            if let Some(animation_data) =
-                                self.async_loader
-                                    .request_animation_data_load(entity_id, entity_type, entity_part_files)
-                            {
-                                npc.set_animation_data(animation_data);
-                            }
-
-                            if let Some(name) = &sim_entity.details {
-                                npc.set_details(name.clone());
-                            }
-
-                            client.replace_or_add_entity(npc, client_tick);
-
-                            // Store initial appearance for change detection.
-                            self.entity_appearance.insert(sim_entity.entity_id, (sim_entity.job_id, sim_entity.head));
-                        }
-                    }
-                }
-            }
-        }
-        }
-
-        // Update entity_states generation counter after processing.
-        if sim_entity_states.is_some() {
-            self.generations.entity_states = sim_entity_states_generation;
-        }
-
-        // Deferred skill tree reload after entity sync (avoids borrow conflict).
-        if let Some(job_id) = player_job_changed {
-            let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
-            *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
-            self.client_state.follow_mut(client_state()).skill_tree.set_layout(layout);
-            self.client_state
-                .follow_mut(client_state().skill_tree_window().chosen_skill_level())
-                .clear();
-        }
+        // Take fields needed later in render_frame before passing snapshot to apply_persistent_state.
+        #[cfg(feature = "debug")]
+        let sim_entity_states = snapshot.entity_states.clone();
+        #[cfg(not(feature = "debug"))]
+        let _ = &snapshot.entity_states; // Only used by debug overlay.
+        let sim_buffered_target = snapshot.buffered_target.take();
 
         #[cfg(feature = "debug")]
         let picker_measurement = Profiler::start_measurement("update picker target");
@@ -1272,263 +1052,13 @@ impl Client {
         #[cfg(feature = "debug")]
         let network_event_measurement = Profiler::start_measurement("process ui effects");
 
-        for effect in sim_sim_events {
-            self.process_sim_event(effect, client_tick);
-        }
-
-        // Apply persistent state from SharedGameState. Only apply when changed.
-        {
-            let client = self.client_state.follow_mut(client_state());
-
-            // Stat costs (InitialStats) -- only apply when generation changed.
-            if let Some(stat_costs_opt) = sim_stat_costs {
-                if let Some(costs) = &stat_costs_opt {
-                    client.set_stat_costs(
-                        costs.strength,
-                        costs.agility,
-                        costs.vitality,
-                        costs.intelligence,
-                        costs.dexterity,
-                        costs.luck,
-                    );
-                }
-                self.generations.stat_costs = sim_stat_costs_generation;
-            }
-
-            // Player stat updates -- only re-apply when generation changed.
-            if let Some(stats) = sim_player_stats {
-                for stat_type in &stats {
-                    client.update_player_stat(stat_type.clone());
-                    #[cfg(feature = "debug")]
-                    Self::update_combat_stat(&mut self.cached_combat_stats, stat_type);
-                }
-                self.generations.player_stats = sim_player_stats_generation;
-            }
-
-            // Skill tree -- only re-apply when generation changed.
-            // The sim thread applies UpdateSkill/RemoveSkill directly to
-            // skill_tree, so it always reflects current state.
-            if let Some(skills) = sim_skill_tree {
-                client.skill_tree.set_skills(
-                    skills.into_iter().map(LearnedSkill::new).collect(),
-                );
-                self.generations.skill_tree = sim_skill_tree_generation;
-            }
-
-            // Friend list -- only re-apply when generation changed.
-            if let Some(friends) = sim_friend_list {
-                client.set_friend_list(friends);
-                self.generations.friend_list = sim_friend_list_generation;
-            }
-        }
-
-        // Chat messages -- only process new ones since last frame.
-        if !new_chat_messages.is_empty() {
-            let chat = self.client_state.follow_mut(client_state().chat_messages());
-            for msg in new_chat_messages {
-                chat.push(crate::state::ChatMessage::new(msg.text, msg.color));
-            }
-            self.generations.chat_count = sim_chat_count;
-        }
-
-        // Inventory -- reload from shared state when generation changes.
-        if let Some(items) = sim_inventory {
-            self.client_state
-                .follow_mut(client_state())
-                .inventory
-                .fill(&self.async_loader, items);
-            self.generations.inventory = sim_inventory_generation;
-        }
-
-        // Hotbar -- rebuild from shared state when generation changes.
-        if let Some(hotkeys) = sim_hotbar {
-            // Update raw_hotkeys for debug overlay (tab 0 only currently).
-            #[cfg(feature = "debug")]
-            {
-                self.raw_hotkeys = hotkeys
-                    .iter()
-                    .enumerate()
-                    .map(|(i, state)| (i as u16, 0u16, state.clone()))
-                    .collect();
-            }
-
-            if let Some(job_id) = self.client_state.try_follow(this_entity()).map(Entity::get_job_id) {
-                for (index, hotkey) in hotkeys.into_iter().take(10).enumerate() {
-                    match hotkey {
-                        HotkeyState::Bound(hotkey) => {
-                            let skill_id = SkillId(hotkey.item_or_skill_id as u16);
-
-                            if let Some(mut skill) = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick) {
-                                skill.maximum_level.0 = hotkey.quantity_or_skill_level;
-                                self.client_state
-                                    .follow_mut(client_state()).hotbar
-                                    .set_slot(HotbarSlot(index as u16), skill);
-                            }
-                        }
-                        HotkeyState::Unbound => self
-                            .client_state
-                            .follow_mut(client_state()).hotbar
-                            .unset_slot(HotbarSlot(index as u16)),
-                    }
-                }
-            }
-            self.generations.hotbar = sim_hotbar_generation;
-        }
-
-        // Dialog -- apply from shared state when generation changes.
-        if let Some(dialog) = sim_dialog {
-            if let Some(npc_id) = dialog.npc_id {
-                let dw = self.client_state.follow_mut(client_state().dialog_window());
-                dw.initialize(npc_id);
-                // Replace all text in the dialog window.
-                // The shared dialog state accumulates text blocks.
-                for text in dialog.text {
-                    dw.add_text(text);
-                }
-                if dialog.has_next_button {
-                    dw.add_next_button();
-                }
-                if dialog.has_close_button {
-                    dw.add_close_button();
-                }
-                if !dialog.choices.is_empty() {
-                    dw.add_choice_buttons(dialog.choices);
-                }
-                self.interface_effects.push(InterfaceEffect::OpenDialogWindow);
-            }
-            self.generations.dialog = sim_dialog_generation;
-        }
-
-        // Shop -- apply from shared state when generation changes.
-        if let Some(shop) = sim_shop {
-            use korangar_simulation::shared_state::SharedShopState;
-            match shop {
-                SharedShopState::Closed => {}
-                SharedShopState::AskBuyOrSell { shop_id } => {
-                    self.interface_effects.push(InterfaceEffect::OpenBuyOrSellWindow(shop_id));
-                }
-                SharedShopState::Buying { items } => {
-                    // Close the dialog. Some NPCs don't use the BuyOrSellPacket.
-                    self.client_state.follow_mut(client_state().dialog_window()).end();
-                    self.interface.close_window_with_class(WindowClass::Dialog);
-
-                    self.client_state.follow_mut(client_state()).shop_items = items
-                        .into_iter()
-                        .map(|item| self.async_loader.request_shop_item_metadata_load(item))
-                        .collect();
-
-                    self.interface_effects.push(InterfaceEffect::OpenBuyWindow);
-                    self.interface_effects.push(InterfaceEffect::OpenBuyCartWindow);
-                }
-                SharedShopState::BuyResult(result) => match result {
-                    BuyShopItemsResult::Success => {
-                        self.send_network(korangar_simulation::NetworkCommand::CloseShop);
-                        self.client_state.follow_mut(client_state()).clear_buy_cart();
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Buy));
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyCart));
-                    }
-                    BuyShopItemsResult::Error => {
-                        self.client_state
-                            .follow_mut(client_state())
-                            .add_chat_message("Failed to buy items".to_owned(), MessageColor::Error);
-                    }
-                },
-                SharedShopState::Selling { items } => {
-                    // Close the dialog. Some NPCs don't use the BuyOrSellPacket.
-                    self.client_state.follow_mut(client_state().dialog_window()).end();
-                    self.interface.close_window_with_class(WindowClass::Dialog);
-
-                    let inventory_items = self.client_state.follow(client_state().inventory().items());
-                    let sell_items = items
-                        .into_iter()
-                        .map(|item| {
-                            let inventory_item = inventory_items
-                                .iter()
-                                .find(|inventory_item| inventory_item.index == item.inventory_index)
-                                .expect("item not in inventory");
-
-                            let name = inventory_item.metadata.name.clone();
-                            let texture = inventory_item.metadata.texture.clone();
-                            let quantity = match &inventory_item.details {
-                                korangar_simulation::InventoryItemDetails::Regular { amount, .. } => *amount,
-                                korangar_simulation::InventoryItemDetails::Equippable { .. } => 1,
-                            };
-
-                            SellItem {
-                                metadata: (ResourceMetadata { name, texture }, quantity),
-                                inventory_index: item.inventory_index,
-                                price: item.price,
-                                overcharge_price: item.overcharge_price,
-                            }
-                        })
-                        .collect();
-
-                    self.client_state.follow_mut(client_state()).sell_items = sell_items;
-
-                    self.interface_effects.push(InterfaceEffect::OpenSellWindow);
-                    self.interface_effects.push(InterfaceEffect::OpenSellCartWindow);
-                }
-                SharedShopState::SellResult(result) => match result {
-                    SellItemsResult::Success => {
-                        self.send_network(korangar_simulation::NetworkCommand::CloseShop);
-                        self.client_state.follow_mut(client_state()).clear_sell_cart();
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Sell));
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
-                    }
-                    SellItemsResult::Error => {
-                        self.client_state
-                            .follow_mut(client_state())
-                            .add_chat_message("Failed to sell items".to_owned(), MessageColor::Error);
-                    }
-                },
-            }
-            self.generations.shop = sim_shop_generation;
-        }
-
-        // Client tick sync -- apply from shared state.
-        if let Some((tick, received_at)) = sim_client_tick_sync {
-            self.game_timer.set_client_tick(tick, received_at);
-        }
-
-        // Map change -- from shared state.
-        if let Some(map_change) = sim_pending_map_change {
-            // Sim thread already cleared its entities when it saw this event.
-            self.map = None;
-            self.map_collision_data = None;
-
-            self.particle_holder.clear();
-            self.effect_holder.clear();
-            self.point_light_manager.clear();
-            self.audio_engine.clear_ambient_sound();
-
-            // Only the player must stay alive between map changes.
-            self.client_state.follow_mut(client_state()).clear_for_map_change();
-
-            // Close any remaining dialogs.
-            self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
-
-            self.async_loader.request_map_load(map_change.map_name, Some(map_change.position));
-        }
-
-        // Player resurrected -- close respawn window.
-        if sim_player_resurrected {
-            self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
-        }
-
-        // Friend request -- open friend request window.
-        if let Some(requestee) = sim_pending_friend_request {
-            self.interface_effects.push(InterfaceEffect::OpenFriendRequestWindow(requestee));
-        }
+        self.apply_persistent_state(snapshot, client_tick);
 
         // Poll shared state for transitions AFTER SimEvents and persistent
         // state so that SetInventory, stats, skills from the same frame are
         // applied first. ChangeToMap resets generation counters, forcing
         // re-application on the next frame.
         self.poll_lobby_state(client_tick);
-
-        if sim_return_to_lobby {
-            self.handle_return_to_lobby(client_tick);
-        }
 
         self.process_interface_effects();
 
@@ -1571,138 +1101,7 @@ impl Client {
         #[cfg(feature = "debug")]
         let loads_measurement = Profiler::start_measurement("complete async loads");
 
-        for completed in self.async_loader.take_completed() {
-            match completed {
-                (LoaderId::AnimationData(entity_id), LoadableResource::AnimationData(animation_data)) => {
-                    if let Some(entity) = self
-                        .client_state
-                        .follow_mut(client_state()).entities
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id() == entity_id)
-                    {
-                        entity.set_animation_data(animation_data);
-                    } else if let Some(entity) = self
-                        .client_state
-                        .follow_mut(client_state()).dead_entities
-                        .iter_mut()
-                        .find(|entity| entity.get_entity_id() == entity_id)
-                    {
-                        entity.set_animation_data(animation_data);
-                    } else if let Some(item) = self
-                        .client_state
-                        .follow_mut(client_state()).ground_items
-                        .iter_mut()
-                        .find(|item| item.get_entity_id() == entity_id)
-                    {
-                        item.set_animation_data(animation_data);
-                    }
-                }
-                (LoaderId::ItemSprite(item_id), LoadableResource::ItemSprite { texture }) => {
-                    self.client_state
-                        .follow_mut(client_state()).shop_items
-                        .iter_mut()
-                        .filter(|item| item.item_id == item_id)
-                        .for_each(|item| item.metadata.texture = Some(texture.clone()));
-
-                    self.client_state
-                        .follow_mut(client_state()).inventory
-                        .update_item_sprite(item_id, texture);
-                }
-                (LoaderId::Map(..), LoadableResource::Map { map, position }) => {
-                    match self.client_state.try_follow(this_player()).is_none() {
-                        true => {
-                            // Load of main menu map
-                            let cd = Arc::new(map.extract_collision_data());
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::SetCollisionData(cd.clone()));
-                            self.map_collision_data = Some(cd);
-                            let map = self.map.insert(map);
-
-                            map.set_ambient_sound_sources(&self.audio_engine);
-                            self.audio_engine.play_background_music_track(DEFAULT_BACKGROUND_MUSIC);
-
-                            self.interface_effects.push(InterfaceEffect::OpenCharacterSelectionWindow);
-
-                            self.start_camera.set_focus_point(START_CAMERA_FOCUS_POINT);
-                            self.directional_shadow_camera.set_level_bound(map.get_level_bound());
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::MapReady);
-                        }
-                        false => {
-                            // Normal map switch
-                            let cd = Arc::new(map.extract_collision_data());
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::SetCollisionData(cd.clone()));
-                            self.map_collision_data = Some(cd);
-                            let map = self.map.insert(map);
-
-                            map.set_ambient_sound_sources(&self.audio_engine);
-                            self.audio_engine.play_background_music_track(map.background_music_track_name());
-
-                            if let Some(position) = position {
-                                // `manually_asserted` is safe because we are in the branch where `this_player`
-                                // is not `None`.
-                                let player = self.client_state.follow_mut(this_entity().manually_asserted());
-
-                                player.set_position(map, position, client_tick);
-                                self.player_camera.set_focus_point(player.get_position());
-
-                                // Tell the sim thread about the player entity.
-                                self.sim_thread.send(korangar_simulation::SimThreadCommand::SetPlayerEntity(
-                                    player.to_sim_state(),
-                                ));
-                            }
-
-                            self.directional_shadow_camera.set_level_bound(map.get_level_bound());
-                            // Signal the sim thread that map data is current.
-                            // This is sent AFTER SetCollisionData and SetPlayerEntity,
-                            // so the sim thread processes them first (commands are sequential).
-                            // The sim thread sends MapLoaded + RequestClientTick to the
-                            // server automatically when it processes MapReady.
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::MapReady);
-                        }
-                    }
-                }
-                (LoaderId::SkillSprite(skill_id), LoadableResource::SkillSprite { sprite }) => {
-                    self.client_state
-                        .follow_mut(client_state()).hotbar.skills_mut()
-                        .iter_mut()
-                        .filter_map(|slot| slot.as_mut())
-                        .filter(|skill| skill.skill_id == skill_id)
-                        .for_each(|skill| {
-                            skill.sprite = Some(sprite.clone());
-                        });
-
-                    if let Some(skill) = self
-                        .client_state
-                        .follow_mut(client_state()).skill_tree.layout_mut().tabs
-                        .iter_mut()
-                        .flat_map(|tab| tab.skills.values_mut())
-                        .find(|skill| skill.skill_id == skill_id)
-                    {
-                        skill.sprite = Some(sprite);
-                    }
-                }
-                (LoaderId::SkillActions(skill_id), LoadableResource::SkillActions { actions }) => {
-                    self.client_state
-                        .follow_mut(client_state()).hotbar.skills_mut()
-                        .iter_mut()
-                        .filter_map(|slot| slot.as_mut())
-                        .filter(|skill| skill.skill_id == skill_id)
-                        .for_each(|skill| {
-                            skill.actions = Some(actions.clone());
-                        });
-
-                    if let Some(skill) = self
-                        .client_state
-                        .follow_mut(client_state()).skill_tree.layout_mut().tabs
-                        .iter_mut()
-                        .flat_map(|tab| tab.skills.values_mut())
-                        .find(|skill| skill.skill_id == skill_id)
-                    {
-                        skill.actions = Some(actions);
-                    }
-                }
-                _ => {}
-            }
-        }
+        self.process_async_loads(client_tick);
 
         #[cfg(feature = "debug")]
         loads_measurement.stop();
@@ -3189,6 +2588,698 @@ impl Client {
                 print_debug!("[{}] failed to apply {} updates: ", "error".red(), _errors.len());
                 _errors.into_iter().for_each(|error| print_debug!("path: {}", error.type_name));
             }
+        }
+    }
+
+    /// Clear all render instruction buffers for the new frame.
+    fn clear_render_buffers(&mut self) {
+        self.interface_renderer.clear();
+        self.bottom_interface_renderer.clear();
+        self.middle_interface_renderer.clear();
+        self.top_interface_renderer.clear();
+        self.effect_renderer.clear();
+        #[cfg(feature = "debug")]
+        self.debug_marker_renderer.clear();
+
+        #[cfg(feature = "debug")]
+        self.aabb_instructions.clear();
+        #[cfg(feature = "debug")]
+        self.circle_instructions.clear();
+        #[cfg(feature = "debug")]
+        self.rectangle_instructions.clear();
+        self.model_batches.clear();
+        self.model_instructions.clear();
+        self.entity_instructions.clear();
+        self.directional_shadow_model_batches.iter_mut().for_each(|batch| batch.clear());
+        self.directional_shadow_model_instructions.clear();
+        self.directional_shadow_entity_instructions
+            .iter_mut()
+            .for_each(|instructions| instructions.clear());
+        self.point_shadow_model_batches.clear();
+        self.point_shadow_model_instructions.clear();
+        self.point_shadow_entity_instructions.clear();
+        self.point_light_with_shadow_instructions.clear();
+        self.point_light_instructions.clear();
+    }
+
+    /// Read all fields from SharedGameState under the lock, then release it.
+    fn consume_shared_state(&mut self) -> SharedStateSnapshot {
+        let mut sim_state = self.sim_thread.lock_game_state();
+        let ready = sim_state.ready;
+        let entity_states_generation = sim_state.entity_states_generation;
+        let entity_states = if entity_states_generation != self.generations.entity_states {
+            Some(sim_state.entity_states.clone())
+        } else {
+            None
+        };
+        let buffered_target = sim_state.buffered_target;
+        let sim_events = std::mem::take(&mut sim_state.sim_events);
+        let return_to_lobby = std::mem::take(&mut sim_state.return_to_lobby);
+        let stat_costs_generation = sim_state.stat_costs_generation;
+        let stat_costs = if stat_costs_generation != self.generations.stat_costs {
+            Some(sim_state.stat_costs.clone())
+        } else {
+            None
+        };
+        let player_stats_generation = sim_state.player_stats_generation;
+        let player_stats = if player_stats_generation != self.generations.player_stats {
+            Some(sim_state.player_stats.clone())
+        } else {
+            None
+        };
+        let skill_tree_generation = sim_state.skill_tree_generation;
+        let skill_tree = if skill_tree_generation != self.generations.skill_tree {
+            Some(sim_state.skill_tree.clone())
+        } else {
+            None
+        };
+        let friend_list_generation = sim_state.friend_list_generation;
+        let friend_list = if friend_list_generation != self.generations.friend_list {
+            Some(sim_state.friend_list.clone())
+        } else {
+            None
+        };
+        let chat_count = sim_state.chat_messages.len();
+        let new_chat_messages: Vec<_> = if chat_count > self.generations.chat_count {
+            sim_state.chat_messages[self.generations.chat_count..].to_vec()
+        } else {
+            Vec::new()
+        };
+        let inventory_generation = sim_state.inventory_generation;
+        let inventory = if inventory_generation != self.generations.inventory {
+            Some(sim_state.inventory.clone())
+        } else {
+            None
+        };
+        let hotbar_generation = sim_state.hotbar_generation;
+        let hotbar = if hotbar_generation != self.generations.hotbar {
+            Some(sim_state.hotbar_slots.clone())
+        } else {
+            None
+        };
+        let dialog_generation = sim_state.dialog_generation;
+        let dialog = if dialog_generation != self.generations.dialog {
+            Some(sim_state.dialog.clone())
+        } else {
+            None
+        };
+        let shop_generation = sim_state.shop_generation;
+        let shop = if shop_generation != self.generations.shop {
+            Some(sim_state.shop.clone())
+        } else {
+            None
+        };
+        let client_tick_sync = sim_state.client_tick_sync.take();
+        let pending_map_change = sim_state.pending_map_change.take();
+        let player_resurrected = std::mem::take(&mut sim_state.player_resurrected);
+        let pending_friend_request = sim_state.pending_friend_request.take();
+        drop(sim_state);
+
+        SharedStateSnapshot {
+            ready,
+            entity_states,
+            entity_states_generation,
+            buffered_target,
+            sim_events,
+            return_to_lobby,
+            stat_costs,
+            stat_costs_generation,
+            player_stats,
+            player_stats_generation,
+            skill_tree,
+            skill_tree_generation,
+            friend_list,
+            friend_list_generation,
+            chat_count,
+            new_chat_messages,
+            inventory,
+            inventory_generation,
+            hotbar,
+            hotbar_generation,
+            dialog,
+            dialog_generation,
+            shop,
+            shop_generation,
+            client_tick_sync,
+            pending_map_change,
+            player_resurrected,
+            pending_friend_request,
+        }
+    }
+
+    /// Process sim events and apply persistent state changes from the shared
+    /// game state snapshot.
+    fn apply_persistent_state(&mut self, snapshot: SharedStateSnapshot, client_tick: ClientTick) {
+        for effect in snapshot.sim_events {
+            self.process_sim_event(effect, client_tick);
+        }
+
+        // Apply persistent state from SharedGameState. Only apply when changed.
+        {
+            let client = self.client_state.follow_mut(client_state());
+
+            // Stat costs (InitialStats) -- only apply when generation changed.
+            if let Some(stat_costs_opt) = snapshot.stat_costs {
+                if let Some(costs) = &stat_costs_opt {
+                    client.set_stat_costs(
+                        costs.strength,
+                        costs.agility,
+                        costs.vitality,
+                        costs.intelligence,
+                        costs.dexterity,
+                        costs.luck,
+                    );
+                }
+                self.generations.stat_costs = snapshot.stat_costs_generation;
+            }
+
+            // Player stat updates -- only re-apply when generation changed.
+            if let Some(stats) = snapshot.player_stats {
+                for stat_type in &stats {
+                    client.update_player_stat(stat_type.clone());
+                    #[cfg(feature = "debug")]
+                    Self::update_combat_stat(&mut self.cached_combat_stats, stat_type);
+                }
+                self.generations.player_stats = snapshot.player_stats_generation;
+            }
+
+            // Skill tree -- only re-apply when generation changed.
+            // The sim thread applies UpdateSkill/RemoveSkill directly to
+            // skill_tree, so it always reflects current state.
+            if let Some(skills) = snapshot.skill_tree {
+                client.skill_tree.set_skills(
+                    skills.into_iter().map(LearnedSkill::new).collect(),
+                );
+                self.generations.skill_tree = snapshot.skill_tree_generation;
+            }
+
+            // Friend list -- only re-apply when generation changed.
+            if let Some(friends) = snapshot.friend_list {
+                client.set_friend_list(friends);
+                self.generations.friend_list = snapshot.friend_list_generation;
+            }
+        }
+
+        // Chat messages -- only process new ones since last frame.
+        if !snapshot.new_chat_messages.is_empty() {
+            let chat = self.client_state.follow_mut(client_state().chat_messages());
+            for msg in snapshot.new_chat_messages {
+                chat.push(crate::state::ChatMessage::new(msg.text, msg.color));
+            }
+            self.generations.chat_count = snapshot.chat_count;
+        }
+
+        // Inventory -- reload from shared state when generation changes.
+        if let Some(items) = snapshot.inventory {
+            self.client_state
+                .follow_mut(client_state())
+                .inventory
+                .fill(&self.async_loader, items);
+            self.generations.inventory = snapshot.inventory_generation;
+        }
+
+        // Hotbar -- rebuild from shared state when generation changes.
+        if let Some(hotkeys) = snapshot.hotbar {
+            // Update raw_hotkeys for debug overlay (tab 0 only currently).
+            #[cfg(feature = "debug")]
+            {
+                self.raw_hotkeys = hotkeys
+                    .iter()
+                    .enumerate()
+                    .map(|(i, state)| (i as u16, 0u16, state.clone()))
+                    .collect();
+            }
+
+            if let Some(job_id) = self.client_state.try_follow(this_entity()).map(Entity::get_job_id) {
+                for (index, hotkey) in hotkeys.into_iter().take(10).enumerate() {
+                    match hotkey {
+                        HotkeyState::Bound(hotkey) => {
+                            let skill_id = SkillId(hotkey.item_or_skill_id as u16);
+
+                            if let Some(mut skill) = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick) {
+                                skill.maximum_level.0 = hotkey.quantity_or_skill_level;
+                                self.client_state
+                                    .follow_mut(client_state()).hotbar
+                                    .set_slot(HotbarSlot(index as u16), skill);
+                            }
+                        }
+                        HotkeyState::Unbound => self
+                            .client_state
+                            .follow_mut(client_state()).hotbar
+                            .unset_slot(HotbarSlot(index as u16)),
+                    }
+                }
+            }
+            self.generations.hotbar = snapshot.hotbar_generation;
+        }
+
+        // Dialog -- apply from shared state when generation changes.
+        if let Some(dialog) = snapshot.dialog {
+            if let Some(npc_id) = dialog.npc_id {
+                let dw = self.client_state.follow_mut(client_state().dialog_window());
+                dw.initialize(npc_id);
+                // Replace all text in the dialog window.
+                // The shared dialog state accumulates text blocks.
+                for text in dialog.text {
+                    dw.add_text(text);
+                }
+                if dialog.has_next_button {
+                    dw.add_next_button();
+                }
+                if dialog.has_close_button {
+                    dw.add_close_button();
+                }
+                if !dialog.choices.is_empty() {
+                    dw.add_choice_buttons(dialog.choices);
+                }
+                self.interface_effects.push(InterfaceEffect::OpenDialogWindow);
+            }
+            self.generations.dialog = snapshot.dialog_generation;
+        }
+
+        // Shop -- apply from shared state when generation changes.
+        if let Some(shop) = snapshot.shop {
+            use korangar_simulation::shared_state::SharedShopState;
+            match shop {
+                SharedShopState::Closed => {}
+                SharedShopState::AskBuyOrSell { shop_id } => {
+                    self.interface_effects.push(InterfaceEffect::OpenBuyOrSellWindow(shop_id));
+                }
+                SharedShopState::Buying { items } => {
+                    // Close the dialog. Some NPCs don't use the BuyOrSellPacket.
+                    self.client_state.follow_mut(client_state().dialog_window()).end();
+                    self.interface.close_window_with_class(WindowClass::Dialog);
+
+                    self.client_state.follow_mut(client_state()).shop_items = items
+                        .into_iter()
+                        .map(|item| self.async_loader.request_shop_item_metadata_load(item))
+                        .collect();
+
+                    self.interface_effects.push(InterfaceEffect::OpenBuyWindow);
+                    self.interface_effects.push(InterfaceEffect::OpenBuyCartWindow);
+                }
+                SharedShopState::BuyResult(result) => match result {
+                    BuyShopItemsResult::Success => {
+                        self.send_network(korangar_simulation::NetworkCommand::CloseShop);
+                        self.client_state.follow_mut(client_state()).clear_buy_cart();
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Buy));
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyCart));
+                    }
+                    BuyShopItemsResult::Error => {
+                        self.client_state
+                            .follow_mut(client_state())
+                            .add_chat_message("Failed to buy items".to_owned(), MessageColor::Error);
+                    }
+                },
+                SharedShopState::Selling { items } => {
+                    // Close the dialog. Some NPCs don't use the BuyOrSellPacket.
+                    self.client_state.follow_mut(client_state().dialog_window()).end();
+                    self.interface.close_window_with_class(WindowClass::Dialog);
+
+                    let inventory_items = self.client_state.follow(client_state().inventory().items());
+                    let sell_items = items
+                        .into_iter()
+                        .map(|item| {
+                            let inventory_item = inventory_items
+                                .iter()
+                                .find(|inventory_item| inventory_item.index == item.inventory_index)
+                                .expect("item not in inventory");
+
+                            let name = inventory_item.metadata.name.clone();
+                            let texture = inventory_item.metadata.texture.clone();
+                            let quantity = match &inventory_item.details {
+                                korangar_simulation::InventoryItemDetails::Regular { amount, .. } => *amount,
+                                korangar_simulation::InventoryItemDetails::Equippable { .. } => 1,
+                            };
+
+                            SellItem {
+                                metadata: (ResourceMetadata { name, texture }, quantity),
+                                inventory_index: item.inventory_index,
+                                price: item.price,
+                                overcharge_price: item.overcharge_price,
+                            }
+                        })
+                        .collect();
+
+                    self.client_state.follow_mut(client_state()).sell_items = sell_items;
+
+                    self.interface_effects.push(InterfaceEffect::OpenSellWindow);
+                    self.interface_effects.push(InterfaceEffect::OpenSellCartWindow);
+                }
+                SharedShopState::SellResult(result) => match result {
+                    SellItemsResult::Success => {
+                        self.send_network(korangar_simulation::NetworkCommand::CloseShop);
+                        self.client_state.follow_mut(client_state()).clear_sell_cart();
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Sell));
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
+                    }
+                    SellItemsResult::Error => {
+                        self.client_state
+                            .follow_mut(client_state())
+                            .add_chat_message("Failed to sell items".to_owned(), MessageColor::Error);
+                    }
+                },
+            }
+            self.generations.shop = snapshot.shop_generation;
+        }
+
+        // Client tick sync -- apply from shared state.
+        if let Some((tick, received_at)) = snapshot.client_tick_sync {
+            self.game_timer.set_client_tick(tick, received_at);
+        }
+
+        // Map change -- from shared state.
+        if let Some(map_change) = snapshot.pending_map_change {
+            // Sim thread already cleared its entities when it saw this event.
+            self.map = None;
+            self.map_collision_data = None;
+
+            self.particle_holder.clear();
+            self.effect_holder.clear();
+            self.point_light_manager.clear();
+            self.audio_engine.clear_ambient_sound();
+
+            // Only the player must stay alive between map changes.
+            self.client_state.follow_mut(client_state()).clear_for_map_change();
+
+            // Close any remaining dialogs.
+            self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
+
+            self.async_loader.request_map_load(map_change.map_name, Some(map_change.position));
+        }
+
+        // Player resurrected -- close respawn window.
+        if snapshot.player_resurrected {
+            self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
+        }
+
+        // Friend request -- open friend request window.
+        if let Some(requestee) = snapshot.pending_friend_request {
+            self.interface_effects.push(InterfaceEffect::OpenFriendRequestWindow(requestee));
+        }
+
+        if snapshot.return_to_lobby {
+            self.handle_return_to_lobby(client_tick);
+        }
+    }
+
+    /// Handle completed async loads (map loading, animation data, sprites, etc.).
+    fn process_async_loads(&mut self, client_tick: ClientTick) {
+        for completed in self.async_loader.take_completed() {
+            match completed {
+                (LoaderId::AnimationData(entity_id), LoadableResource::AnimationData(animation_data)) => {
+                    if let Some(entity) = self
+                        .client_state
+                        .follow_mut(client_state()).entities
+                        .iter_mut()
+                        .find(|entity| entity.get_entity_id() == entity_id)
+                    {
+                        entity.set_animation_data(animation_data);
+                    } else if let Some(entity) = self
+                        .client_state
+                        .follow_mut(client_state()).dead_entities
+                        .iter_mut()
+                        .find(|entity| entity.get_entity_id() == entity_id)
+                    {
+                        entity.set_animation_data(animation_data);
+                    } else if let Some(item) = self
+                        .client_state
+                        .follow_mut(client_state()).ground_items
+                        .iter_mut()
+                        .find(|item| item.get_entity_id() == entity_id)
+                    {
+                        item.set_animation_data(animation_data);
+                    }
+                }
+                (LoaderId::ItemSprite(item_id), LoadableResource::ItemSprite { texture }) => {
+                    self.client_state
+                        .follow_mut(client_state()).shop_items
+                        .iter_mut()
+                        .filter(|item| item.item_id == item_id)
+                        .for_each(|item| item.metadata.texture = Some(texture.clone()));
+
+                    self.client_state
+                        .follow_mut(client_state()).inventory
+                        .update_item_sprite(item_id, texture);
+                }
+                (LoaderId::Map(..), LoadableResource::Map { map, position }) => {
+                    match self.client_state.try_follow(this_player()).is_none() {
+                        true => {
+                            // Load of main menu map
+                            let cd = Arc::new(map.extract_collision_data());
+                            self.sim_thread.send(korangar_simulation::SimThreadCommand::SetCollisionData(cd.clone()));
+                            self.map_collision_data = Some(cd);
+                            let map = self.map.insert(map);
+
+                            map.set_ambient_sound_sources(&self.audio_engine);
+                            self.audio_engine.play_background_music_track(DEFAULT_BACKGROUND_MUSIC);
+
+                            self.interface_effects.push(InterfaceEffect::OpenCharacterSelectionWindow);
+
+                            self.start_camera.set_focus_point(START_CAMERA_FOCUS_POINT);
+                            self.directional_shadow_camera.set_level_bound(map.get_level_bound());
+                            self.sim_thread.send(korangar_simulation::SimThreadCommand::MapReady);
+                        }
+                        false => {
+                            // Normal map switch
+                            let cd = Arc::new(map.extract_collision_data());
+                            self.sim_thread.send(korangar_simulation::SimThreadCommand::SetCollisionData(cd.clone()));
+                            self.map_collision_data = Some(cd);
+                            let map = self.map.insert(map);
+
+                            map.set_ambient_sound_sources(&self.audio_engine);
+                            self.audio_engine.play_background_music_track(map.background_music_track_name());
+
+                            if let Some(position) = position {
+                                // `manually_asserted` is safe because we are in the branch where `this_player`
+                                // is not `None`.
+                                let player = self.client_state.follow_mut(this_entity().manually_asserted());
+
+                                player.set_position(map, position, client_tick);
+                                self.player_camera.set_focus_point(player.get_position());
+
+                                // Tell the sim thread about the player entity.
+                                self.sim_thread.send(korangar_simulation::SimThreadCommand::SetPlayerEntity(
+                                    player.to_sim_state(),
+                                ));
+                            }
+
+                            self.directional_shadow_camera.set_level_bound(map.get_level_bound());
+                            // Signal the sim thread that map data is current.
+                            // This is sent AFTER SetCollisionData and SetPlayerEntity,
+                            // so the sim thread processes them first (commands are sequential).
+                            // The sim thread sends MapLoaded + RequestClientTick to the
+                            // server automatically when it processes MapReady.
+                            self.sim_thread.send(korangar_simulation::SimThreadCommand::MapReady);
+                        }
+                    }
+                }
+                (LoaderId::SkillSprite(skill_id), LoadableResource::SkillSprite { sprite }) => {
+                    self.client_state
+                        .follow_mut(client_state()).hotbar.skills_mut()
+                        .iter_mut()
+                        .filter_map(|slot| slot.as_mut())
+                        .filter(|skill| skill.skill_id == skill_id)
+                        .for_each(|skill| {
+                            skill.sprite = Some(sprite.clone());
+                        });
+
+                    if let Some(skill) = self
+                        .client_state
+                        .follow_mut(client_state()).skill_tree.layout_mut().tabs
+                        .iter_mut()
+                        .flat_map(|tab| tab.skills.values_mut())
+                        .find(|skill| skill.skill_id == skill_id)
+                    {
+                        skill.sprite = Some(sprite);
+                    }
+                }
+                (LoaderId::SkillActions(skill_id), LoadableResource::SkillActions { actions }) => {
+                    self.client_state
+                        .follow_mut(client_state()).hotbar.skills_mut()
+                        .iter_mut()
+                        .filter_map(|slot| slot.as_mut())
+                        .filter(|skill| skill.skill_id == skill_id)
+                        .for_each(|skill| {
+                            skill.actions = Some(actions.clone());
+                        });
+
+                    if let Some(skill) = self
+                        .client_state
+                        .follow_mut(client_state()).skill_tree.layout_mut().tabs
+                        .iter_mut()
+                        .flat_map(|tab| tab.skills.values_mut())
+                        .find(|skill| skill.skill_id == skill_id)
+                    {
+                        skill.actions = Some(actions);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Reactive entity sync: read entity_states from shared state and
+    /// create/update/remove rendering entities as needed.
+    fn sync_entities(
+        &mut self,
+        sim_entity_states: &Option<Vec<korangar_simulation::SimEntityState>>,
+        sim_entity_states_generation: u64,
+        sim_ready: bool,
+        client_tick: ClientTick,
+        delta_time: f64,
+    ) {
+        // Collect job changes that need skill tree reload (deferred to avoid borrow conflict).
+        let mut player_job_changed: Option<korangar_simulation::JobId> = None;
+
+        if let Some(sim_entity_states) = sim_entity_states {
+        if sim_ready && !sim_entity_states.is_empty() {
+            let client = self.client_state.follow_mut(client_state());
+            let player_entity_id = client.entities.first().map(|e| e.get_entity_id());
+
+            for sim_entity in sim_entity_states {
+                // Handle disappearing entities first.
+                if let Some(disappearing) = &sim_entity.disappearing {
+                    // Find the rendering entity and trigger death/fade.
+                    match disappearing {
+                        korangar_simulation::DisappearanceState::Died => {
+                            let player_died = client.handle_entity_death(sim_entity.entity_id, client_tick);
+                            if player_died.is_some() {
+                                self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
+                            }
+                        }
+                        korangar_simulation::DisappearanceState::Vanished => {
+                            client.handle_entity_disappear(sim_entity.entity_id, korangar_simulation::DisappearanceReason::OutOfSight, client_tick);
+                        }
+                    }
+                    self.entity_appearance.remove(&sim_entity.entity_id);
+                    continue;
+                }
+
+                // Check if we already have a rendering entity for this ID.
+                let existing = client.entities.iter_mut().find(|e| e.get_entity_id() == sim_entity.entity_id);
+
+                if let Some(entity) = existing {
+                    // Update existing entity.
+                    entity.apply_sim_result(sim_entity, client_tick, delta_time);
+
+                    // Detect job_id / head changes for model/animation reload.
+                    let prev = self.entity_appearance.get(&sim_entity.entity_id).copied();
+                    let current = (sim_entity.job_id, sim_entity.head);
+                    if let Some((prev_job, prev_head)) = prev {
+                        if prev_job != sim_entity.job_id {
+                            // Job changed: reload animation.
+                            entity.set_job(&self.library, sim_entity.job_id);
+
+                            if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                                entity.get_entity_id(),
+                                entity.get_entity_type(),
+                                entity.get_entity_part_files(&self.library),
+                            ) {
+                                entity.set_animation_data(animation_data);
+                            }
+
+                            // If this is the player, defer skill tree reload.
+                            if player_entity_id == Some(sim_entity.entity_id) {
+                                player_job_changed = Some(sim_entity.job_id);
+                            }
+                        } else if prev_head != sim_entity.head {
+                            // Head changed: reload animation.
+                            entity.set_hair(sim_entity.head as usize);
+
+                            if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                                entity.get_entity_id(),
+                                entity.get_entity_type(),
+                                entity.get_entity_part_files(&self.library),
+                            ) {
+                                entity.set_animation_data(animation_data);
+                            }
+                        }
+                    }
+                    self.entity_appearance.insert(sim_entity.entity_id, current);
+
+                    // Update details if changed.
+                    if let Some(name) = &sim_entity.details {
+                        if entity.get_details() != Some(name) {
+                            entity.set_details(name.clone());
+                        }
+                    }
+
+                    // Update health.
+                    entity.update_health(sim_entity.health_points as usize, sim_entity.maximum_health_points as usize);
+
+                    // Handle pickup animation.
+                    if let Some(item_pos) = sim_entity.picking_up_item {
+                        entity.rotate_towards(item_pos);
+                        entity.set_pickup(client_tick);
+                    }
+                } else {
+                    // New entity -- create rendering entity from sim state.
+                    if let Some(collision) = self.map_collision_data.as_ref() {
+                        let entity_data = korangar_simulation::EntityData {
+                            entity_id: sim_entity.entity_id,
+                            movement_speed: sim_entity.movement_speed as u16,
+                            job_id: sim_entity.job_id,
+                            head: sim_entity.head,
+                            position: korangar_simulation::WorldPosition {
+                                x: sim_entity.tile_position.x,
+                                y: sim_entity.tile_position.y,
+                                direction: sim_entity.direction,
+                            },
+                            destination: None,
+                            health_points: sim_entity.health_points as i32,
+                            maximum_health_points: sim_entity.maximum_health_points as i32,
+                            head_direction: 0,
+                            sex: sim_entity.sex,
+                        };
+
+                        if let Some(npc) = Npc::new(
+                            &self.library,
+                            |pos| collision.get_world_position(pos),
+                            entity_data,
+                            client_tick,
+                        ) {
+                            let mut npc = Entity::Npc(npc);
+
+                            let entity_id = npc.get_entity_id();
+                            let entity_type = npc.get_entity_type();
+                            let entity_part_files = npc.get_entity_part_files(&self.library);
+
+                            if let Some(animation_data) =
+                                self.async_loader
+                                    .request_animation_data_load(entity_id, entity_type, entity_part_files)
+                            {
+                                npc.set_animation_data(animation_data);
+                            }
+
+                            if let Some(name) = &sim_entity.details {
+                                npc.set_details(name.clone());
+                            }
+
+                            client.replace_or_add_entity(npc, client_tick);
+
+                            // Store initial appearance for change detection.
+                            self.entity_appearance.insert(sim_entity.entity_id, (sim_entity.job_id, sim_entity.head));
+                        }
+                    }
+                }
+            }
+        }
+        }
+
+        // Update entity_states generation counter after processing.
+        if sim_entity_states.is_some() {
+            self.generations.entity_states = sim_entity_states_generation;
+        }
+
+        // Deferred skill tree reload after entity sync (avoids borrow conflict).
+        if let Some(job_id) = player_job_changed {
+            let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
+            *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
+            self.client_state.follow_mut(client_state()).skill_tree.set_layout(layout);
+            self.client_state
+                .follow_mut(client_state().skill_tree_window().chosen_skill_level())
+                .clear();
         }
     }
 
