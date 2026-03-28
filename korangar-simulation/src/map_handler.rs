@@ -181,6 +181,7 @@ impl SimulationState {
                     dexterity: *dexterity_stat_points_cost,
                     luck: *luck_stat_points_cost,
                 });
+                state.stat_costs_generation += 1;
                 return;
             }
             NetworkEvent::UpdateStat { stat_type } => {

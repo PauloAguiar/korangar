@@ -136,6 +136,7 @@ pub struct PendingMapChange {
 pub struct SharedGameState {
     // ── Simulation output ──────────────────────────────────
     pub entity_states: Vec<SimEntityState>,
+    pub entity_states_generation: u64,
     pub ready: bool,
     pub tick: u32,
     pub buffered_target: Option<EntityId>,
@@ -159,6 +160,7 @@ pub struct SharedGameState {
 
     // ── Stats & skills (persistent, written by sim, read by main) ────
     pub stat_costs: Option<StatCosts>,
+    pub stat_costs_generation: u64,
     /// Current player stats. The sim thread replaces entries by discriminant
     /// (each StatType variant overwrites the previous value for that stat).
     pub player_stats: Vec<StatType>,
@@ -208,6 +210,7 @@ impl Default for SharedGameState {
     fn default() -> Self {
         Self {
             entity_states: Vec::new(),
+            entity_states_generation: 0,
             ready: false,
             tick: 0,
             buffered_target: None,
@@ -218,6 +221,7 @@ impl Default for SharedGameState {
             friend_list: Vec::new(),
             chat_messages: Vec::new(),
             stat_costs: None,
+            stat_costs_generation: 0,
             player_stats: Vec::new(),
             skill_tree: Vec::new(),
             skill_tree_generation: 0,

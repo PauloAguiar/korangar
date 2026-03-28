@@ -251,6 +251,44 @@ struct ConnectionState {
     saved_packet_version: SupportedPacketVersion,
 }
 
+/// Tracks the last-seen generation counters for shared state polling.
+/// Reset on map transitions to force re-application of all state.
+struct SharedStateGenerations {
+    entity_states: u64,
+    stat_costs: u64,
+    player_stats: u64,
+    skill_tree: u64,
+    friend_list: u64,
+    inventory: u64,
+    hotbar: u64,
+    dialog: u64,
+    shop: u64,
+    lobby: u64,
+    chat_count: usize,
+}
+
+impl SharedStateGenerations {
+    fn new() -> Self {
+        Self {
+            entity_states: 0,
+            stat_costs: 0,
+            player_stats: 0,
+            skill_tree: 0,
+            friend_list: 0,
+            inventory: 0,
+            hotbar: 0,
+            dialog: 0,
+            shop: 0,
+            lobby: 0,
+            chat_count: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
 struct Client {
     game_file_loader: Arc<GameFileLoader>,
     #[cfg(feature = "debug")]
@@ -369,20 +407,8 @@ struct Client {
     /// Latest simulation snapshot. Produced each frame after entity updates.
     /// Simulation thread handle. Runs entity position updates at a fixed rate.
     sim_thread: korangar_simulation::SimThreadHandle,
-    /// Last-seen stat_costs from shared state (for change detection).
-    last_lobby_generation: u64,
-    last_stat_costs: Option<korangar_simulation::StatCosts>,
-    /// Last-seen player_stats generation from shared state.
-    last_player_stats_generation: u64,
-    /// Last-seen skill_tree generation from shared state.
-    last_skill_tree_generation: u64,
-    /// Number of chat messages already processed from shared state.
-    last_friend_list_generation: u64,
-    last_chat_count: usize,
-    last_inventory_generation: u64,
-    last_hotbar_generation: u64,
-    last_dialog_generation: u64,
-    last_shop_generation: u64,
+    /// Last-seen generation counters for shared state polling.
+    generations: SharedStateGenerations,
     /// Tracks previous (job_id, head) per entity for reactive change detection.
     entity_appearance: HashMap<korangar_simulation::EntityId, (korangar_simulation::JobId, u16)>,
     client_state: State<ClientState>,
@@ -440,6 +466,11 @@ impl Client {
                 }
             })
             .collect()
+    }
+
+    /// Send a network command through the simulation thread.
+    fn send_network(&self, command: korangar_simulation::NetworkCommand) {
+        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(command));
     }
 
     fn init(sync_cache: bool) -> Option<Self> {
@@ -896,16 +927,7 @@ impl Client {
             sim_thread: korangar_simulation::SimThreadHandle::spawn(60, ragnarok_packets::handler::NoPacketCallback, shared_game_state, shared_lobby_state),
             #[cfg(feature = "debug")]
             sim_thread: korangar_simulation::SimThreadHandle::spawn(60, packet_history_callback, shared_game_state, shared_lobby_state),
-            last_lobby_generation: 0,
-            last_stat_costs: None,
-            last_player_stats_generation: 0,
-            last_skill_tree_generation: 0,
-            last_friend_list_generation: 0,
-            last_chat_count: 0,
-            last_inventory_generation: 0,
-            last_hotbar_generation: 0,
-            last_dialog_generation: 0,
-            last_shop_generation: 0,
+            generations: SharedStateGenerations::new(),
             entity_appearance: HashMap::new(),
             map: Some(map),
             #[cfg(feature = "debug")]
@@ -993,64 +1015,72 @@ impl Client {
         // fields (sim_events). Persistent fields are cloned.
         let mut sim_state = self.sim_thread.lock_game_state();
         let sim_ready = sim_state.ready;
-        let sim_entity_states = sim_state.entity_states.clone();
-        let _sim_tick = sim_state.tick;
+        let sim_entity_states_generation = sim_state.entity_states_generation;
+        let sim_entity_states = if sim_entity_states_generation != self.generations.entity_states {
+            Some(sim_state.entity_states.clone())
+        } else {
+            None
+        };
         let sim_buffered_target = sim_state.buffered_target;
-        let _sim_is_map_connected = sim_state.is_map_server_connected;
         // Drain one-shot events.
         let sim_sim_events = std::mem::take(&mut sim_state.sim_events);
         // Read and reset return-to-lobby flag.
         let sim_return_to_lobby = std::mem::take(&mut sim_state.return_to_lobby);
         // Clone persistent state (never drained).
-        let sim_stat_costs = sim_state.stat_costs.clone();
+        let sim_stat_costs_generation = sim_state.stat_costs_generation;
+        let sim_stat_costs = if sim_stat_costs_generation != self.generations.stat_costs {
+            Some(sim_state.stat_costs.clone())
+        } else {
+            None
+        };
         let sim_player_stats_generation = sim_state.player_stats_generation;
-        let sim_player_stats = if sim_player_stats_generation != self.last_player_stats_generation {
+        let sim_player_stats = if sim_player_stats_generation != self.generations.player_stats {
             Some(sim_state.player_stats.clone())
         } else {
             None
         };
         let sim_skill_tree_generation = sim_state.skill_tree_generation;
-        let sim_skill_tree = if sim_skill_tree_generation != self.last_skill_tree_generation {
+        let sim_skill_tree = if sim_skill_tree_generation != self.generations.skill_tree {
             Some(sim_state.skill_tree.clone())
         } else {
             None
         };
         let sim_friend_list_generation = sim_state.friend_list_generation;
-        let sim_friend_list = if sim_friend_list_generation != self.last_friend_list_generation {
+        let sim_friend_list = if sim_friend_list_generation != self.generations.friend_list {
             Some(sim_state.friend_list.clone())
         } else {
             None
         };
         let sim_chat_count = sim_state.chat_messages.len();
-        let new_chat_messages: Vec<_> = if sim_chat_count > self.last_chat_count {
-            sim_state.chat_messages[self.last_chat_count..].to_vec()
+        let new_chat_messages: Vec<_> = if sim_chat_count > self.generations.chat_count {
+            sim_state.chat_messages[self.generations.chat_count..].to_vec()
         } else {
             Vec::new()
         };
         // Inventory generation polling.
         let sim_inventory_generation = sim_state.inventory_generation;
-        let sim_inventory = if sim_inventory_generation != self.last_inventory_generation {
+        let sim_inventory = if sim_inventory_generation != self.generations.inventory {
             Some(sim_state.inventory.clone())
         } else {
             None
         };
         // Hotbar generation polling.
         let sim_hotbar_generation = sim_state.hotbar_generation;
-        let sim_hotbar = if sim_hotbar_generation != self.last_hotbar_generation {
+        let sim_hotbar = if sim_hotbar_generation != self.generations.hotbar {
             Some(sim_state.hotbar_slots.clone())
         } else {
             None
         };
         // Dialog generation polling.
         let sim_dialog_generation = sim_state.dialog_generation;
-        let sim_dialog = if sim_dialog_generation != self.last_dialog_generation {
+        let sim_dialog = if sim_dialog_generation != self.generations.dialog {
             Some(sim_state.dialog.clone())
         } else {
             None
         };
         // Shop generation polling.
         let sim_shop_generation = sim_state.shop_generation;
-        let sim_shop = if sim_shop_generation != self.last_shop_generation {
+        let sim_shop = if sim_shop_generation != self.generations.shop {
             Some(sim_state.shop.clone())
         } else {
             None
@@ -1069,11 +1099,12 @@ impl Client {
         // Collect job changes that need skill tree reload (deferred to avoid borrow conflict).
         let mut player_job_changed: Option<korangar_simulation::JobId> = None;
 
+        if let Some(ref sim_entity_states) = sim_entity_states {
         if sim_ready && !sim_entity_states.is_empty() {
             let client = self.client_state.follow_mut(client_state());
             let player_entity_id = client.entities.first().map(|e| e.get_entity_id());
 
-            for sim_entity in &sim_entity_states {
+            for sim_entity in sim_entity_states {
                 // Handle disappearing entities first.
                 if let Some(disappearing) = &sim_entity.disappearing {
                     // Find the rendering entity and trigger death/fade.
@@ -1088,6 +1119,7 @@ impl Client {
                             client.handle_entity_disappear(sim_entity.entity_id, korangar_simulation::DisappearanceReason::OutOfSight, client_tick);
                         }
                     }
+                    self.entity_appearance.remove(&sim_entity.entity_id);
                     continue;
                 }
 
@@ -1200,6 +1232,12 @@ impl Client {
                 }
             }
         }
+        }
+
+        // Update entity_states generation counter after processing.
+        if sim_entity_states.is_some() {
+            self.generations.entity_states = sim_entity_states_generation;
+        }
 
         // Deferred skill tree reload after entity sync (avoids borrow conflict).
         if let Some(job_id) = player_job_changed {
@@ -1242,9 +1280,9 @@ impl Client {
         {
             let client = self.client_state.follow_mut(client_state());
 
-            // Stat costs (InitialStats) -- only apply when changed.
-            if sim_stat_costs != self.last_stat_costs {
-                if let Some(costs) = &sim_stat_costs {
+            // Stat costs (InitialStats) -- only apply when generation changed.
+            if let Some(stat_costs_opt) = sim_stat_costs {
+                if let Some(costs) = &stat_costs_opt {
                     client.set_stat_costs(
                         costs.strength,
                         costs.agility,
@@ -1254,7 +1292,7 @@ impl Client {
                         costs.luck,
                     );
                 }
-                self.last_stat_costs = sim_stat_costs;
+                self.generations.stat_costs = sim_stat_costs_generation;
             }
 
             // Player stat updates -- only re-apply when generation changed.
@@ -1264,7 +1302,7 @@ impl Client {
                     #[cfg(feature = "debug")]
                     Self::update_combat_stat(&mut self.cached_combat_stats, stat_type);
                 }
-                self.last_player_stats_generation = sim_player_stats_generation;
+                self.generations.player_stats = sim_player_stats_generation;
             }
 
             // Skill tree -- only re-apply when generation changed.
@@ -1274,13 +1312,13 @@ impl Client {
                 client.skill_tree.set_skills(
                     skills.into_iter().map(LearnedSkill::new).collect(),
                 );
-                self.last_skill_tree_generation = sim_skill_tree_generation;
+                self.generations.skill_tree = sim_skill_tree_generation;
             }
 
             // Friend list -- only re-apply when generation changed.
             if let Some(friends) = sim_friend_list {
                 client.set_friend_list(friends);
-                self.last_friend_list_generation = sim_friend_list_generation;
+                self.generations.friend_list = sim_friend_list_generation;
             }
         }
 
@@ -1290,7 +1328,7 @@ impl Client {
             for msg in new_chat_messages {
                 chat.push(crate::state::ChatMessage::new(msg.text, msg.color));
             }
-            self.last_chat_count = sim_chat_count;
+            self.generations.chat_count = sim_chat_count;
         }
 
         // Inventory -- reload from shared state when generation changes.
@@ -1299,7 +1337,7 @@ impl Client {
                 .follow_mut(client_state())
                 .inventory
                 .fill(&self.async_loader, items);
-            self.last_inventory_generation = sim_inventory_generation;
+            self.generations.inventory = sim_inventory_generation;
         }
 
         // Hotbar -- rebuild from shared state when generation changes.
@@ -1334,7 +1372,7 @@ impl Client {
                     }
                 }
             }
-            self.last_hotbar_generation = sim_hotbar_generation;
+            self.generations.hotbar = sim_hotbar_generation;
         }
 
         // Dialog -- apply from shared state when generation changes.
@@ -1358,7 +1396,7 @@ impl Client {
                 }
                 self.interface_effects.push(InterfaceEffect::OpenDialogWindow);
             }
-            self.last_dialog_generation = sim_dialog_generation;
+            self.generations.dialog = sim_dialog_generation;
         }
 
         // Shop -- apply from shared state when generation changes.
@@ -1384,7 +1422,7 @@ impl Client {
                 }
                 SharedShopState::BuyResult(result) => match result {
                     BuyShopItemsResult::Success => {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CloseShop));
+                        self.send_network(korangar_simulation::NetworkCommand::CloseShop);
                         self.client_state.follow_mut(client_state()).clear_buy_cart();
                         self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Buy));
                         self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyCart));
@@ -1432,7 +1470,7 @@ impl Client {
                 }
                 SharedShopState::SellResult(result) => match result {
                     SellItemsResult::Success => {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CloseShop));
+                        self.send_network(korangar_simulation::NetworkCommand::CloseShop);
                         self.client_state.follow_mut(client_state()).clear_sell_cart();
                         self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Sell));
                         self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
@@ -1444,7 +1482,7 @@ impl Client {
                     }
                 },
             }
-            self.last_shop_generation = sim_shop_generation;
+            self.generations.shop = sim_shop_generation;
         }
 
         // Client tick sync -- apply from shared state.
@@ -2200,9 +2238,7 @@ impl Client {
             );
 
             if let Some((map_name, position)) = warp_request {
-                self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
-                    korangar_simulation::NetworkCommand::WarpToMap { map_name, position },
-                ));
+                self.send_network(korangar_simulation::NetworkCommand::WarpToMap { map_name, position });
             }
 
             // Process audio commands from the debug overlay
@@ -2276,13 +2312,11 @@ impl Client {
                             item_or_skill_id: id,
                             quantity_or_skill_level: level_or_count,
                         };
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
-                            korangar_simulation::NetworkCommand::SetHotkeyData {
-                                tab: korangar_simulation::HotbarTab(tab),
-                                slot: korangar_simulation::HotbarSlot(slot),
-                                hotkey_data: hotkey_data.clone(),
-                            },
-                        ));
+                        self.send_network(korangar_simulation::NetworkCommand::SetHotkeyData {
+                            tab: korangar_simulation::HotbarTab(tab),
+                            slot: korangar_simulation::HotbarSlot(slot),
+                            hotkey_data: hotkey_data.clone(),
+                        });
 
                         // Optimistic update: apply locally since the server
                         // doesn't echo back hotbar changes.
@@ -2299,25 +2333,21 @@ impl Client {
                         } else if let Some(login_data) = &self.connection.saved_login_data {
                             let items = self.client_state.follow(client_state().inventory().items());
                             if let Some(item) = items.iter().find(|i| i.item_id.0 == id) {
-                                self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
-                                    korangar_simulation::NetworkCommand::UseItem { index: item.index, account_id: login_data.account_id },
-                                ));
+                                self.send_network(korangar_simulation::NetworkCommand::UseItem { index: item.index, account_id: login_data.account_id });
                             }
                         }
                     }
                     HotbarCommand::ClearSlot { tab, slot } => {
                         // Send unbound hotkey data to clear the slot.
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
-                            korangar_simulation::NetworkCommand::SetHotkeyData {
-                                tab: korangar_simulation::HotbarTab(tab),
-                                slot: korangar_simulation::HotbarSlot(slot),
-                                hotkey_data: korangar_simulation::HotkeyData {
-                                    hotkey_type: korangar_simulation::HotkeyType::Item,
-                                    item_or_skill_id: 0,
-                                    quantity_or_skill_level: 0,
-                                },
+                        self.send_network(korangar_simulation::NetworkCommand::SetHotkeyData {
+                            tab: korangar_simulation::HotbarTab(tab),
+                            slot: korangar_simulation::HotbarSlot(slot),
+                            hotkey_data: korangar_simulation::HotkeyData {
+                                hotkey_type: korangar_simulation::HotkeyType::Item,
+                                item_or_skill_id: 0,
+                                quantity_or_skill_level: 0,
                             },
-                        ));
+                        });
 
                         // Optimistic update.
                         if let Some(entry) = self.raw_hotkeys.iter_mut().find(|(s, t, _)| *s == slot && *t == tab) {
@@ -2325,12 +2355,10 @@ impl Client {
                         }
                     }
                     HotbarCommand::SetRowShift { tab, rotate } => {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
-                            korangar_simulation::NetworkCommand::SetHotkeyRowShift {
-                                tab: korangar_simulation::HotbarTab(tab),
-                                rotate,
-                            },
-                        ));
+                        self.send_network(korangar_simulation::NetworkCommand::SetHotkeyRowShift {
+                            tab: korangar_simulation::HotbarTab(tab),
+                            rotate,
+                        });
                         // Optimistic update
                         self.hotkey_rotates.insert(tab, rotate);
                     }
@@ -2343,12 +2371,10 @@ impl Client {
                 match cmd {
                     InventoryCommand::UseItem { index } => {
                         if let Some(login_data) = &self.connection.saved_login_data {
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
-                                korangar_simulation::NetworkCommand::UseItem {
-                                    index: korangar_simulation::InventoryIndex(index),
-                                    account_id: login_data.account_id,
-                                },
-                            ));
+                            self.send_network(korangar_simulation::NetworkCommand::UseItem {
+                                index: korangar_simulation::InventoryIndex(index),
+                                account_id: login_data.account_id,
+                            });
                         }
                     }
                 }
@@ -2359,9 +2385,7 @@ impl Client {
                 use korangar_debug::overlay::PacketCrafterCommand;
                 match cmd {
                     PacketCrafterCommand::SendRawToMapServer { bytes } => {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
-                            korangar_simulation::NetworkCommand::SendRawToMapServer(bytes),
-                        ));
+                        self.send_network(korangar_simulation::NetworkCommand::SendRawToMapServer(bytes));
                     }
                 }
             }
@@ -2369,12 +2393,10 @@ impl Client {
             // Process admin commands (sent as chat messages to the server).
             let player_name = self.client_state.follow(client_state().player_name()).clone();
             for cmd in overlay.admin_commands.drain(..) {
-                self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
-                    korangar_simulation::NetworkCommand::SendChatMessage {
-                        player_name: player_name.clone(),
-                        text: cmd,
-                    },
-                ));
+                self.send_network(korangar_simulation::NetworkCommand::SendChatMessage {
+                    player_name: player_name.clone(),
+                    text: cmd,
+                });
             }
 
             Some(command_buffer)
@@ -3332,10 +3354,10 @@ impl Client {
 
         // Check for lobby state change (login, server select, character list, etc.).
         let lobby_gen = lobby.lobby_generation;
-        if lobby_gen != self.last_lobby_generation {
+        if lobby_gen != self.generations.lobby {
             let lobby_state = lobby.lobby.clone();
             drop(lobby); // Release lock before UI work.
-            self.last_lobby_generation = lobby_gen;
+            self.generations.lobby = lobby_gen;
             self.handle_lobby_state_changed(lobby_state);
         }
     }
@@ -3427,15 +3449,8 @@ impl Client {
 
         // Reset generation counters so persistent state (stats, skills,
         // friends) is re-applied on the next frame after map transition.
-        self.last_stat_costs = None;
-        self.last_player_stats_generation = 0;
-        self.last_skill_tree_generation = 0;
-        self.last_friend_list_generation = 0;
-        self.last_chat_count = 0;
-        self.last_inventory_generation = 0;
-        self.last_hotbar_generation = 0;
-        self.last_dialog_generation = 0;
-        self.last_shop_generation = 0;
+        self.generations.reset();
+        self.entity_appearance.clear();
 
         // Put the dialog system in a well-defined state.
         self.client_state.follow_mut(client_state().dialog_window()).end();
@@ -3469,6 +3484,7 @@ impl Client {
         self.audio_engine.play_background_music_track(None);
 
         self.client_state.follow_mut(client_state()).clear_on_disconnect();
+        self.entity_appearance.clear();
 
         self.async_loader
             .request_map_load(DEFAULT_MAP.to_string(), Some(TilePosition::new(0, 0)));
@@ -3476,7 +3492,7 @@ impl Client {
 
     fn process_interface_effects(&mut self) {
 
-        let effects: Vec<_> = self.interface_effects.drain(..).collect();
+        let effects = std::mem::take(&mut self.interface_effects);
 
         for effect in effects {
             match effect {
@@ -3925,39 +3941,39 @@ impl Client {
                     self.connection.saved_password = password.clone();
                     self.connection.saved_packet_version = packet_version;
 
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::ConnectToLoginServer {
+                    self.send_network(korangar_simulation::NetworkCommand::ConnectToLoginServer {
                         address: socket_address,
                         username,
                         password,
                         version: packet_version,
-                    }));
+                    });
                 }
                 InputEvent::SelectServer {
                     character_server_information,
                 } => {
                     self.connection.saved_character_server = Some(character_server_information.clone());
 
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::DisconnectFromLoginServer));
+                    self.send_network(korangar_simulation::NetworkCommand::DisconnectFromLoginServer);
 
                     // Korangar should never attempt to connect to the character
                     // server before it logged in to the login server, so it's fine to
                     // unwrap here.
                     let login_data = *self.connection.saved_login_data.as_ref().unwrap();
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::ConnectToCharacterServer {
+                    self.send_network(korangar_simulation::NetworkCommand::ConnectToCharacterServer {
                         packet_version: self.connection.saved_packet_version,
                         login_data,
                         server: character_server_information,
-                    }));
+                    });
                 }
                 InputEvent::Respawn => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::Respawn));
+                    self.send_network(korangar_simulation::NetworkCommand::Respawn);
                     self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
                 }
                 InputEvent::LogOut => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::LogOut));
+                    self.send_network(korangar_simulation::NetworkCommand::LogOut);
                 }
                 InputEvent::LogOutCharacter => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::DisconnectFromCharacterServer));
+                    self.send_network(korangar_simulation::NetworkCommand::DisconnectFromCharacterServer);
                 }
                 InputEvent::Exit => event_loop.exit(),
                 InputEvent::ZoomCamera { zoom_factor } => self.player_camera.soft_zoom(zoom_factor),
@@ -4039,7 +4055,7 @@ impl Client {
                 }
                 InputEvent::ToggleShowInterface => self.show_interface = !self.show_interface,
                 InputEvent::SelectCharacter { slot } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::SelectCharacter(slot)));
+                    self.send_network(korangar_simulation::NetworkCommand::SelectCharacter(slot));
                 }
                 InputEvent::OpenCharacterCreationWindow { slot } => {
                     // Clear the name before opening the window.
@@ -4065,12 +4081,14 @@ impl Client {
                     }
                 }
                 InputEvent::CreateCharacter { slot, name } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CreateCharacter { slot, name }));
+                    self.send_network(korangar_simulation::NetworkCommand::CreateCharacter { slot, name });
                 }
                 InputEvent::DeleteCharacter { character_id } => {
                     let client = self.client_state.follow_mut(client_state());
                     if !client.is_deletion_in_progress() {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::DeleteCharacter(character_id)));
+                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
+                            korangar_simulation::NetworkCommand::DeleteCharacter(character_id),
+                        ));
                         client.start_character_deletion(character_id);
                     }
                 }
@@ -4078,15 +4096,15 @@ impl Client {
                     origin_slot,
                     destination_slot,
                 } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::SwitchCharacterSlot { origin_slot, destination_slot }));
+                    self.send_network(korangar_simulation::NetworkCommand::SwitchCharacterSlot { origin_slot, destination_slot });
                 }
                 InputEvent::PlayerMove { destination } => {
                     if self.client_state.try_follow(this_entity()).is_some() {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerMove(WorldPosition {
+                        self.send_network(korangar_simulation::NetworkCommand::PlayerMove(WorldPosition {
                             x: destination.x,
                             y: destination.y,
                             direction: Direction::North,
-                        })));
+                        }));
                     }
 
                     // Unbuffer any buffered action.
@@ -4102,7 +4120,7 @@ impl Client {
                     if let Some(entity) = entity {
                         match entity.get_entity_type() {
                             EntityType::Npc => {
-                                self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::StartDialog(entity_id)));
+                                self.send_network(korangar_simulation::NetworkCommand::StartDialog(entity_id));
                             }
                             EntityType::Monster => {
                                 let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
@@ -4114,18 +4132,18 @@ impl Client {
                                     self.sim_thread.send(korangar_simulation::SimThreadCommand::SetBufferedAction(
                                         korangar_simulation::BufferedAction::AttackEntity { entity_id },
                                     ));
-                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerContinuousAttack(entity_id)));
+                                    self.send_network(korangar_simulation::NetworkCommand::PlayerContinuousAttack(entity_id));
                                 } else {
-                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerAttack(entity_id)));
+                                    self.send_network(korangar_simulation::NetworkCommand::PlayerAttack(entity_id));
                                 }
                             }
                             EntityType::Warp => {
                                 let position = entity.get_tile_position();
-                                self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PlayerMove(WorldPosition {
+                                self.send_network(korangar_simulation::NetworkCommand::PlayerMove(WorldPosition {
                                     x: position.x,
                                     y: position.y,
                                     direction: Direction::North,
-                                })));
+                                }));
                             }
                             _ => {}
                         }
@@ -4138,7 +4156,7 @@ impl Client {
                 }
                 #[cfg(feature = "debug")]
                 InputEvent::WarpToMap { map_name, position } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::WarpToMap { map_name, position }));
+                    self.send_network(korangar_simulation::NetworkCommand::WarpToMap { map_name, position });
                 }
                 InputEvent::SendMessage { text } => {
                     // Handle special client commands.
@@ -4149,21 +4167,21 @@ impl Client {
                     }
 
                     let player_name = self.client_state.follow(client_state()).player_name.clone();
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::SendChatMessage {
+                    self.send_network(korangar_simulation::NetworkCommand::SendChatMessage {
                         player_name,
                         text,
-                    }));
+                    });
                 }
                 InputEvent::NextDialog { npc_id } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::NextDialog(npc_id)));
+                    self.send_network(korangar_simulation::NetworkCommand::NextDialog(npc_id));
                 }
                 InputEvent::CloseDialog { npc_id } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CloseDialog(npc_id)));
+                    self.send_network(korangar_simulation::NetworkCommand::CloseDialog(npc_id));
                     self.client_state.follow_mut(client_state().dialog_window()).end();
                     self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
                 }
                 InputEvent::ChooseDialogOption { npc_id, option } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::ChooseDialogOption { npc_id, option }));
+                    self.send_network(korangar_simulation::NetworkCommand::ChooseDialogOption { npc_id, option });
 
                     if option == -1 {
                         self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
@@ -4171,17 +4189,15 @@ impl Client {
                 }
                 InputEvent::UseItem { index } => {
                     if let Some(login_data) = &self.connection.saved_login_data {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
-                            korangar_simulation::NetworkCommand::UseItem { index, account_id: login_data.account_id },
-                        ));
+                        self.send_network(korangar_simulation::NetworkCommand::UseItem { index, account_id: login_data.account_id });
                     }
                 }
                 InputEvent::MoveItem { source, destination, item } => match (source, destination) {
                     (ItemSource::Inventory, ItemSource::Equipment { position }) => {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::RequestItemEquip { item_index: item.index, equip_position: position }));
+                        self.send_network(korangar_simulation::NetworkCommand::RequestItemEquip { item_index: item.index, equip_position: position });
                     }
                     (ItemSource::Equipment { .. }, ItemSource::Inventory) => {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::RequestItemUnequip(item.index)));
+                        self.send_network(korangar_simulation::NetworkCommand::RequestItemUnequip(item.index));
                     }
                     _ => {}
                 },
@@ -4191,9 +4207,11 @@ impl Client {
                     skill,
                 } => {
                     let send_hotkey = |tab, slot, hotkey_data| {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::SetHotkeyData {
-                            tab, slot, hotkey_data,
-                        }));
+                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(
+                            korangar_simulation::NetworkCommand::SetHotkeyData {
+                                tab, slot, hotkey_data,
+                            },
+                        ));
                     };
                     match (source, destination) {
                         (SkillSource::SkillTree, SkillSource::Hotbar { slot }) => {
@@ -4234,17 +4252,17 @@ impl Client {
                             SkillType::Passive => {}
                             SkillType::SelfCast => {
                                 if skill_id == ROLLING_CUTTER_ID {
-                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastChannelingSkill {
+                                    self.send_network(korangar_simulation::NetworkCommand::CastChannelingSkill {
                                         skill_id,
                                         skill_level,
                                         target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                    }));
+                                    });
                                 } else {
-                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastSkill {
+                                    self.send_network(korangar_simulation::NetworkCommand::CastSkill {
                                         skill_id,
                                         skill_level,
                                         target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                    }));
+                                    });
                                 }
                             }
                             SkillType::Attack => {
@@ -4266,7 +4284,7 @@ impl Client {
                     if let Some(skill) = self.client_state.follow(client_state()).hotbar.get_skill_in_slot(slot).as_ref()
                         && skill.skill_id == ROLLING_CUTTER_ID
                     {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::StopChannelingSkill(skill.skill_id)));
+                        self.send_network(korangar_simulation::NetworkCommand::StopChannelingSkill(skill.skill_id));
                     }
                 }
                 InputEvent::ResolveSkillTarget { mouse_target } => {
@@ -4276,19 +4294,19 @@ impl Client {
                             BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast } => {
                                 match mouse_target {
                                     PickerTarget::Entity(entity_id) => {
-                                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastSkill {
+                                        self.send_network(korangar_simulation::NetworkCommand::CastSkill {
                                             skill_id,
                                             skill_level,
                                             target_id: entity_id,
-                                        }));
+                                        });
                                     }
                                     _ if fallback_self_cast => {
                                         let self_id = self.client_state.follow(this_entity().manually_asserted()).get_entity_id();
-                                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastSkill {
+                                        self.send_network(korangar_simulation::NetworkCommand::CastSkill {
                                             skill_id,
                                             skill_level,
                                             target_id: self_id,
-                                        }));
+                                        });
                                     }
                                     _ => {
                                         // No valid target, keep targeting active.
@@ -4298,11 +4316,11 @@ impl Client {
                             }
                             BufferedAction::SkillTargetGround { skill_id, skill_level } => {
                                 if let PickerTarget::Tile { x, y } = mouse_target {
-                                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CastGroundSkill {
+                                    self.send_network(korangar_simulation::NetworkCommand::CastGroundSkill {
                                         skill_id,
                                         skill_level,
                                         target_position: TilePosition { x, y },
-                                    }));
+                                    });
                                 } else {
                                     // No valid target, keep targeting active.
                                     self.client_state.follow_mut(client_state()).buffered_action = Some(action);
@@ -4324,25 +4342,25 @@ impl Client {
                         #[cfg(feature = "debug")]
                         print_debug!("[{}] friend name {} is too long", "error".red(), character_name.magenta());
                     } else {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::AddFriend(character_name)));
+                        self.send_network(korangar_simulation::NetworkCommand::AddFriend(character_name));
                     }
                 }
                 InputEvent::RemoveFriend { account_id, character_id } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::RemoveFriend { account_id, character_id }));
+                    self.send_network(korangar_simulation::NetworkCommand::RemoveFriend { account_id, character_id });
                 }
                 InputEvent::RejectFriendRequest { account_id, character_id } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::RejectFriendRequest { account_id, character_id }));
+                    self.send_network(korangar_simulation::NetworkCommand::RejectFriendRequest { account_id, character_id });
                     self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::FriendRequest));
                 }
                 InputEvent::AcceptFriendRequest { account_id, character_id } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::AcceptFriendRequest { account_id, character_id }));
+                    self.send_network(korangar_simulation::NetworkCommand::AcceptFriendRequest { account_id, character_id });
                     self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::FriendRequest));
                 }
                 InputEvent::BuyItems { items } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::PurchaseItems(items)));
+                    self.send_network(korangar_simulation::NetworkCommand::PurchaseItems(items));
                 }
                 InputEvent::CloseShop => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::CloseShop));
+                    self.send_network(korangar_simulation::NetworkCommand::CloseShop);
 
                     self.client_state.follow_mut(client_state()).clear_shop_carts();
 
@@ -4352,14 +4370,14 @@ impl Client {
                     self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
                 }
                 InputEvent::BuyOrSell { shop_id, buy_or_sell } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::SelectBuyOrSell { shop_id, buy_or_sell }));
+                    self.send_network(korangar_simulation::NetworkCommand::SelectBuyOrSell { shop_id, buy_or_sell });
                     self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyOrSell));
                 }
                 InputEvent::SellItems { items } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::SellItems(items)));
+                    self.send_network(korangar_simulation::NetworkCommand::SellItems(items));
                 }
                 InputEvent::StatUp { stat_type } => {
-                    self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::RequestStatUp(stat_type)));
+                    self.send_network(korangar_simulation::NetworkCommand::RequestStatUp(stat_type));
                 }
                 InputEvent::DistributePointsForSkill { skill_id } => {
                     if let Some(available_skill_points) = self.client_state.try_follow(this_player().skill_points()).copied() {
@@ -4410,7 +4428,7 @@ impl Client {
                 }
                 InputEvent::LevelUpSkills { skill_ids } => {
                     for skill_id in skill_ids {
-                        self.sim_thread.send(korangar_simulation::SimThreadCommand::Network(korangar_simulation::NetworkCommand::LevelUpSkill(skill_id)));
+                        self.send_network(korangar_simulation::NetworkCommand::LevelUpSkill(skill_id));
                     }
                 }
                 #[cfg(feature = "debug")]

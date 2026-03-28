@@ -140,6 +140,7 @@ impl SimOrchestrator {
                 {
                     let mut shared = self.shared_game_state.write().unwrap();
                     shared.entity_states = result.entity_states;
+                    shared.entity_states_generation += 1;
                     shared.ready = result.ready;
                     shared.tick = state.current_tick.0;
                     shared.buffered_target = result.buffered_target;
