@@ -4667,10 +4667,13 @@ impl Client {
 
     fn process_input_event(&mut self, event: InputEvent, event_loop: &ActiveEventLoop, client_tick: ClientTick, _input_report: &InputReport, delta_time: f64) {
             match event {
-                // Camera actions
-                InputEvent::ZoomCamera { .. } | InputEvent::RotateCamera { .. } | InputEvent::ResetCameraRotation => {
+                // Camera actions (player)
+                InputEvent::ZoomCamera { .. }
+                | InputEvent::RotateCamera { .. }
+                | InputEvent::ResetCameraRotation => {
                     self.handle_camera_action(event, delta_time);
                 }
+                // Camera actions (debug)
                 #[cfg(feature = "debug")]
                 InputEvent::CameraLookAround { .. }
                 | InputEvent::CameraMoveForward
