@@ -16,10 +16,10 @@ impl SimulationState {
         self.buffered_action = None;
         self.collision_data = None;
         self.ground_items.clear();
-        // Clear shared ground items so the main thread removes rendering objects.
-        let mut shared = self.shared_state.write().unwrap();
-        shared.ground_items.clear();
-        shared.ground_items_generation += 1;
+        // Clear shared ground items. No generation bump needed — the main
+        // thread's generation counter is reset on map transitions via
+        // SharedStateGenerations::reset(), which forces a full re-sync.
+        self.shared_state.write().unwrap().ground_items.clear();
     }
 
     /// Process a single map network event. Updates simulation state,
