@@ -263,6 +263,7 @@ struct SharedStateGenerations {
     hotbar: u64,
     dialog: u64,
     shop: u64,
+    ground_items: u64,
     lobby: u64,
     chat_count: usize,
 }
@@ -279,6 +280,7 @@ impl SharedStateGenerations {
             hotbar: 0,
             dialog: 0,
             shop: 0,
+            ground_items: 0,
             lobby: 0,
             chat_count: 0,
         }
@@ -316,6 +318,8 @@ struct SharedStateSnapshot {
     dialog_generation: u64,
     shop: Option<korangar_simulation::SharedShopState>,
     shop_generation: u64,
+    ground_items: Option<Vec<korangar_simulation::SharedGroundItem>>,
+    ground_items_generation: u64,
     client_tick_sync: Option<(ClientTick, std::time::Instant)>,
     pending_map_change: Option<korangar_simulation::PendingMapChange>,
     player_resurrected: bool,
@@ -2700,6 +2704,12 @@ impl Client {
         } else {
             None
         };
+        let ground_items_generation = sim_state.ground_items_generation;
+        let ground_items = if ground_items_generation != self.generations.ground_items {
+            Some(sim_state.ground_items.clone())
+        } else {
+            None
+        };
         let client_tick_sync = sim_state.client_tick_sync.take();
         let pending_map_change = sim_state.pending_map_change.take();
         let player_resurrected = std::mem::take(&mut sim_state.player_resurrected);
@@ -2731,6 +2741,8 @@ impl Client {
             dialog_generation,
             shop,
             shop_generation,
+            ground_items,
+            ground_items_generation,
             client_tick_sync,
             pending_map_change,
             player_resurrected,
@@ -2952,6 +2964,50 @@ impl Client {
                 },
             }
             self.generations.shop = snapshot.shop_generation;
+        }
+
+        // Ground items -- reactive sync from shared state.
+        if let Some(shared_ground_items) = snapshot.ground_items {
+            let client = self.client_state.follow_mut(client_state());
+
+            // Remove rendering items that no longer exist in shared state.
+            let shared_ids: std::collections::HashSet<_> = shared_ground_items.iter().map(|i| i.entity_id).collect();
+            for item in client.ground_items.iter_mut() {
+                if !shared_ids.contains(&item.get_entity_id()) {
+                    item.fade_out(client_tick);
+                }
+            }
+
+            // Add new items that don't have rendering objects yet.
+            let existing_ids: std::collections::HashSet<_> = client.ground_items.iter().map(|i| i.get_entity_id()).collect();
+            for shared_item in &shared_ground_items {
+                if !existing_ids.contains(&shared_item.entity_id) {
+                    if let Some(collision) = self.map_collision_data.as_ref() {
+                        if let Some(mut ground_item) = GroundItem::new(
+                            |pos| collision.get_world_position(pos),
+                            shared_item.item_id,
+                            shared_item.entity_id,
+                            shared_item.is_identified,
+                            shared_item.quantity,
+                            shared_item.position,
+                            shared_item.x_offset,
+                            shared_item.y_offset,
+                            client_tick,
+                        ) {
+                            let entity_part_files = ground_item.get_entity_part_files(&self.library);
+                            if let Some(animation_data) = self
+                                .async_loader
+                                .request_animation_data_load(shared_item.entity_id, EntityType::Npc, entity_part_files)
+                            {
+                                ground_item.set_animation_data(animation_data);
+                            }
+                            client.ground_items.push(ground_item);
+                        }
+                    }
+                }
+            }
+
+            self.generations.ground_items = snapshot.ground_items_generation;
         }
 
         // Client tick sync -- apply from shared state.
@@ -3804,52 +3860,6 @@ impl Client {
             use korangar_simulation::SimEvent;
 
             match effect {
-                SimEvent::AddGroundItem {
-                    entity_id,
-                    item_id,
-                    is_identified,
-                    quantity,
-                    position,
-                    x_offset,
-                    y_offset,
-                } => {
-                    if let Some(collision) = self.map_collision_data.as_ref()
-                        && let Some(mut ground_item) = GroundItem::new(
-                            |pos| collision.get_world_position(pos),
-                            item_id,
-                            entity_id,
-                            is_identified,
-                            quantity,
-                            position,
-                            x_offset,
-                            y_offset,
-                            client_tick,
-                        )
-                    {
-                        let client = self.client_state.follow_mut(client_state()); let ground_items = &mut client.ground_items;
-                        let entity_part_files = ground_item.get_entity_part_files(&self.library);
-
-                        if let Some(animation_data) = self
-                            .async_loader
-                            // TODO: Technically Npc is not correct here. We could add an item
-                            // variant or refactor this fuction to take an optional entity
-                            // type.
-                            .request_animation_data_load(entity_id, EntityType::Npc, entity_part_files)
-                        {
-                            ground_item.set_animation_data(animation_data);
-                        }
-
-                        ground_items.push(ground_item);
-                    } else {
-                        #[cfg(feature = "debug")]
-                        print_debug!("[{}] failed to spawn item", "error".red());
-                    }
-                }
-                SimEvent::RemoveGroundItem { entity_id } => {
-                    self.client_state
-                        .follow_mut(client_state())
-                        .remove_ground_item(entity_id, client_tick);
-                }
                 SimEvent::DamageEffect {
                     source_entity_id,
                     destination_entity_id,

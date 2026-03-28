@@ -7,20 +7,6 @@ use ragnarok_packets::{EntityId, ItemId, QuestEffectPacket, TilePosition, UnitId
 /// shop) lives in SharedGameState instead.
 #[derive(Debug)]
 pub enum SimEvent {
-    // ── Ground items (rendering) ─────────────────────────────
-    AddGroundItem {
-        entity_id: EntityId,
-        item_id: ItemId,
-        is_identified: bool,
-        quantity: u16,
-        position: TilePosition,
-        x_offset: u8,
-        y_offset: u8,
-    },
-    RemoveGroundItem {
-        entity_id: EntityId,
-    },
-
     // ── Damage / heal particles ──────────────────────────────
     DamageEffect {
         source_entity_id: EntityId,

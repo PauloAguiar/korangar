@@ -2799,15 +2799,17 @@ mod sim_state_tests {
         assert!(state.shared_state.read().unwrap().inventory_generation > 0);
     }
 
-    // ── AddGroundItem is stored and forwarded ──
+    // ── AddGroundItem stored in sim + shared state ──
 
     #[test]
-    fn map_add_ground_item_stored_and_forwarded() {
+    fn map_add_ground_item_stored_in_shared_state() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        let result = state.tick(vec![], vec![NetworkEvent::AddGroundItem {
+        let gen_before = state.shared_state.read().unwrap().ground_items_generation;
+
+        state.tick(vec![], vec![NetworkEvent::AddGroundItem {
             entity_id: EntityId(77),
             item_id: ragnarok_packets::ItemId(501),
             is_identified: true,
@@ -2817,15 +2819,20 @@ mod sim_state_tests {
             y_offset: 0,
         }], &mut net);
 
+        // Sim thread's internal map.
         assert!(state.ground_items.contains_key(&EntityId(77)));
-        assert_eq!(*state.ground_items.get(&EntityId(77)).unwrap(), TilePosition { x: 3, y: 3 });
-        assert!(result.sim_events.iter().any(|e| matches!(e, crate::SimEvent::AddGroundItem { .. })));
+        // Shared state for main thread.
+        let shared = state.shared_state.read().unwrap();
+        assert_eq!(shared.ground_items.len(), 1);
+        assert_eq!(shared.ground_items[0].entity_id, EntityId(77));
+        assert_eq!(shared.ground_items[0].item_id, ragnarok_packets::ItemId(501));
+        assert!(shared.ground_items_generation > gen_before);
     }
 
-    // ── RemoveGroundItem is forwarded ──
+    // ── RemoveGroundItem removes from shared state ──
 
     #[test]
-    fn map_remove_ground_item_is_forwarded() {
+    fn map_remove_ground_item_removes_from_shared_state() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -2840,12 +2847,12 @@ mod sim_state_tests {
             y_offset: 0,
         }], &mut net);
 
-        let result = state.tick(vec![], vec![NetworkEvent::RemoveGroundItem {
+        state.tick(vec![], vec![NetworkEvent::RemoveGroundItem {
             entity_id: EntityId(77),
         }], &mut net);
 
         assert!(!state.ground_items.contains_key(&EntityId(77)));
-        assert!(result.sim_events.iter().any(|e| matches!(e, crate::SimEvent::RemoveGroundItem { .. })));
+        assert!(state.shared_state.read().unwrap().ground_items.is_empty());
     }
 
     // ── RemoveEntity marks entity as disappearing ──

@@ -120,6 +120,20 @@ pub struct SharedStatusEffect {
     pub started: Instant,
 }
 
+// ── Ground items ────────────────────────────────────────
+
+/// A ground item visible on the map.
+#[derive(Debug, Clone)]
+pub struct SharedGroundItem {
+    pub entity_id: EntityId,
+    pub item_id: ragnarok_packets::ItemId,
+    pub is_identified: bool,
+    pub quantity: u16,
+    pub position: TilePosition,
+    pub x_offset: u8,
+    pub y_offset: u8,
+}
+
 // ── Map change data ──────────────────────────────────────
 
 /// Pending map change from the sim thread (replaces ChangeMap SimEvent).
@@ -137,6 +151,8 @@ pub struct SharedGameState {
     // ── Simulation output ──────────────────────────────────
     pub entity_states: Vec<SimEntityState>,
     pub entity_states_generation: u64,
+    pub ground_items: Vec<SharedGroundItem>,
+    pub ground_items_generation: u64,
     pub ready: bool,
     pub tick: u32,
     pub buffered_target: Option<EntityId>,
@@ -211,6 +227,8 @@ impl Default for SharedGameState {
         Self {
             entity_states: Vec::new(),
             entity_states_generation: 0,
+            ground_items: Vec::new(),
+            ground_items_generation: 0,
             ready: false,
             tick: 0,
             buffered_target: None,

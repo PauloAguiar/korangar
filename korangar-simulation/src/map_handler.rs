@@ -16,6 +16,10 @@ impl SimulationState {
         self.buffered_action = None;
         self.collision_data = None;
         self.ground_items.clear();
+        // Clear shared ground items so the main thread removes rendering objects.
+        let mut shared = self.shared_state.write().unwrap();
+        shared.ground_items.clear();
+        shared.ground_items_generation += 1;
     }
 
     /// Process a single map network event. Updates simulation state,
@@ -451,7 +455,11 @@ impl SimulationState {
             }
             NetworkEvent::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset } => {
                 self.ground_items.insert(entity_id, position);
-                sim_events.push(SimEvent::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset });
+                let mut shared = self.shared_state.write().unwrap();
+                shared.ground_items.push(crate::shared_state::SharedGroundItem {
+                    entity_id, item_id, is_identified, quantity, position, x_offset, y_offset,
+                });
+                shared.ground_items_generation += 1;
                 return;
             }
             NetworkEvent::RemoveGroundItem { entity_id } => {
@@ -461,7 +469,9 @@ impl SimulationState {
                         self.buffered_action = None;
                     }
                 }
-                sim_events.push(SimEvent::RemoveGroundItem { entity_id });
+                let mut shared = self.shared_state.write().unwrap();
+                shared.ground_items.retain(|i| i.entity_id != entity_id);
+                shared.ground_items_generation += 1;
                 return;
             }
             NetworkEvent::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical } => {
