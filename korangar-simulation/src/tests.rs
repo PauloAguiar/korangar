@@ -617,7 +617,7 @@ mod sim_state_tests {
             x_offset: 0,
             y_offset: 0,
         }], &mut net);
-        assert!(state.ground_items.contains_key(&EntityId(99)));
+        assert!(state.ground_items.iter().any(|i| i.entity_id == EntityId(99)));
 
         // Start moving toward item with buffered pickup.
         state.tick(
@@ -628,7 +628,7 @@ mod sim_state_tests {
 
         // Someone else picks up the item before we arrive.
         state.tick(vec![], vec![NetworkEvent::RemoveGroundItem { entity_id: EntityId(99) }], &mut net);
-        assert!(!state.ground_items.contains_key(&EntityId(99)));
+        assert!(!state.ground_items.iter().any(|i| i.entity_id == EntityId(99)));
 
         // Player arrives -- buffered pickup should NOT fire (item gone).
         state.set_tick(ragnarok_packets::ClientTick(10000));
@@ -2093,7 +2093,7 @@ mod sim_state_tests {
         state.set_tick(ragnarok_packets::ClientTick(1000));
 
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        state.ground_items.insert(EntityId(99), TilePosition { x: 2, y: 2 });
+        state.ground_items.push(crate::shared_state::SharedGroundItem { entity_id: EntityId(99), item_id: ragnarok_packets::ItemId(0), is_identified: false, quantity: 1, position: TilePosition { x: 2, y: 2 }, x_offset: 0, y_offset: 0 });
         state.buffered_action = Some(BufferedAction::AttackEntity { entity_id: EntityId(42) });
 
         let result = state.tick(vec![], vec![NetworkEvent::MapServerDisconnected {
@@ -2223,7 +2223,7 @@ mod sim_state_tests {
 
         // Add entity and ground item first.
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        state.ground_items.insert(EntityId(99), TilePosition { x: 2, y: 2 });
+        state.ground_items.push(crate::shared_state::SharedGroundItem { entity_id: EntityId(99), item_id: ragnarok_packets::ItemId(0), is_identified: false, quantity: 1, position: TilePosition { x: 2, y: 2 }, x_offset: 0, y_offset: 0 });
 
         let result = state.tick(vec![], vec![NetworkEvent::EntityPickUpItem {
             entity_id: EntityId(42),
@@ -2359,7 +2359,7 @@ mod sim_state_tests {
         state.tick(vec![], vec![NetworkEvent::RemoveGroundItem { entity_id: EntityId(99) }], &mut net);
 
         assert!(state.buffered_action.is_none());
-        assert!(!state.ground_items.contains_key(&EntityId(99)));
+        assert!(!state.ground_items.iter().any(|i| i.entity_id == EntityId(99)));
     }
 
     // ── RemoveGroundItem does NOT clear buffered PickUpItem for different entity ──
@@ -2802,12 +2802,10 @@ mod sim_state_tests {
     // ── AddGroundItem stored in sim + shared state ──
 
     #[test]
-    fn map_add_ground_item_stored_in_shared_state() {
+    fn map_add_ground_item_stored_on_sim_thread() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
-
-        let gen_before = state.shared_state.read().unwrap().ground_items_generation;
 
         state.tick(vec![], vec![NetworkEvent::AddGroundItem {
             entity_id: EntityId(77),
@@ -2819,20 +2817,16 @@ mod sim_state_tests {
             y_offset: 0,
         }], &mut net);
 
-        // Sim thread's internal map.
-        assert!(state.ground_items.contains_key(&EntityId(77)));
-        // Shared state for main thread.
-        let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.ground_items.len(), 1);
-        assert_eq!(shared.ground_items[0].entity_id, EntityId(77));
-        assert_eq!(shared.ground_items[0].item_id, ragnarok_packets::ItemId(501));
-        assert!(shared.ground_items_generation > gen_before);
+        assert_eq!(state.ground_items.len(), 1);
+        assert_eq!(state.ground_items[0].entity_id, EntityId(77));
+        assert_eq!(state.ground_items[0].item_id, ragnarok_packets::ItemId(501));
+        assert_eq!(state.ground_items[0].position, TilePosition { x: 3, y: 3 });
     }
 
-    // ── RemoveGroundItem removes from shared state ──
+    // ── RemoveGroundItem removes from sim state ──
 
     #[test]
-    fn map_remove_ground_item_removes_from_shared_state() {
+    fn map_remove_ground_item_removes_from_sim_state() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -2851,8 +2845,7 @@ mod sim_state_tests {
             entity_id: EntityId(77),
         }], &mut net);
 
-        assert!(!state.ground_items.contains_key(&EntityId(77)));
-        assert!(state.shared_state.read().unwrap().ground_items.is_empty());
+        assert!(state.ground_items.is_empty());
     }
 
     // ── RemoveEntity marks entity as disappearing ──
@@ -4252,7 +4245,7 @@ mod sim_state_tests {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
-        state.ground_items.insert(EntityId(99), TilePosition { x: 2, y: 2 });
+        state.ground_items.push(crate::shared_state::SharedGroundItem { entity_id: EntityId(99), item_id: ragnarok_packets::ItemId(0), is_identified: false, quantity: 1, position: TilePosition { x: 2, y: 2 }, x_offset: 0, y_offset: 0 });
 
         // No player entity → noop.
         state.tick(vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }], vec![], &mut net);
@@ -4265,7 +4258,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
         // No collision data.
         state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
-        state.ground_items.insert(EntityId(99), TilePosition { x: 2, y: 2 });
+        state.ground_items.push(crate::shared_state::SharedGroundItem { entity_id: EntityId(99), item_id: ragnarok_packets::ItemId(0), is_identified: false, quantity: 1, position: TilePosition { x: 2, y: 2 }, x_offset: 0, y_offset: 0 });
 
         state.tick(vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }], vec![], &mut net);
         assert!(net.commands.is_empty());

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use korangar_networking::NetworkEvent;
@@ -42,7 +41,7 @@ pub struct SimulationState {
     pub(crate) buffered_action: Option<BufferedAction>,
     pub(crate) auto_attack: bool,
     pub(crate) path_finder: PathFinder,
-    pub(crate) ground_items: HashMap<EntityId, TilePosition>,
+    pub(crate) ground_items: Vec<crate::shared_state::SharedGroundItem>,
     pub(crate) game_timer: GameTimer,
     /// Set when LoggedOut is received. The orchestrator uses this to
     /// transition to Lobby and reconnect to character server.
@@ -61,7 +60,7 @@ impl SimulationState {
             buffered_action: None,
             auto_attack: false,
             path_finder: PathFinder::default(),
-            ground_items: HashMap::new(),
+            ground_items: Vec::new(),
             game_timer: GameTimer::new(),
             logged_out: false,
             shared_state,
@@ -133,10 +132,11 @@ impl SimulationState {
                     self.auto_attack = enabled;
                 }
                 SimThreadCommand::PickUpItemRequest { entity_id } => {
-                    if let (Some(cd), Some(player), Some(&item_pos)) = (
+                    let item_pos = self.ground_items.iter().find(|i| i.entity_id == entity_id).map(|i| i.position);
+                    if let (Some(cd), Some(player), Some(item_pos)) = (
                         self.collision_data.as_ref(),
                         self.entities.first(),
-                        self.ground_items.get(&entity_id),
+                        item_pos,
                     ) {
                         let player_pos = player.tile_position;
                         let pickup_range = ragnarok_packets::AttackRange(1);
@@ -218,7 +218,7 @@ impl SimulationState {
                             }
                         }
                         BufferedAction::PickUpItem { entity_id } => {
-                            if self.ground_items.contains_key(&entity_id) {
+                            if self.ground_items.iter().any(|i| i.entity_id == entity_id) {
                                 net.send(NetworkCommand::PickUpItem(entity_id));
                             }
                         }

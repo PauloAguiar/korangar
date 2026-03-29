@@ -16,10 +16,6 @@ impl SimulationState {
         self.buffered_action = None;
         self.collision_data = None;
         self.ground_items.clear();
-        // Clear shared ground items. No generation bump needed — the main
-        // thread's generation counter is reset on map transitions via
-        // SharedStateGenerations::reset(), which forces a full re-sync.
-        self.shared_state.write().unwrap().ground_items.clear();
     }
 
     /// Process a single map network event. Updates simulation state,
@@ -447,31 +443,25 @@ impl SimulationState {
             NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
                 // Store the item's tile position on the entity for pickup animation.
                 if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
-                    if let Some(&item_pos) = self.ground_items.get(&item_entity_id) {
+                    if let Some(item_pos) = self.ground_items.iter().find(|i| i.entity_id == item_entity_id).map(|i| i.position) {
                         entity.picking_up_item = Some(item_pos);
                     }
                 }
                 return;
             }
             NetworkEvent::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset } => {
-                self.ground_items.insert(entity_id, position);
-                let mut shared = self.shared_state.write().unwrap();
-                shared.ground_items.push(crate::shared_state::SharedGroundItem {
+                self.ground_items.push(crate::shared_state::SharedGroundItem {
                     entity_id, item_id, is_identified, quantity, position, x_offset, y_offset,
                 });
-                shared.ground_items_generation += 1;
                 return;
             }
             NetworkEvent::RemoveGroundItem { entity_id } => {
-                self.ground_items.remove(&entity_id);
+                self.ground_items.retain(|i| i.entity_id != entity_id);
                 if let Some(BufferedAction::PickUpItem { entity_id: id }) = &self.buffered_action {
                     if *id == entity_id {
                         self.buffered_action = None;
                     }
                 }
-                let mut shared = self.shared_state.write().unwrap();
-                shared.ground_items.retain(|i| i.entity_id != entity_id);
-                shared.ground_items_generation += 1;
                 return;
             }
             NetworkEvent::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical } => {
