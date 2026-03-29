@@ -1,30 +1,25 @@
-use korangar_components::skill_box;
 use korangar_interface::window::{CustomWindow, Window};
-use korangar_simulation::HotbarSlot;
-use rust_state::{ArrayLookupExt, OptionExt, Path};
+use rust_state::Path;
 
-use crate::interface::resource::SkillSource;
 use crate::interface::windows::WindowClass;
+use crate::state::hotbar::HotbarSlotContent;
 use crate::state::localization::LocalizationPathExt;
-use crate::state::skills::{LearnableSkill, LearnedSkill, LearnedSkillPath};
 use crate::state::theme::InterfaceThemeType;
 use crate::state::{ClientState, ClientStatePathExt, client_state};
 
-pub struct HotbarWindow<A, B, const N: usize> {
+pub struct HotbarWindow<A, const N: usize> {
     hotbar_path: A,
-    skills_path: B,
 }
 
-impl<A, B, const N: usize> HotbarWindow<A, B, N> {
-    pub fn new(hotbar_path: A, skills_path: B) -> Self {
-        Self { hotbar_path, skills_path }
+impl<A, const N: usize> HotbarWindow<A, N> {
+    pub fn new(hotbar_path: A) -> Self {
+        Self { hotbar_path }
     }
 }
 
-impl<A, B, const N: usize> CustomWindow<ClientState> for HotbarWindow<A, B, N>
+impl<A, const N: usize> CustomWindow<ClientState> for HotbarWindow<A, N>
 where
-    A: Path<ClientState, [Option<LearnableSkill>; N]>,
-    B: Path<ClientState, Vec<LearnedSkill>>,
+    A: Path<ClientState, [Option<HotbarSlotContent>; N]>,
 {
     fn window_class() -> Option<WindowClass> {
         Some(WindowClass::Hotbar)
@@ -40,14 +35,13 @@ where
             elements: (
                 split! {
                     gaps: theme().window().gaps(),
-                    children: std::array::from_fn::<_, N, _>(|slot| {
-                        let learnable_skill_path = self.hotbar_path.array_index(slot).unwrapped();
-                        let learned_skill_path = LearnedSkillPath::new(learnable_skill_path, self.skills_path);
-
-                        skill_box! {
-                            learnable_skill_path,
-                            learned_skill_path,
-                            source: SkillSource::Hotbar { slot: HotbarSlot(slot as u16) },
+                    children: std::array::from_fn::<_, N, _>(|_slot| {
+                        // TODO: Render skill_box for Skill variants and item display for Item
+                        // variants. Currently showing empty placeholders because the skill_box
+                        // component requires a LearnableSkill path, which does not match the
+                        // HotbarSlotContent enum. A new hotbar_slot_box component is needed.
+                        text! {
+                            text: "",
                         }
                     }),
                 },

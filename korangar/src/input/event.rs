@@ -171,9 +171,9 @@ pub enum InputEvent {
         /// Skill to move.
         skill: LearnableSkill,
     },
-    /// Cast a skill.
-    CastSkill {
-        /// Slot of the hotbar that the skill is bound to.
+    /// Activate a hotbar slot (skill or item).
+    ActivateHotbarSlot {
+        /// Slot of the hotbar to activate.
         slot: HotbarSlot,
     },
     /// Stop a skill.

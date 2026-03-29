@@ -234,16 +234,16 @@ pub enum BindingAction {
     ToggleAudioSettingsWindow,
     ToggleShowInterface,
     CloseTopWindow,
-    CastSkillSlot0,
-    CastSkillSlot1,
-    CastSkillSlot2,
-    CastSkillSlot3,
-    CastSkillSlot4,
-    CastSkillSlot5,
-    CastSkillSlot6,
-    CastSkillSlot7,
-    CastSkillSlot8,
-    CastSkillSlot9,
+    ActivateHotbarSlot0,
+    ActivateHotbarSlot1,
+    ActivateHotbarSlot2,
+    ActivateHotbarSlot3,
+    ActivateHotbarSlot4,
+    ActivateHotbarSlot5,
+    ActivateHotbarSlot6,
+    ActivateHotbarSlot7,
+    ActivateHotbarSlot8,
+    ActivateHotbarSlot9,
     #[cfg(feature = "debug")]
     ToggleMapsWindow,
     #[cfg(feature = "debug")]
@@ -288,16 +288,16 @@ impl BindingAction {
             Self::ToggleAudioSettingsWindow => InputEvent::ToggleAudioSettingsWindow,
             Self::ToggleShowInterface => InputEvent::ToggleShowInterface,
             Self::CloseTopWindow => InputEvent::CloseTopWindow,
-            Self::CastSkillSlot0 => InputEvent::CastSkill { slot: HotbarSlot(0) },
-            Self::CastSkillSlot1 => InputEvent::CastSkill { slot: HotbarSlot(1) },
-            Self::CastSkillSlot2 => InputEvent::CastSkill { slot: HotbarSlot(2) },
-            Self::CastSkillSlot3 => InputEvent::CastSkill { slot: HotbarSlot(3) },
-            Self::CastSkillSlot4 => InputEvent::CastSkill { slot: HotbarSlot(4) },
-            Self::CastSkillSlot5 => InputEvent::CastSkill { slot: HotbarSlot(5) },
-            Self::CastSkillSlot6 => InputEvent::CastSkill { slot: HotbarSlot(6) },
-            Self::CastSkillSlot7 => InputEvent::CastSkill { slot: HotbarSlot(7) },
-            Self::CastSkillSlot8 => InputEvent::CastSkill { slot: HotbarSlot(8) },
-            Self::CastSkillSlot9 => InputEvent::CastSkill { slot: HotbarSlot(9) },
+            Self::ActivateHotbarSlot0 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(0) },
+            Self::ActivateHotbarSlot1 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(1) },
+            Self::ActivateHotbarSlot2 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(2) },
+            Self::ActivateHotbarSlot3 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(3) },
+            Self::ActivateHotbarSlot4 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(4) },
+            Self::ActivateHotbarSlot5 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(5) },
+            Self::ActivateHotbarSlot6 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(6) },
+            Self::ActivateHotbarSlot7 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(7) },
+            Self::ActivateHotbarSlot8 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(8) },
+            Self::ActivateHotbarSlot9 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(9) },
             #[cfg(feature = "debug")]
             Self::ToggleMapsWindow => InputEvent::ToggleMapsWindow,
             #[cfg(feature = "debug")]
@@ -331,16 +331,16 @@ impl BindingAction {
     /// any.
     pub fn to_release_event(self) -> Option<InputEvent> {
         match self {
-            Self::CastSkillSlot0 => Some(InputEvent::StopSkill { slot: HotbarSlot(0) }),
-            Self::CastSkillSlot1 => Some(InputEvent::StopSkill { slot: HotbarSlot(1) }),
-            Self::CastSkillSlot2 => Some(InputEvent::StopSkill { slot: HotbarSlot(2) }),
-            Self::CastSkillSlot3 => Some(InputEvent::StopSkill { slot: HotbarSlot(3) }),
-            Self::CastSkillSlot4 => Some(InputEvent::StopSkill { slot: HotbarSlot(4) }),
-            Self::CastSkillSlot5 => Some(InputEvent::StopSkill { slot: HotbarSlot(5) }),
-            Self::CastSkillSlot6 => Some(InputEvent::StopSkill { slot: HotbarSlot(6) }),
-            Self::CastSkillSlot7 => Some(InputEvent::StopSkill { slot: HotbarSlot(7) }),
-            Self::CastSkillSlot8 => Some(InputEvent::StopSkill { slot: HotbarSlot(8) }),
-            Self::CastSkillSlot9 => Some(InputEvent::StopSkill { slot: HotbarSlot(9) }),
+            Self::ActivateHotbarSlot0 => Some(InputEvent::StopSkill { slot: HotbarSlot(0) }),
+            Self::ActivateHotbarSlot1 => Some(InputEvent::StopSkill { slot: HotbarSlot(1) }),
+            Self::ActivateHotbarSlot2 => Some(InputEvent::StopSkill { slot: HotbarSlot(2) }),
+            Self::ActivateHotbarSlot3 => Some(InputEvent::StopSkill { slot: HotbarSlot(3) }),
+            Self::ActivateHotbarSlot4 => Some(InputEvent::StopSkill { slot: HotbarSlot(4) }),
+            Self::ActivateHotbarSlot5 => Some(InputEvent::StopSkill { slot: HotbarSlot(5) }),
+            Self::ActivateHotbarSlot6 => Some(InputEvent::StopSkill { slot: HotbarSlot(6) }),
+            Self::ActivateHotbarSlot7 => Some(InputEvent::StopSkill { slot: HotbarSlot(7) }),
+            Self::ActivateHotbarSlot8 => Some(InputEvent::StopSkill { slot: HotbarSlot(8) }),
+            Self::ActivateHotbarSlot9 => Some(InputEvent::StopSkill { slot: HotbarSlot(9) }),
             #[cfg(feature = "debug")]
             Self::CameraAccelerate => Some(InputEvent::CameraDecelerate),
             _ => None,
@@ -377,16 +377,16 @@ impl BindingAction {
             Self::ToggleAudioSettingsWindow => "Toggle Audio Settings",
             Self::ToggleShowInterface => "Toggle Interface Visibility",
             Self::CloseTopWindow => "Close Top Window",
-            Self::CastSkillSlot0 => "Skill Slot 1",
-            Self::CastSkillSlot1 => "Skill Slot 2",
-            Self::CastSkillSlot2 => "Skill Slot 3",
-            Self::CastSkillSlot3 => "Skill Slot 4",
-            Self::CastSkillSlot4 => "Skill Slot 5",
-            Self::CastSkillSlot5 => "Skill Slot 6",
-            Self::CastSkillSlot6 => "Skill Slot 7",
-            Self::CastSkillSlot7 => "Skill Slot 8",
-            Self::CastSkillSlot8 => "Skill Slot 9",
-            Self::CastSkillSlot9 => "Skill Slot 10",
+            Self::ActivateHotbarSlot0 => "Hotbar Slot 1",
+            Self::ActivateHotbarSlot1 => "Hotbar Slot 2",
+            Self::ActivateHotbarSlot2 => "Hotbar Slot 3",
+            Self::ActivateHotbarSlot3 => "Hotbar Slot 4",
+            Self::ActivateHotbarSlot4 => "Hotbar Slot 5",
+            Self::ActivateHotbarSlot5 => "Hotbar Slot 6",
+            Self::ActivateHotbarSlot6 => "Hotbar Slot 7",
+            Self::ActivateHotbarSlot7 => "Hotbar Slot 8",
+            Self::ActivateHotbarSlot8 => "Hotbar Slot 9",
+            Self::ActivateHotbarSlot9 => "Hotbar Slot 10",
             Self::ToggleMapsWindow => "Toggle Maps Window",
             Self::ToggleClientStateInspectorWindow => "Toggle Client Inspector",
             Self::ToggleRenderOptionsWindow => "Toggle Render Options",
@@ -419,16 +419,16 @@ impl BindingAction {
             | Self::ToggleInterfaceSettingsWindow
             | Self::ToggleGraphicsSettingsWindow
             | Self::ToggleAudioSettingsWindow => "Settings",
-            Self::CastSkillSlot0
-            | Self::CastSkillSlot1
-            | Self::CastSkillSlot2
-            | Self::CastSkillSlot3
-            | Self::CastSkillSlot4
-            | Self::CastSkillSlot5
-            | Self::CastSkillSlot6
-            | Self::CastSkillSlot7
-            | Self::CastSkillSlot8
-            | Self::CastSkillSlot9 => "Skill",
+            Self::ActivateHotbarSlot0
+            | Self::ActivateHotbarSlot1
+            | Self::ActivateHotbarSlot2
+            | Self::ActivateHotbarSlot3
+            | Self::ActivateHotbarSlot4
+            | Self::ActivateHotbarSlot5
+            | Self::ActivateHotbarSlot6
+            | Self::ActivateHotbarSlot7
+            | Self::ActivateHotbarSlot8
+            | Self::ActivateHotbarSlot9 => "Hotbar",
             Self::ToggleMapsWindow
             | Self::ToggleClientStateInspectorWindow
             | Self::ToggleRenderOptionsWindow
@@ -668,52 +668,52 @@ impl Default for KeybindingSettings {
                 // Skill hotbar (keys 1-9, 0)
                 Keybinding {
                     combo: KeyCombo::new(KeyCode::Digit1),
-                    action: BindingAction::CastSkillSlot0,
+                    action: BindingAction::ActivateHotbarSlot0,
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(KeyCode::Digit2),
-                    action: BindingAction::CastSkillSlot1,
+                    action: BindingAction::ActivateHotbarSlot1,
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(KeyCode::Digit3),
-                    action: BindingAction::CastSkillSlot2,
+                    action: BindingAction::ActivateHotbarSlot2,
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(KeyCode::Digit4),
-                    action: BindingAction::CastSkillSlot3,
+                    action: BindingAction::ActivateHotbarSlot3,
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(KeyCode::Digit5),
-                    action: BindingAction::CastSkillSlot4,
+                    action: BindingAction::ActivateHotbarSlot4,
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(KeyCode::Digit6),
-                    action: BindingAction::CastSkillSlot5,
+                    action: BindingAction::ActivateHotbarSlot5,
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(KeyCode::Digit7),
-                    action: BindingAction::CastSkillSlot6,
+                    action: BindingAction::ActivateHotbarSlot6,
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(KeyCode::Digit8),
-                    action: BindingAction::CastSkillSlot7,
+                    action: BindingAction::ActivateHotbarSlot7,
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(KeyCode::Digit9),
-                    action: BindingAction::CastSkillSlot8,
+                    action: BindingAction::ActivateHotbarSlot8,
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(KeyCode::Digit0),
-                    action: BindingAction::CastSkillSlot9,
+                    action: BindingAction::ActivateHotbarSlot9,
                     trigger: TriggerMode::PressAndRelease,
                 },
                 // Debug-only bindings

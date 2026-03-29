@@ -45,6 +45,7 @@ mod world;
 
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::net::ToSocketAddrs;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -62,7 +63,7 @@ use korangar_debug::profiling::Profiler;
 use korangar_interface::Interface;
 use korangar_interface::layout::MouseButton;
 use korangar_simulation::{
-    HotkeyState, MessageColor, SellItem, SupportedPacketVersion,
+    HotkeyState, HotkeyType, ItemId, MessageColor, SellItem, SupportedPacketVersion,
 };
 #[cfg(feature = "debug")]
 use networking::PacketHistory;
@@ -78,7 +79,7 @@ use settings::{
     AudioSettings, AudioSettingsPathExt, GraphicsSettingsCapabilities, GraphicsSettingsPathExt, InterfaceSettings, InterfaceSettingsPathExt,
     OutputDeviceOption, OutputDeviceOptionId,
 };
-use state::hotbar::HotbarPathExt;
+use state::hotbar::{HotbarPathExt, HotbarSlotContent};
 use state::inventory::InventoryPathExt;
 use state::localization::Localization;
 use state::skills::SkillTreePathExt;
@@ -1711,17 +1712,12 @@ impl Client {
                             entry.2 = korangar_simulation::HotkeyState::Bound(hotkey_data);
                         }
                     }
-                    HotbarCommand::UseSlot { slot, is_skill, id, .. } => {
-                        if is_skill {
-                            let input_event = crate::input::InputEvent::CastSkill {
+                    HotbarCommand::UseSlot { slot, .. } => {
+                        {
+                            let input_event = crate::input::InputEvent::ActivateHotbarSlot {
                                 slot: korangar_simulation::HotbarSlot(slot),
                             };
                             self.input_event_buffer.push(input_event);
-                        } else {
-                            let items = self.client_state.follow(client_state().inventory().items());
-                            if let Some(item) = items.iter().find(|i| i.item_id.0 == id) {
-                                self.send_command(korangar_simulation::SimThreadCommand::UseItem(item.index));
-                            }
                         }
                     }
                     HotbarCommand::ClearSlot { tab, slot } => {
@@ -2807,13 +2803,24 @@ impl Client {
                 for (index, hotkey) in hotkeys.into_iter().take(10).enumerate() {
                     match hotkey {
                         HotkeyState::Bound(hotkey) => {
-                            let skill_id = SkillId(hotkey.item_or_skill_id as u16);
+                            match hotkey.hotkey_type {
+                                HotkeyType::Skill => {
+                                    let skill_id = SkillId(hotkey.item_or_skill_id as u16);
 
-                            if let Some(mut skill) = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick) {
-                                skill.maximum_level.0 = hotkey.quantity_or_skill_level;
-                                self.client_state
-                                    .follow_mut(client_state()).hotbar
-                                    .set_slot(HotbarSlot(index as u16), skill);
+                                    if let Some(mut skill) = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick) {
+                                        skill.maximum_level.0 = hotkey.quantity_or_skill_level;
+                                        self.client_state
+                                            .follow_mut(client_state()).hotbar
+                                            .set_skill_slot(HotbarSlot(index as u16), skill);
+                                    }
+                                }
+                                HotkeyType::Item => {
+                                    let item_id = ItemId(hotkey.item_or_skill_id);
+                                    let name = self.library.get::<ItemName>(ItemNameKey { item_id, is_identified: true }).to_string();
+                                    self.client_state
+                                        .follow_mut(client_state()).hotbar
+                                        .set_item_slot(HotbarSlot(index as u16), item_id, name);
+                                }
                             }
                         }
                         HotkeyState::Unbound => self
@@ -3108,9 +3115,13 @@ impl Client {
                 }
                 (LoaderId::SkillSprite(skill_id), LoadableResource::SkillSprite { sprite }) => {
                     self.client_state
-                        .follow_mut(client_state()).hotbar.skills_mut()
+                        .follow_mut(client_state()).hotbar.slots_mut()
                         .iter_mut()
                         .filter_map(|slot| slot.as_mut())
+                        .filter_map(|content| match content {
+                            HotbarSlotContent::Skill(skill) => Some(skill),
+                            _ => None,
+                        })
                         .filter(|skill| skill.skill_id == skill_id)
                         .for_each(|skill| {
                             skill.sprite = Some(sprite.clone());
@@ -3128,9 +3139,13 @@ impl Client {
                 }
                 (LoaderId::SkillActions(skill_id), LoadableResource::SkillActions { actions }) => {
                     self.client_state
-                        .follow_mut(client_state()).hotbar.skills_mut()
+                        .follow_mut(client_state()).hotbar.slots_mut()
                         .iter_mut()
                         .filter_map(|slot| slot.as_mut())
+                        .filter_map(|content| match content {
+                            HotbarSlotContent::Skill(skill) => Some(skill),
+                            _ => None,
+                        })
                         .filter(|skill| skill.skill_id == skill_id)
                         .for_each(|skill| {
                             skill.actions = Some(actions.clone());
@@ -3659,8 +3674,7 @@ impl Client {
                 }
                 InterfaceEffect::OpenHotbarWindow => {
                     self.interface.open_window(HotbarWindow::new(
-                        client_state().hotbar().skills(),
-                        client_state().skill_tree().skills(),
+                        client_state().hotbar().slots(),
                     ));
                 }
                 InterfaceEffect::OpenRespawnWindow => {
@@ -4157,54 +4171,65 @@ impl Client {
                     _ => {}
                 }
             }
-            InputEvent::CastSkill { slot } => {
-                if let Some(learnable_skill) = self.client_state.follow(client_state()).hotbar.get_skill_in_slot(slot).as_ref()
-                    && let Some(learned_skill) =
-                        self.client_state
-                            .follow(client_state()).skill_tree.skills()
-                            .iter()
-                            .find(|learned_skill| {
-                                learned_skill.skill_id == learnable_skill.skill_id
-                                    && learned_skill.skill_level.0 >= learnable_skill.maximum_level.0
-                            })
-                {
-                    let skill_id = learnable_skill.skill_id;
-                    let skill_level = learnable_skill.maximum_level;
+            InputEvent::ActivateHotbarSlot { slot } => {
+                let slot_content = self.client_state.follow(client_state()).hotbar.get_slot(slot).clone();
+                match slot_content {
+                    Some(HotbarSlotContent::Skill(learnable_skill)) => {
+                        if let Some(learned_skill) =
+                            self.client_state
+                                .follow(client_state()).skill_tree.skills()
+                                .iter()
+                                .find(|learned_skill| {
+                                    learned_skill.skill_id == learnable_skill.skill_id
+                                        && learned_skill.skill_level.0 >= learnable_skill.maximum_level.0
+                                })
+                        {
+                            let skill_id = learnable_skill.skill_id;
+                            let skill_level = learnable_skill.maximum_level;
 
-                    match learned_skill.skill_type {
-                        SkillType::Passive => {}
-                        SkillType::SelfCast => {
-                            if skill_id == ROLLING_CUTTER_ID {
-                                self.send_command(korangar_simulation::SimThreadCommand::CastChannelingSkill {
-                                    skill_id,
-                                    skill_level,
-                                    target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                });
-                            } else {
-                                self.send_command(korangar_simulation::SimThreadCommand::CastSkill {
-                                    skill_id,
-                                    skill_level,
-                                    target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                });
+                            match learned_skill.skill_type {
+                                SkillType::Passive => {}
+                                SkillType::SelfCast => {
+                                    if skill_id == ROLLING_CUTTER_ID {
+                                        self.send_command(korangar_simulation::SimThreadCommand::CastChannelingSkill {
+                                            skill_id,
+                                            skill_level,
+                                            target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
+                                        });
+                                    } else {
+                                        self.send_command(korangar_simulation::SimThreadCommand::CastSkill {
+                                            skill_id,
+                                            skill_level,
+                                            target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
+                                        });
+                                    }
+                                }
+                                SkillType::Attack => {
+                                    self.client_state.follow_mut(client_state()).buffered_action =
+                                        Some(BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast: false });
+                                }
+                                SkillType::Support => {
+                                    self.client_state.follow_mut(client_state()).buffered_action =
+                                        Some(BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast: true });
+                                }
+                                SkillType::Ground | SkillType::Trap => {
+                                    self.client_state.follow_mut(client_state()).buffered_action =
+                                        Some(BufferedAction::SkillTargetGround { skill_id, skill_level });
+                                }
                             }
                         }
-                        SkillType::Attack => {
-                            self.client_state.follow_mut(client_state()).buffered_action =
-                                Some(BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast: false });
-                        }
-                        SkillType::Support => {
-                            self.client_state.follow_mut(client_state()).buffered_action =
-                                Some(BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast: true });
-                        }
-                        SkillType::Ground | SkillType::Trap => {
-                            self.client_state.follow_mut(client_state()).buffered_action =
-                                Some(BufferedAction::SkillTargetGround { skill_id, skill_level });
+                    }
+                    Some(HotbarSlotContent::Item { item_id, .. }) => {
+                        let items = self.client_state.follow(client_state().inventory().items());
+                        if let Some(item) = items.iter().find(|i| i.item_id == item_id) {
+                            self.send_command(korangar_simulation::SimThreadCommand::UseItem(item.index));
                         }
                     }
+                    None => {}
                 }
             }
             InputEvent::StopSkill { slot } => {
-                if let Some(skill) = self.client_state.follow(client_state()).hotbar.get_skill_in_slot(slot).as_ref()
+                if let Some(HotbarSlotContent::Skill(skill)) = self.client_state.follow(client_state()).hotbar.get_slot(slot)
                     && skill.skill_id == ROLLING_CUTTER_ID
                 {
                     self.send_command(korangar_simulation::SimThreadCommand::StopChannelingSkill(skill.skill_id));
