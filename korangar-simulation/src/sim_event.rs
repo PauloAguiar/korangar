@@ -1,5 +1,7 @@
 use ragnarok_packets::{EntityId, ItemId, QuestEffectPacket, TilePosition, UnitId};
 
+use crate::entity_state::DisappearanceState;
+
 /// Transient visual events produced by the simulation thread.
 ///
 /// Each variant carries only the data the main thread needs to spawn
@@ -7,6 +9,16 @@ use ragnarok_packets::{EntityId, ItemId, QuestEffectPacket, TilePosition, UnitId
 /// shop) lives in SharedGameState instead.
 #[derive(Debug)]
 pub enum SimEvent {
+    // ── Entity lifecycle ─────────────────────────────────────
+    EntityDisappearing {
+        entity_id: EntityId,
+        reason: DisappearanceState,
+    },
+    EntityPickingUpItem {
+        entity_id: EntityId,
+        item_position: TilePosition,
+    },
+
     // ── Damage / heal particles ──────────────────────────────
     DamageEffect {
         source_entity_id: EntityId,

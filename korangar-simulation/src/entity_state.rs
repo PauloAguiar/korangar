@@ -56,11 +56,6 @@ pub struct SimEntityState {
     /// Health state.
     pub health_points: i64,
     pub maximum_health_points: i64,
-    /// Disappearance reason (Some if entity should fade out/die).
-    pub disappearing: Option<DisappearanceState>,
-    /// Transient: entity is picking up this item (for pickup animation).
-    /// Cleared after one frame.
-    pub picking_up_item: Option<TilePosition>,
 }
 
 /// How an entity is disappearing.
@@ -239,8 +234,6 @@ mod tests {
             details: None,
             health_points: 0,
             maximum_health_points: 0,
-            disappearing: None,
-            picking_up_item: None,
         };
 
         entity.update(&mock_get_pos, ClientTick(1000));
@@ -266,8 +259,6 @@ mod tests {
             details: None,
             health_points: 0,
             maximum_health_points: 0,
-            disappearing: None,
-            picking_up_item: None,
         };
 
         // Halfway through step (tick 200 = halfway between 100 and 300)
@@ -295,8 +286,6 @@ mod tests {
             details: None,
             health_points: 0,
             maximum_health_points: 0,
-            disappearing: None,
-            picking_up_item: None,
         };
 
         // Past end of movement
@@ -328,8 +317,6 @@ mod tests {
             details: None,
             health_points: 0,
             maximum_health_points: 0,
-            disappearing: None,
-            picking_up_item: None,
         };
 
         // Past first step, during second step

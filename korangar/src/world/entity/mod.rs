@@ -1014,8 +1014,6 @@ impl Entity {
             details: None,
             health_points: common.health_points as i64,
             maximum_health_points: common.maximum_health_points as i64,
-            disappearing: None,
-            picking_up_item: None,
         }
     }
 

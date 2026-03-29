@@ -85,8 +85,6 @@ use state::localization::Localization;
 use state::skills::SkillTreePathExt;
 use state::theme::{CursorThemePathExt, IndicatorThemePathExt, InterfaceThemePathExt, WorldThemePathExt};
 use state::{BufferedAction, ClientState, ClientStatePathExt, client_state, this_entity, this_player};
-#[cfg(feature = "debug")]
-use wgpu::{Device, TextureViewDescriptor};
 use wgpu::util::initialize_adapter_from_env_or_default;
 use wgpu::wgt::{Dx12SwapchainKind, Dx12UseFrameLatencyWaitableObject};
 use wgpu::{
@@ -119,8 +117,6 @@ use crate::state::skills::{LearnedSkill, bring_skill_to_level};
 use crate::state::theme::{InterfaceTheme, InterfaceThemeType, WorldTheme};
 use crate::state::SelectedServicePath;
 use crate::system::GameTimer;
-#[cfg(feature = "debug")]
-use korangar_debug::overlay::{DebugOverlay, MapInfo, ProfilerFrameData, RendererInfo};
 #[cfg(feature = "debug")]
 use crate::world::MarkerIdentifier;
 use crate::world::*;
@@ -414,14 +410,6 @@ struct Client {
     graphics_engine: GraphicsEngine,
     queue: Queue,
     #[cfg(feature = "debug")]
-    device: Device,
-    #[cfg(feature = "debug")]
-    debug_overlay: Option<DebugOverlay>,
-    #[cfg(feature = "debug")]
-    action_history: crate::interface::debug_overlay::ActionHistory,
-    #[cfg(feature = "debug")]
-    packet_receiver: Option<std::sync::mpsc::Receiver<korangar_debug::overlay::PacketEntry>>,
-    #[cfg(feature = "debug")]
     was_debug_camera_active: bool,
     window: Option<Arc<Window>>,
 
@@ -444,57 +432,6 @@ struct Client {
 }
 
 impl Client {
-    #[cfg(feature = "debug")]
-    fn build_packet_templates() -> Vec<korangar_debug::overlay::PacketTemplate> {
-        use korangar_debug::overlay::{PacketFieldDef, PacketFieldType, PacketTemplate};
-
-        ragnarok_packets::all_packet_metadata()
-            .map(|meta| {
-                let fields = meta
-                    .fields
-                    .iter()
-                    .map(|f| {
-                        let field_type = match f.field_type {
-                            "u8" => PacketFieldType::U8,
-                            "u16" => PacketFieldType::U16,
-                            "u32" => PacketFieldType::U32,
-                            "i8" => PacketFieldType::U8,
-                            "i16" => PacketFieldType::I16,
-                            "i32" => PacketFieldType::I32,
-                            "bool" => PacketFieldType::Bool,
-                            "String" => match f.length {
-                                Some(n) => PacketFieldType::FixedString(n),
-                                None => PacketFieldType::VarString,
-                            },
-                            // Newtype wrappers around primitives
-                            t if t.contains("u32") => PacketFieldType::U32,
-                            t if t.contains("u16") => PacketFieldType::U16,
-                            t if t.contains("u8") => PacketFieldType::U8,
-                            t if t.contains("i32") => PacketFieldType::I32,
-                            t if t.contains("i16") => PacketFieldType::I16,
-                            // Default to raw u8 for unknown types
-                            _ => PacketFieldType::U8,
-                        };
-                        PacketFieldDef {
-                            name: f.name.to_owned(),
-                            field_type,
-                        }
-                    })
-                    .collect();
-
-                let is_outgoing = ragnarok_packets::is_client_packet(meta.header).unwrap_or(false);
-
-                PacketTemplate {
-                    name: meta.name.to_owned(),
-                    header: meta.header,
-                    variable_length: meta.variable_length,
-                    is_outgoing,
-                    fields,
-                }
-            })
-            .collect()
-    }
-
     /// Send a command to the simulation thread.
     fn send_command(&self, command: korangar_simulation::SimThreadCommand) {
         self.sim_thread.send(command);
@@ -767,9 +704,7 @@ impl Client {
 
         time_phase!("initialize simulation", {
             #[cfg(feature = "debug")]
-            let (egui_packet_sender, egui_packet_receiver) = std::sync::mpsc::channel();
-            #[cfg(feature = "debug")]
-            let (packet_history, packet_history_callback) = PacketHistory::new(egui_packet_sender);
+            let (packet_history, packet_history_callback) = PacketHistory::new();
 
             let shared_game_state = korangar_simulation::new_shared_game_state();
             let shared_lobby_state = korangar_simulation::new_shared_lobby_state();
@@ -934,14 +869,6 @@ impl Client {
             active_status_effects: Vec::new(),
             graphics_engine,
             queue,
-            #[cfg(feature = "debug")]
-            device,
-            #[cfg(feature = "debug")]
-            debug_overlay: None,
-            #[cfg(feature = "debug")]
-            action_history: crate::interface::debug_overlay::ActionHistory::new(),
-            #[cfg(feature = "debug")]
-            packet_receiver: Some(egui_packet_receiver),
             #[cfg(feature = "debug")]
             was_debug_camera_active: false,
             window: None,
@@ -1150,639 +1077,7 @@ impl Client {
         // Entity positions already applied above (before network events).
 
         #[cfg(feature = "debug")]
-        let overlay_command_buffer = if let Some(overlay) = self.debug_overlay.as_mut()
-            && overlay.is_visible()
-            && let Some(window) = self.window.as_ref()
-        {
-            let frame_view = frame.texture.create_view(&TextureViewDescriptor::default());
-            let size = window.inner_size();
-            let current_fps = self.game_timer.last_frames_per_second();
-
-            let adapter_info = self.graphics_engine.get_adapter_info();
-            let surface_format = self
-                .graphics_engine
-                .get_surface_format()
-                .map_or_else(|| "N/A".to_owned(), |f| format!("{f:?}"));
-            let renderer_info = RendererInfo {
-                adapter_name: adapter_info.name,
-                backend: format!("{:?}", adapter_info.backend),
-                driver: adapter_info.driver,
-                driver_info: adapter_info.driver_info,
-                device_type: format!("{:?}", adapter_info.device_type),
-                viewport_width: size.width,
-                viewport_height: size.height,
-                surface_format,
-            };
-
-            let map_info = self.map.as_ref().map(|map| {
-                use korangar_debug::overlay::{LightSettingsInfo, WaterSettingsInfo};
-
-                let map_data = map.get_map_data();
-                let entity_count = self.client_state.follow(client_state().entities()).len();
-                let ground_item_count = self.client_state.follow(client_state().ground_items()).len();
-
-                let water_settings = map_data.water_settings.as_ref().map(|ws| WaterSettingsInfo {
-                    water_level: ws.water_level,
-                    water_type: ws.water_type,
-                    wave_height: ws.wave_height,
-                    wave_speed: ws.wave_speed,
-                    wave_pitch: ws.wave_pitch,
-                    texture_cycling_interval: ws.texture_cycling_interval,
-                });
-
-                let ls = &map_data.light_settings;
-                let light_settings = LightSettingsInfo {
-                    light_longitude: ls.light_longitude,
-                    light_latitude: ls.light_latitude,
-                    diffuse_color: ls.diffuse_color.as_ref().map(|c| [c.red, c.green, c.blue]),
-                    ambient_color: ls.ambient_color.as_ref().map(|c| [c.red, c.green, c.blue]),
-                    shadow_map_alpha: ls.shadow_map_alpha,
-                };
-
-                MapInfo {
-                    resource_name: self.current_map_name.clone(),
-                    ground_file: map_data.ground_file.clone(),
-                    gat_file: map_data.gat_file.clone(),
-                    version: format!("{}", map_data.version),
-                    object_count: map_data.resources.objects.len(),
-                    light_source_count: map_data.resources.light_sources.len(),
-                    sound_source_count: map_data.resources.sound_sources.len(),
-                    effect_source_count: map_data.resources.effect_sources.len(),
-                    entity_count,
-                    ground_item_count,
-                    water_settings,
-                    light_settings,
-                }
-            });
-
-            // Update hotbar debug data from raw hotkey state (all tabs)
-            {
-                use korangar_debug::overlay::{HotbarSlotEntry, HotbarTabData};
-                use korangar_simulation::HotkeyState;
-
-                // Collect unique tabs
-                let mut tab_ids: Vec<u16> = self.raw_hotkeys.iter().map(|(_, t, _)| *t).collect();
-                tab_ids.sort();
-                tab_ids.dedup();
-
-                for tab_id in tab_ids {
-                    let slots: Vec<HotbarSlotEntry> = self
-                        .raw_hotkeys
-                        .iter()
-                        .filter(|(_, t, _)| *t == tab_id)
-                        .map(|(slot, _, state)| match state {
-                            HotkeyState::Bound(hk) => HotbarSlotEntry {
-                                index: *slot,
-                                is_bound: true,
-                                hotkey_type: if hk.hotkey_type == korangar_simulation::HotkeyType::Skill {
-                                    "Skill".to_owned()
-                                } else {
-                                    "Item".to_owned()
-                                },
-                                id: hk.item_or_skill_id,
-                                level_or_count: hk.quantity_or_skill_level,
-                            },
-                            HotkeyState::Unbound => HotbarSlotEntry {
-                                index: *slot,
-                                is_bound: false,
-                                hotkey_type: String::new(),
-                                id: 0,
-                                level_or_count: 0,
-                            },
-                        })
-                        .collect();
-
-                    overlay.set_hotbar_tab(HotbarTabData {
-                        tab: tab_id,
-                        rotate: self.hotkey_rotates.get(&tab_id).copied().unwrap_or(0),
-                        slots,
-                    });
-                }
-            }
-
-            // Update skills debug data before the mutable borrow on client_state
-            {
-                let skills = self.client_state.follow(client_state().skill_tree().skills());
-                let entries: Vec<korangar_debug::overlay::SkillDebugEntry> = skills
-                    .iter()
-                    .map(|s| korangar_debug::overlay::SkillDebugEntry {
-                        skill_id: s.skill_id.0,
-                        name: s.skill_name.clone(),
-                        level: s.skill_level.0,
-                        skill_type: format!("{:?}", s.skill_type),
-                        sp_cost: s.spell_point_cost,
-                        attack_range: s.attack_range.0,
-                        upgradable: s.upgradable,
-                    })
-                    .collect();
-                overlay.set_skills(entries);
-            }
-
-            // Update inventory debug data before the mutable borrow on client_state
-            {
-                let items = self.client_state.follow(client_state().inventory().items());
-                let entries: Vec<korangar_debug::overlay::InventoryDebugEntry> = items
-                    .iter()
-                    .map(|item| {
-                        use korangar_simulation::InventoryItemDetails;
-
-                        let (amount, equipped, equip_slot, refinement, is_equippable) = match &item.details {
-                            InventoryItemDetails::Regular {
-                                amount,
-                                equipped_position,
-                                ..
-                            } => (*amount, format!("{equipped_position:?}"), String::new(), 0, false),
-                            InventoryItemDetails::Equippable {
-                                equipped_position,
-                                equip_position,
-                                refinement_level,
-                                ..
-                            } => (1, format!("{equipped_position:?}"), format!("{equip_position:?}"), *refinement_level, true),
-                        };
-
-                        korangar_debug::overlay::InventoryDebugEntry {
-                            index: item.index.0,
-                            item_id: item.item_id.0,
-                            name: item.metadata.name.clone(),
-                            item_type: item.item_type,
-                            amount,
-                            identified: item.is_identified(),
-                            equipped,
-                            equip_slot,
-                            refinement,
-                            slots: item.slot,
-                            is_equippable,
-                        }
-                    })
-                    .collect();
-                overlay.set_inventory(entries);
-            }
-
-            // Collect player stats for overlay
-            if let Some(player) = self.client_state.try_follow(this_player()) {
-                let common = player.get_common();
-                let mut stats_data = korangar_debug::overlay::PlayerStatsData {
-                    name: self.client_state.follow(client_state().player_name()).clone(),
-                    job_id: common.job_id.0 as u32,
-                    base_level: player.base_level as u32,
-                    job_level: player.job_level as u32,
-                    hair_id: player.hair_id as u32,
-                    map_name: self.current_map_name.clone(),
-                    tile_x: common.tile_position.x,
-                    tile_y: common.tile_position.y,
-                    direction: common.direction as u8,
-                    movement_speed: common.movement_speed as u32,
-                    hp: common.health_points as u32,
-                    max_hp: common.maximum_health_points as u32,
-                    sp: player.spell_points as u32,
-                    max_sp: player.maximum_spell_points as u32,
-                    ap: player.activity_points as u32,
-                    max_ap: player.maximum_activity_points as u32,
-                    str_base: player.strength,
-                    str_bonus: player.bonus_strength,
-                    str_cost: player.strength_stat_points_cost,
-                    agi_base: player.agility,
-                    agi_bonus: player.bonus_agility,
-                    agi_cost: player.agility_stat_points_cost,
-                    vit_base: player.vitality,
-                    vit_bonus: player.bonus_vitality,
-                    vit_cost: player.vitality_stat_points_cost,
-                    int_base: player.intelligence,
-                    int_bonus: player.bonus_intelligence,
-                    int_cost: player.intelligence_stat_points_cost,
-                    dex_base: player.dexterity,
-                    dex_bonus: player.bonus_dexterity,
-                    dex_cost: player.dexterity_stat_points_cost,
-                    luk_base: player.luck,
-                    luk_bonus: player.bonus_luck,
-                    luk_cost: player.luck_stat_points_cost,
-                    stat_points: player.stat_points,
-                    skill_points: player.skill_points,
-                    attack_speed: player.attack_speed,
-                    combat_stats: Vec::new(),
-                    equipped_items: Vec::new(),
-                };
-                // Add combat stats from the cached stat updates
-                for (name, val) in &self.cached_combat_stats {
-                    stats_data.combat_stats.push((name.clone(), val.clone()));
-                }
-                // Collect equipped items from inventory
-                let items = self.client_state.follow(client_state().inventory().items());
-                for item in items.iter() {
-                    let (equipped_position, refinement) = match &item.details {
-                        korangar_simulation::InventoryItemDetails::Equippable {
-                            equipped_position, refinement_level, ..
-                        } if !equipped_position.is_empty() => (*equipped_position, *refinement_level),
-                        _ => continue,
-                    };
-                    let slot_name = format!("{equipped_position:?}");
-                    let name = item.metadata.name.clone();
-                    stats_data.equipped_items.push(korangar_debug::overlay::EquippedItemEntry {
-                        slot: slot_name,
-                        name,
-                        item_id: item.item_id.0,
-                        refinement,
-                        cards: item.slot,
-                    });
-                }
-                overlay.set_player_stats(stats_data);
-            }
-
-            // Collect status effects for overlay
-            {
-                let now = std::time::Instant::now();
-                let effects: Vec<korangar_debug::overlay::StatusEffectEntry> = self
-                    .active_status_effects
-                    .iter()
-                    .map(|e| {
-                        let elapsed = now.duration_since(e.started).as_secs_f32();
-                        let info = self.library.try_get::<crate::world::StateIconInfo>(e.index);
-                        korangar_debug::overlay::StatusEffectEntry {
-                            index: e.index,
-                            entity_id: e.entity_id.0,
-                            name: info.map(|i| i.name.clone()).unwrap_or_default(),
-                            category: info.map(|i| format!("{:?}", i.category)).unwrap_or_default(),
-                            description: info.map(|i| i.description.join(" | ")).unwrap_or_default(),
-                            elapsed_secs: elapsed,
-                            duration_secs: e.duration_ms as f32 / 1000.0,
-                            remaining_secs: e.remaining_ms as f32 / 1000.0,
-                            values: e.values,
-                        }
-                    })
-                    .collect();
-                overlay.set_status_effects(effects);
-            }
-
-            // Collect loaded files for file browser (only once, when the tree is empty)
-            if overlay.is_visible() {
-                let files = self.game_file_loader.accessed_files_snapshot();
-                overlay.set_file_tree(files);
-            }
-
-            // Collect entity info before the mutable borrow on client_state for render_options
-            let entity_infos: Vec<crate::interface::debug_overlay::EntityInfo> = self
-                .client_state
-                .follow(client_state().entities())
-                .iter()
-                .map(|e| {
-                    let common = e.get_common();
-                    crate::interface::debug_overlay::EntityInfo {
-                        entity_id: common.entity_id.0,
-                        entity_type: format!("{:?}", common.entity_type),
-                        job_id: common.job_id.0 as u32,
-                        name: e.get_details().cloned().unwrap_or_default(),
-                        tile_x: common.tile_position.x,
-                        tile_y: common.tile_position.y,
-                        world_pos: [common.world_position.x, common.world_position.y, common.world_position.z],
-                        hp: common.health_points,
-                        max_hp: common.maximum_health_points,
-                        move_speed: common.movement_speed,
-                        scale: common.scale,
-                        is_dead: e.is_death_animation_over(),
-                    }
-                })
-                .collect();
-
-            // Build player action debug info from both rendering entity and sim state.
-            let player_action_info = self
-                .client_state
-                .try_follow(this_entity())
-                .map(|player| {
-                    let common = player.get_common();
-                    let anim = common.animation_state();
-                    let sim_player = sim_entity_states.first();
-                    crate::interface::debug_overlay::PlayerActionInfo {
-                        animation_action: anim.action_name(),
-                        animation_progress: anim.progress(),
-                        animation_looping: anim.is_looping(),
-                        sim_idle: sim_player.map_or(true, |s| s.idle),
-                        sim_moving: sim_player.map_or(false, |s| !s.idle),
-                        sim_tile: sim_player.map_or((0, 0), |s| (s.tile_position.x, s.tile_position.y)),
-                        sim_world_pos: sim_player.map_or((0.0, 0.0, 0.0), |s| (s.position.x, s.position.y, s.position.z)),
-                        sim_direction: sim_player.map_or("?".into(), |s| format!("{:?}", s.direction)),
-                        sim_movement_speed: sim_player.map_or(0, |s| s.movement_speed),
-                        sim_picking_up: sim_player.and_then(|s| s.picking_up_item.map(|p| (p.x, p.y))),
-                        buffered_target: sim_buffered_target,
-                        entity_direction: format!("{:?}", common.direction),
-                        health: (common.health_points as i64, common.maximum_health_points as i64),
-                    }
-                });
-
-            let render_options = self.client_state.follow_mut(client_state().render_options());
-            // SAFETY: Debug-only mutable access to the map for the overlay editor.
-            // The Arc may have other references (cache), but no one else mutates during rendering.
-            let mut map_mut = self.map.as_mut().map(|arc| unsafe {
-                &mut *(Arc::as_ptr(arc) as *mut Map)
-            });
-
-            let mut warp_request: Option<(String, korangar_simulation::TilePosition)> = None;
-            let current_map_name = &self.current_map_name;
-
-            // Get the latest frame time cheaply (only the last frame's total)
-            let (latest_frame_time_ms, current_frame_measurement) = if !korangar_debug::profiling::Profiler::get_halted() {
-                let num_frames = korangar_debug::profiling::get_number_of_saved_frames(threads::Enum::Main);
-                if num_frames > 0 {
-                    let frame = korangar_debug::profiling::get_frame_by_index(threads::Enum::Main, num_frames - 1);
-                    let ms = frame.root_measurement().total_time_taken().as_secs_f64() * 1000.0;
-                    (Some(ms), Some(frame))
-                } else {
-                    (None, None)
-                }
-            } else {
-                (None, None)
-            };
-
-            // Refresh cached data at a throttled rate (4x/sec) to avoid
-            // expensive collection every frame.
-            overlay.refresh_cached_data(
-                || {
-                    let dbg = self.audio_engine.debug_info();
-                    Some(korangar_debug::overlay::AudioInfo {
-                        device_name: dbg.device_name,
-                        sample_rate: dbg.sample_rate,
-                        channels: dbg.channels,
-                        background_music: dbg.background_music.map(|t| (t.name, t.state)),
-                        queued_music: dbg.queued_music,
-                        active_ambient_count: dbg.active_ambient_count,
-                        cycling_ambient_count: dbg.cycling_ambient_count,
-                        total_ambient_count: dbg.total_ambient_count,
-                        queued_sfx_count: dbg.queued_sfx_count,
-                        loading_sfx_count: dbg.loading_sfx_count,
-                        loaded_sfx_count: dbg.loaded_sfx_count,
-                        cache_count: dbg.cache.count,
-                        cache_max_count: dbg.cache.max_count,
-                        cache_size: format!("{}", dbg.cache.size),
-                        cache_max_size: format!("{}", dbg.cache.max_size),
-                        active_ambients: dbg.active_ambients,
-                        queued_sfx_details: dbg.queued_sfx_details,
-                        recent_sfx: dbg.recent_sfx,
-                        is_muted: false,
-                    })
-                },
-                || {
-                    fn fmt_cache(name: &str, s: korangar_container::CacheStatistics) -> korangar_debug::overlay::CacheEntry {
-                        korangar_debug::overlay::CacheEntry {
-                            name: name.to_owned(),
-                            count: s.count,
-                            max_count: s.max_count,
-                            size: format!("{}", s.size),
-                            max_size: format!("{}", s.max_size),
-                        }
-                    }
-                    Some(korangar_debug::overlay::CacheInfo {
-                        caches: vec![
-                            fmt_cache("Texture", self.texture_loader.cache_statistics()),
-                            fmt_cache("Sprite", self.sprite_loader.cache_statistics()),
-                            fmt_cache("Font", self.font_loader.cache_statistics()),
-                            fmt_cache("Sound", self.audio_engine.cache_statistics()),
-                            fmt_cache("Action", self.action_loader.cache_statistics()),
-                            fmt_cache("Animation", self.animation_loader.cache_statistics()),
-                            fmt_cache("Effect", self.effect_loader.cache_statistics()),
-                        ],
-                    })
-                },
-                || {
-                    self.async_loader
-                        .load_events_snapshot()
-                        .into_iter()
-                        .map(|(start_time_secs, duration_ms, category, resource, success, completed)| {
-                            korangar_debug::overlay::LoaderEvent {
-                                start_time_secs,
-                                duration_ms,
-                                category,
-                                resource,
-                                success,
-                                completed,
-                            }
-                        })
-                        .collect()
-                },
-                || {
-                    use korangar_debug::profiling::get_frame_data;
-                    vec![
-                        {
-                            let (frames, longest_frame) = get_frame_data(threads::Enum::Main);
-                            ProfilerFrameData { thread_name: "Main", frames, longest_frame }
-                        },
-                        {
-                            let (frames, longest_frame) = get_frame_data(threads::Enum::Loader);
-                            ProfilerFrameData { thread_name: "Loader", frames, longest_frame }
-                        },
-                    ]
-                },
-            );
-
-            let command_buffer = overlay.render(
-                &self.device,
-                &self.queue,
-                window,
-                &frame_view,
-                [size.width, size.height],
-                current_fps,
-                &renderer_info,
-                map_info.as_ref(),
-                latest_frame_time_ms,
-                current_frame_measurement,
-                |ui| {
-                    crate::interface::debug_overlay::render_options_section(ui, render_options);
-
-                    if let Some(ref info) = player_action_info {
-                        crate::interface::debug_overlay::render_player_actions_panel(ui, info, &mut self.action_history);
-                    }
-
-                    // Read camera commands set by the render options buttons.
-                    let cmd: Option<String> = ui.ctx().data_mut(|d| d.remove_temp(korangar_debug::overlay::egui::Id::new("camera_cmd")));
-                    if let Some(cmd) = cmd {
-                        match cmd.as_str() {
-                            "reset_to_player" => {
-                                self.debug_camera.set_from_camera(
-                                    self.player_camera.camera_position(),
-                                    self.player_camera.view_direction(),
-                                );
-                            }
-                            "center_on_map" => {
-                                if let Some(map) = self.map.as_ref() {
-                                    let (w, h) = map.map_dimensions();
-                                    self.debug_camera.center_on_map(w as f32, h as f32);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                },
-                |ctx, show_map_details| {
-                    if let Some(map) = &mut map_mut {
-                        if let Some((map_name, position)) = crate::interface::debug_overlay::render_map_details_window(
-                            ctx,
-                            show_map_details,
-                            map,
-                            &current_map_name,
-                            &entity_infos,
-                        ) {
-                            warp_request = Some((map_name, position));
-                        }
-                    }
-                },
-            );
-
-            if let Some((map_name, position)) = warp_request {
-                self.send_command(korangar_simulation::SimThreadCommand::WarpToMap { map_name, position });
-            }
-
-            // Process audio commands from the debug overlay
-            for cmd in overlay.audio_commands.drain(..) {
-                use korangar_debug::overlay::AudioCommand;
-                match cmd {
-                    AudioCommand::SetMute(muted) => self.audio_engine.mute(muted),
-                    AudioCommand::SetBgmVolume(v) => self.audio_engine.set_background_music_volume(v),
-                    AudioCommand::SetSfxVolume(v) => self.audio_engine.set_sound_effect_volume(v),
-                    AudioCommand::SetSpatialVolume(v) => self.audio_engine.set_spatial_sound_effect_volume(v),
-                    AudioCommand::SetMainVolume(v) => self.audio_engine.set_main_volume(v),
-                }
-            }
-
-            // Process keybinding commands from the debug overlay
-            let keybinding_cmds: Vec<_> = overlay.keybinding_commands.drain(..).collect();
-            for cmd in keybinding_cmds {
-                use korangar_debug::overlay::KeybindingCommand;
-                match cmd {
-                    KeybindingCommand::UpdateKey {
-                        index,
-                        new_key,
-                        alt,
-                        ctrl,
-                        shift,
-                    } => {
-                        if self.keybinding_settings.update_key(index, &new_key, alt, ctrl, shift) {
-                            self.keybinding_lookup = self.keybinding_settings.build_lookup();
-                            overlay.set_keybindings(self.keybinding_settings.to_display_entries());
-                        }
-                    }
-                    KeybindingCommand::ClearKey { index } => {
-                        self.keybinding_settings.clear_key(index);
-                        self.keybinding_lookup = self.keybinding_settings.build_lookup();
-                        overlay.set_keybindings(self.keybinding_settings.to_display_entries());
-                    }
-                    KeybindingCommand::ResetKey { index } => {
-                        self.keybinding_settings.reset_key(index);
-                        self.keybinding_lookup = self.keybinding_settings.build_lookup();
-                        overlay.set_keybindings(self.keybinding_settings.to_display_entries());
-                    }
-                    KeybindingCommand::ResetToDefaults => {
-                        self.keybinding_settings = KeybindingSettings::default();
-                        self.keybinding_lookup = self.keybinding_settings.build_lookup();
-                        overlay.set_keybindings(self.keybinding_settings.to_display_entries());
-                    }
-                    KeybindingCommand::Save => {
-                        self.keybinding_settings.save();
-                    }
-                }
-            }
-
-            // Process hotbar commands from the debug overlay
-            for cmd in overlay.hotbar_commands.drain(..) {
-                use korangar_debug::overlay::HotbarCommand;
-                match cmd {
-                    HotbarCommand::SetSlot {
-                        tab,
-                        slot,
-                        is_skill,
-                        id,
-                        level_or_count,
-                    } => {
-                        let hotkey_type = if is_skill {
-                            korangar_simulation::HotkeyType::Skill
-                        } else {
-                            korangar_simulation::HotkeyType::Item
-                        };
-                        let hotkey_data = korangar_simulation::HotkeyData {
-                            hotkey_type,
-                            item_or_skill_id: id,
-                            quantity_or_skill_level: level_or_count,
-                        };
-                        self.send_command(korangar_simulation::SimThreadCommand::SetHotkeyData {
-                            tab: korangar_simulation::HotbarTab(tab),
-                            slot: korangar_simulation::HotbarSlot(slot),
-                            hotkey_data: hotkey_data.clone(),
-                        });
-
-                        // Optimistic update: apply locally since the server
-                        // doesn't echo back hotbar changes.
-                        if let Some(entry) = self.raw_hotkeys.iter_mut().find(|(s, t, _)| *s == slot && *t == tab) {
-                            entry.2 = korangar_simulation::HotkeyState::Bound(hotkey_data);
-                        }
-                    }
-                    HotbarCommand::UseSlot { slot, .. } => {
-                        {
-                            let input_event = crate::input::InputEvent::ActivateHotbarSlot {
-                                slot: korangar_simulation::HotbarSlot(slot),
-                            };
-                            self.input_event_buffer.push(input_event);
-                        }
-                    }
-                    HotbarCommand::ClearSlot { tab, slot } => {
-                        // Send unbound hotkey data to clear the slot.
-                        self.send_command(korangar_simulation::SimThreadCommand::SetHotkeyData {
-                            tab: korangar_simulation::HotbarTab(tab),
-                            slot: korangar_simulation::HotbarSlot(slot),
-                            hotkey_data: korangar_simulation::HotkeyData {
-                                hotkey_type: korangar_simulation::HotkeyType::Item,
-                                item_or_skill_id: 0,
-                                quantity_or_skill_level: 0,
-                            },
-                        });
-
-                        // Optimistic update.
-                        if let Some(entry) = self.raw_hotkeys.iter_mut().find(|(s, t, _)| *s == slot && *t == tab) {
-                            entry.2 = korangar_simulation::HotkeyState::Unbound;
-                        }
-                    }
-                    HotbarCommand::SetRowShift { tab, rotate } => {
-                        self.send_command(korangar_simulation::SimThreadCommand::SetHotkeyRowShift {
-                            tab: korangar_simulation::HotbarTab(tab),
-                            rotate,
-                        });
-                        // Optimistic update
-                        self.hotkey_rotates.insert(tab, rotate);
-                    }
-                }
-            }
-
-            // Process inventory commands from the debug overlay
-            for cmd in overlay.inventory_commands.drain(..) {
-                use korangar_debug::overlay::InventoryCommand;
-                match cmd {
-                    InventoryCommand::UseItem { index } => {
-                        self.send_command(korangar_simulation::SimThreadCommand::UseItem(
-                            korangar_simulation::InventoryIndex(index),
-                        ));
-                    }
-                }
-            }
-
-            // Process packet crafter commands from the debug overlay
-            for cmd in overlay.crafter_commands.drain(..) {
-                use korangar_debug::overlay::PacketCrafterCommand;
-                match cmd {
-                    PacketCrafterCommand::SendRawToMapServer { bytes } => {
-                        self.send_command(korangar_simulation::SimThreadCommand::SendRawToMapServer(bytes));
-                    }
-                }
-            }
-
-            // Process admin commands (sent as chat messages to the server).
-            let player_name = self.client_state.follow(client_state().player_name()).clone();
-            for cmd in overlay.admin_commands.drain(..) {
-                self.send_command(korangar_simulation::SimThreadCommand::SendMessage {
-                    player_name: player_name.clone(),
-                    text: cmd,
-                });
-            }
-
-            Some(command_buffer)
-        } else {
-            None
-        };
+        let overlay_command_buffer: Option<wgpu::CommandBuffer> = None;
 
         // Main map update and render loop
         if let Some(map) = self.map.as_ref() {
@@ -3184,24 +2479,6 @@ impl Client {
             let player_entity_id = client.entities.first().map(|e| e.get_entity_id());
 
             for sim_entity in sim_entity_states {
-                // Handle disappearing entities first.
-                if let Some(disappearing) = &sim_entity.disappearing {
-                    // Find the rendering entity and trigger death/fade.
-                    match disappearing {
-                        korangar_simulation::DisappearanceState::Died => {
-                            let player_died = client.handle_entity_death(sim_entity.entity_id, client_tick);
-                            if player_died.is_some() {
-                                self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
-                            }
-                        }
-                        korangar_simulation::DisappearanceState::Vanished => {
-                            client.handle_entity_disappear(sim_entity.entity_id, korangar_simulation::DisappearanceReason::OutOfSight, client_tick);
-                        }
-                    }
-                    self.entity_appearance.remove(&sim_entity.entity_id);
-                    continue;
-                }
-
                 // Check if we already have a rendering entity for this ID.
                 let existing = client.entities.iter_mut().find(|e| e.get_entity_id() == sim_entity.entity_id);
 
@@ -3253,12 +2530,6 @@ impl Client {
 
                     // Update health.
                     entity.update_health(sim_entity.health_points as usize, sim_entity.maximum_health_points as usize);
-
-                    // Handle pickup animation.
-                    if let Some(item_pos) = sim_entity.picking_up_item {
-                        entity.rotate_towards(item_pos);
-                        entity.set_pickup(client_tick);
-                    }
                 } else {
                     // New entity -- create rendering entity from sim state.
                     if let Some(collision) = self.map_collision_data.as_ref() {
@@ -3489,6 +2760,7 @@ impl Client {
             return;
         }
 
+
         // Check for lobby state change (login, server select, character list, etc.).
         let lobby_gen = lobby.lobby_generation;
         if lobby_gen != self.generations.lobby {
@@ -3584,7 +2856,11 @@ impl Client {
 
         // Reset generation counters so persistent state (stats, skills,
         // friends) is re-applied on the next frame after map transition.
+        // Preserve lobby generation to prevent handle_lobby_state_changed
+        // from re-firing and reopening the character selection window.
+        let lobby_gen = self.generations.lobby;
         self.generations.reset();
+        self.generations.lobby = lobby_gen;
         self.entity_appearance.clear();
 
         // Put the dialog system in a well-defined state.
@@ -3836,6 +3112,28 @@ impl Client {
             use korangar_simulation::SimEvent;
 
             match effect {
+                SimEvent::EntityDisappearing { entity_id, reason } => {
+                    let client = self.client_state.follow_mut(client_state());
+                    match reason {
+                        korangar_simulation::DisappearanceState::Died => {
+                            let player_died = client.handle_entity_death(entity_id, client_tick);
+                            if player_died.is_some() {
+                                self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
+                            }
+                        }
+                        korangar_simulation::DisappearanceState::Vanished => {
+                            client.handle_entity_disappear(entity_id, korangar_simulation::DisappearanceReason::OutOfSight, client_tick);
+                        }
+                    }
+                    self.entity_appearance.remove(&entity_id);
+                }
+                SimEvent::EntityPickingUpItem { entity_id, item_position } => {
+                    let client = self.client_state.follow_mut(client_state());
+                    if let Some(entity) = client.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
+                        entity.rotate_towards(item_position);
+                        entity.set_pickup(client_tick);
+                    }
+                }
                 SimEvent::DamageEffect {
                     source_entity_id,
                     destination_entity_id,
@@ -4501,10 +3799,7 @@ impl Client {
             },
             #[cfg(feature = "debug")]
             InputEvent::ToggleDebugOverlay => {
-                if self.debug_overlay.is_some() {
-                    self.debug_overlay = None;
-                }
-                // Opening is handled in render_frame where egui context is available.
+                // Debug overlay removed; keybinding kept as placeholder.
             }
             #[cfg(feature = "debug")]
             InputEvent::ReloadLanguage => {
@@ -4781,59 +4076,20 @@ impl ApplicationHandler for Client {
                     self.graphics_engine.get_present_mode_info(),
                 );
 
-            #[cfg(feature = "debug")]
-            if self.debug_overlay.is_none() {
-                if let Some(surface_format) = self.graphics_engine.get_surface_format() {
-                    if let Some(receiver) = self.packet_receiver.take() {
-                        let mut overlay = DebugOverlay::new(&self.device, surface_format, window, receiver);
-                        overlay.set_keybindings(self.keybinding_settings.to_display_entries());
-                        overlay.set_packet_templates(Self::build_packet_templates());
-                        self.debug_overlay = Some(overlay);
-                    }
-                }
-            }
 
             window.set_visible(true);
         }
 
         if *self.client_state.follow(client_state().audio_settings().mute_on_focus_loss()) {
-            #[cfg(feature = "debug")]
-            let overlay_muted = self.debug_overlay.as_ref().is_some_and(|o| o.audio_muted);
-            #[cfg(not(feature = "debug"))]
-            let overlay_muted = false;
-
-            if !overlay_muted {
-                self.audio_engine.mute(false);
-            }
+            self.audio_engine.mute(false);
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
-        // Forward all events to egui and check if it consumed them.
         #[cfg(feature = "debug")]
-        let egui_consumed = if let Some(overlay) = self.debug_overlay.as_mut()
-            && overlay.is_visible()
-            && let Some(window) = self.window.as_ref()
-        {
-            overlay.handle_event(window, &event).consumed
-        } else {
-            false
-        };
-
-        // Use both the real-time consumed flag (for the current event) and
-        // the cached wants flags (for ongoing drags/focus from previous frames).
+        let egui_wants_pointer = false;
         #[cfg(feature = "debug")]
-        let egui_wants_pointer = egui_consumed
-            || self
-                .debug_overlay
-                .as_ref()
-                .is_some_and(|overlay| overlay.is_visible() && overlay.wants_pointer_input());
-        #[cfg(feature = "debug")]
-        let egui_wants_keyboard = egui_consumed
-            || self
-                .debug_overlay
-                .as_ref()
-                .is_some_and(|overlay| overlay.is_visible() && overlay.wants_keyboard_input());
+        let egui_wants_keyboard = false;
 
         match event {
             WindowEvent::CloseRequested => {
@@ -4863,14 +4119,7 @@ impl ApplicationHandler for Client {
                     if !focused {
                         self.audio_engine.mute(true);
                     } else {
-                        #[cfg(feature = "debug")]
-                        let overlay_muted = self.debug_overlay.as_ref().is_some_and(|o| o.audio_muted);
-                        #[cfg(not(feature = "debug"))]
-                        let overlay_muted = false;
-
-                        if !overlay_muted {
-                            self.audio_engine.mute(false);
-                        }
+                        self.audio_engine.mute(false);
                     }
                 }
             }
