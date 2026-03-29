@@ -167,7 +167,7 @@ mod sim_state_tests {
 
     use crate::collision::MapCollisionData;
     use crate::network_command::{MockNetworkSender, NetworkCommand, NetworkSender};
-    use crate::sim_thread::{BufferedAction, SimThreadCommand};
+    use crate::sim_thread::{BufferedAction, SimThreadCommand, UserAction};
     use crate::simulation_state::SimulationState;
     use crate::SimEvent;
 
@@ -1303,8 +1303,8 @@ mod sim_state_tests {
         let mut net = new_mock_net();
         let mut orch = new_orch();
 
-        // Send a ConnectToLoginServer command while in Lobby mode.
-        let cmd = SimThreadCommand::Network(NetworkCommand::ConnectToLoginServer {
+        // Send a Login action while in Lobby mode.
+        let cmd = SimThreadCommand::Action(UserAction::Login {
             address: "127.0.0.1:6900".parse().unwrap(),
             username: "test".to_string(),
             password: "pass".to_string(),
@@ -1341,7 +1341,7 @@ mod sim_state_tests {
             unknown: [0; 128],
         };
 
-        let cmd = SimThreadCommand::Network(NetworkCommand::ConnectToCharacterServer {
+        let cmd = SimThreadCommand::Action(UserAction::SelectServer {
             packet_version: korangar_networking::SupportedPacketVersion::_20220406,
             login_data,
             server: server.clone(),
@@ -1381,7 +1381,7 @@ mod sim_state_tests {
         };
 
         // Populate saved_connection.
-        let cmd = SimThreadCommand::Network(NetworkCommand::ConnectToCharacterServer {
+        let cmd = SimThreadCommand::Action(UserAction::SelectServer {
             packet_version: korangar_networking::SupportedPacketVersion::_20220406,
             login_data,
             server,
@@ -4377,15 +4377,15 @@ mod sim_state_tests {
         enter_map(&mut orch, &mut net);
         net.drain();
 
-        // Send a Network command while in Map mode.
+        // Send an Action while in Map mode.
         orch.pump(
-            vec![SimThreadCommand::Network(NetworkCommand::PlayerAttack(EntityId(42)))],
+            vec![SimThreadCommand::Action(UserAction::NextDialog(EntityId(42)))],
             vec![],
             &mut net,
         );
 
-        // Command should be forwarded immediately.
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::PlayerAttack(id) if *id == EntityId(42))));
+        // Action should be translated and forwarded immediately.
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::NextDialog(id) if *id == EntityId(42))));
     }
 
     // ══════════════════════════════════════════════════════════════

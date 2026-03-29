@@ -98,11 +98,11 @@ impl SimulationState {
                     // Tell the server we're ready. Both collision data (sim) and
                     // rendering data (UI) are produced by the same loader, so
                     // MapReady means everything is available.
-                    net.send(crate::NetworkCommand::MapLoaded);
-                    net.send(crate::NetworkCommand::RequestClientTick);
+                    net.send(crate::network_command::NetworkCommand::MapLoaded);
+                    net.send(crate::network_command::NetworkCommand::RequestClientTick);
                 }
-                SimThreadCommand::Network(_) => {
-                    // Network commands are handled by the thread wrapper.
+                SimThreadCommand::Action(_) => {
+                    // User actions are handled by the thread wrapper.
                 }
                 SimThreadCommand::PlayerInteractRequest { entity_id, auto_attack } => {
                     // Find the entity and determine action from its type.

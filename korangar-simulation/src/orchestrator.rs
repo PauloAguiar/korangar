@@ -86,15 +86,15 @@ impl SimOrchestrator {
             SimMode::Lobby(lobby_state) => {
                 let mut lobby_shared = self.shared_lobby_state.write().unwrap();
 
-                // Process commands -- Network commands must be executed in all modes.
+                // Process commands -- User actions must be executed in all modes.
                 for cmd in commands {
-                    if let SimThreadCommand::Network(net_cmd) = cmd {
+                    if let SimThreadCommand::Action(action) = cmd {
                         // Save connection data for reconnecting after logout.
-                        if let crate::NetworkCommand::ConnectToCharacterServer {
+                        if let crate::sim_thread::UserAction::SelectServer {
                             packet_version,
                             login_data,
                             server,
-                        } = &net_cmd
+                        } = &action
                         {
                             self.saved_connection = Some(SavedConnection {
                                 packet_version: *packet_version,
@@ -102,7 +102,7 @@ impl SimOrchestrator {
                                 character_server: server.clone(),
                             });
                         }
-                        net.send(net_cmd);
+                        crate::sim_thread::dispatch_user_action(net, action);
                     }
                 }
 
@@ -153,12 +153,12 @@ impl SimOrchestrator {
                 }
             }
             SimMode::Map(state) => {
-                // Send Network commands immediately (no queuing).
+                // Send user actions immediately (no queuing).
                 let mut sim_commands = Vec::new();
                 for cmd in commands {
                     match cmd {
-                        SimThreadCommand::Network(net_cmd) => {
-                            net.send(net_cmd);
+                        SimThreadCommand::Action(action) => {
+                            crate::sim_thread::dispatch_user_action(net, action);
                         }
                         other => sim_commands.push(other),
                     }
@@ -187,8 +187,8 @@ impl SimOrchestrator {
                     // Reconnect to character server if we have saved credentials.
                     if let Some(conn) = &self.saved_connection {
                         let conn = conn.clone();
-                        net.send(crate::NetworkCommand::DisconnectFromMapServer);
-                        net.send(crate::NetworkCommand::ConnectToCharacterServer {
+                        net.send(crate::network_command::NetworkCommand::DisconnectFromMapServer);
+                        net.send(crate::network_command::NetworkCommand::ConnectToCharacterServer {
                             packet_version: conn.packet_version,
                             login_data: conn.login_data,
                             server: conn.character_server,

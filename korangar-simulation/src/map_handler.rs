@@ -33,7 +33,7 @@ impl SimulationState {
                 // Intentional logout: clean up map state, disconnect map server.
                 // The orchestrator will reconnect to the character server.
                 self.clear_map_state();
-                net.send(crate::NetworkCommand::DisconnectFromMapServer);
+                net.send(crate::network_command::NetworkCommand::DisconnectFromMapServer);
                 // Signal the orchestrator to transition to Lobby.
                 self.logged_out = true;
                 return;

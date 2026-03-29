@@ -11,6 +11,130 @@ use crate::collision::MapCollisionData;
 use crate::network_command::NetworkCommand;
 use crate::orchestrator::SimOrchestrator;
 
+/// High-level user actions sent from the main thread.
+/// The sim thread translates these to protocol-specific NetworkCommands.
+pub enum UserAction {
+    // ── Connection ─────────────────────────────
+    Login {
+        address: std::net::SocketAddr,
+        username: String,
+        password: String,
+        version: korangar_networking::SupportedPacketVersion,
+    },
+    SelectServer {
+        packet_version: korangar_networking::SupportedPacketVersion,
+        login_data: korangar_networking::LoginServerLoginData,
+        server: ragnarok_packets::CharacterServerInformation,
+    },
+    DisconnectFromLogin,
+    DisconnectFromCharacter,
+    LogOut,
+    Respawn,
+
+    // ── Character management ───────────────────
+    SelectCharacter(usize),
+    CreateCharacter {
+        slot: usize,
+        name: String,
+    },
+    DeleteCharacter(ragnarok_packets::CharacterId),
+    SwitchCharacterSlot {
+        origin_slot: usize,
+        destination_slot: usize,
+    },
+
+    // ── Chat ───────────────────────────────────
+    SendMessage {
+        player_name: String,
+        text: String,
+    },
+
+    // ── Dialog ─────────────────────────────────
+    NextDialog(EntityId),
+    CloseDialog(EntityId),
+    ChooseDialogOption {
+        npc_id: EntityId,
+        option: i8,
+    },
+
+    // ── Shop ───────────────────────────────────
+    SelectBuyOrSell {
+        shop_id: ragnarok_packets::ShopId,
+        buy_or_sell: ragnarok_packets::BuyOrSellOption,
+    },
+    PurchaseItems(Vec<korangar_networking::ShopItem<u32>>),
+    SellItems(Vec<ragnarok_packets::SoldItemInformation>),
+    CloseShop,
+
+    // ── Inventory ──────────────────────────────
+    EquipItem {
+        index: ragnarok_packets::InventoryIndex,
+        position: ragnarok_packets::EquipPosition,
+    },
+    UnequipItem(ragnarok_packets::InventoryIndex),
+    UseItem {
+        index: ragnarok_packets::InventoryIndex,
+        account_id: ragnarok_packets::AccountId,
+    },
+
+    // ── Skills ─────────────────────────────────
+    CastSkill {
+        skill_id: ragnarok_packets::SkillId,
+        skill_level: ragnarok_packets::SkillLevel,
+        target_id: EntityId,
+    },
+    CastGroundSkill {
+        skill_id: ragnarok_packets::SkillId,
+        skill_level: ragnarok_packets::SkillLevel,
+        target_position: ragnarok_packets::TilePosition,
+    },
+    CastChannelingSkill {
+        skill_id: ragnarok_packets::SkillId,
+        skill_level: ragnarok_packets::SkillLevel,
+        target_id: EntityId,
+    },
+    StopChannelingSkill(ragnarok_packets::SkillId),
+    LevelUpSkill(ragnarok_packets::SkillId),
+    RequestStatUp(ragnarok_packets::StatUpType),
+
+    // ── Hotbar ─────────────────────────────────
+    SetHotkeyData {
+        tab: ragnarok_packets::HotbarTab,
+        slot: ragnarok_packets::HotbarSlot,
+        hotkey_data: ragnarok_packets::HotkeyData,
+    },
+    SetHotkeyRowShift {
+        tab: ragnarok_packets::HotbarTab,
+        rotate: u8,
+    },
+
+    // ── Social ─────────────────────────────────
+    AddFriend(String),
+    RemoveFriend {
+        account_id: ragnarok_packets::AccountId,
+        character_id: ragnarok_packets::CharacterId,
+    },
+    AcceptFriendRequest {
+        account_id: ragnarok_packets::AccountId,
+        character_id: ragnarok_packets::CharacterId,
+    },
+    RejectFriendRequest {
+        account_id: ragnarok_packets::AccountId,
+        character_id: ragnarok_packets::CharacterId,
+    },
+
+    // ── Query ───────────────────────────────────
+    EntityDetails(EntityId),
+
+    // ── Debug ──────────────────────────────────
+    WarpToMap {
+        map_name: String,
+        position: ragnarok_packets::TilePosition,
+    },
+    #[cfg(feature = "debug")]
+    SendRawToMapServer(Vec<u8>),
+}
+
 /// Buffered actions the sim thread executes when the player stops moving.
 #[derive(Debug, Clone, Copy)]
 pub enum BufferedAction {
@@ -46,8 +170,9 @@ pub enum SimThreadCommand {
     /// PlayerMove + buffered pickup.
     PickUpItemRequest { entity_id: EntityId },
 
-    /// Execute a network operation through the sim thread's NetworkingSystem.
-    Network(NetworkCommand),
+    /// Execute a high-level user action. The sim thread translates this to
+    /// protocol-specific NetworkCommands.
+    Action(UserAction),
 
     /// Shut down the simulation thread.
     Shutdown,
@@ -192,6 +317,105 @@ fn sim_thread_main<Callback: PacketCallback + Send>(
             thread::sleep(tick_duration - elapsed);
         }
     }
+}
+
+/// Translate a UserAction into a NetworkCommand and send it.
+pub(crate) fn dispatch_user_action(net: &mut impl crate::network_command::NetworkSender, action: UserAction) {
+    let command = match action {
+        // ── Connection ─────────────────────────────
+        UserAction::Login { address, username, password, version } => {
+            NetworkCommand::ConnectToLoginServer { address, username, password, version }
+        }
+        UserAction::SelectServer { packet_version, login_data, server } => {
+            NetworkCommand::ConnectToCharacterServer { packet_version, login_data, server }
+        }
+        UserAction::DisconnectFromLogin => NetworkCommand::DisconnectFromLoginServer,
+        UserAction::DisconnectFromCharacter => NetworkCommand::DisconnectFromCharacterServer,
+        UserAction::LogOut => NetworkCommand::LogOut,
+        UserAction::Respawn => NetworkCommand::Respawn,
+
+        // ── Character management ───────────────────
+        UserAction::SelectCharacter(slot) => NetworkCommand::SelectCharacter(slot),
+        UserAction::CreateCharacter { slot, name } => NetworkCommand::CreateCharacter { slot, name },
+        UserAction::DeleteCharacter(id) => NetworkCommand::DeleteCharacter(id),
+        UserAction::SwitchCharacterSlot { origin_slot, destination_slot } => {
+            NetworkCommand::SwitchCharacterSlot { origin_slot, destination_slot }
+        }
+
+        // ── Chat ───────────────────────────────────
+        UserAction::SendMessage { player_name, text } => {
+            NetworkCommand::SendChatMessage { player_name, text }
+        }
+
+        // ── Dialog ─────────────────────────────────
+        UserAction::NextDialog(npc_id) => NetworkCommand::NextDialog(npc_id),
+        UserAction::CloseDialog(npc_id) => NetworkCommand::CloseDialog(npc_id),
+        UserAction::ChooseDialogOption { npc_id, option } => {
+            NetworkCommand::ChooseDialogOption { npc_id, option }
+        }
+
+        // ── Shop ───────────────────────────────────
+        UserAction::SelectBuyOrSell { shop_id, buy_or_sell } => {
+            NetworkCommand::SelectBuyOrSell { shop_id, buy_or_sell }
+        }
+        UserAction::PurchaseItems(items) => NetworkCommand::PurchaseItems(items),
+        UserAction::SellItems(items) => NetworkCommand::SellItems(items),
+        UserAction::CloseShop => NetworkCommand::CloseShop,
+
+        // ── Inventory ──────────────────────────────
+        UserAction::EquipItem { index, position } => {
+            NetworkCommand::RequestItemEquip { item_index: index, equip_position: position }
+        }
+        UserAction::UnequipItem(index) => NetworkCommand::RequestItemUnequip(index),
+        UserAction::UseItem { index, account_id } => {
+            NetworkCommand::UseItem { index, account_id }
+        }
+
+        // ── Skills ─────────────────────────────────
+        UserAction::CastSkill { skill_id, skill_level, target_id } => {
+            NetworkCommand::CastSkill { skill_id, skill_level, target_id }
+        }
+        UserAction::CastGroundSkill { skill_id, skill_level, target_position } => {
+            NetworkCommand::CastGroundSkill { skill_id, skill_level, target_position }
+        }
+        UserAction::CastChannelingSkill { skill_id, skill_level, target_id } => {
+            NetworkCommand::CastChannelingSkill { skill_id, skill_level, target_id }
+        }
+        UserAction::StopChannelingSkill(skill_id) => NetworkCommand::StopChannelingSkill(skill_id),
+        UserAction::LevelUpSkill(skill_id) => NetworkCommand::LevelUpSkill(skill_id),
+        UserAction::RequestStatUp(stat_type) => NetworkCommand::RequestStatUp(stat_type),
+
+        // ── Hotbar ─────────────────────────────────
+        UserAction::SetHotkeyData { tab, slot, hotkey_data } => {
+            NetworkCommand::SetHotkeyData { tab, slot, hotkey_data }
+        }
+        UserAction::SetHotkeyRowShift { tab, rotate } => {
+            NetworkCommand::SetHotkeyRowShift { tab, rotate }
+        }
+
+        // ── Social ─────────────────────────────────
+        UserAction::AddFriend(name) => NetworkCommand::AddFriend(name),
+        UserAction::RemoveFriend { account_id, character_id } => {
+            NetworkCommand::RemoveFriend { account_id, character_id }
+        }
+        UserAction::AcceptFriendRequest { account_id, character_id } => {
+            NetworkCommand::AcceptFriendRequest { account_id, character_id }
+        }
+        UserAction::RejectFriendRequest { account_id, character_id } => {
+            NetworkCommand::RejectFriendRequest { account_id, character_id }
+        }
+
+        // ── Query ───────────────────────────────────
+        UserAction::EntityDetails(entity_id) => NetworkCommand::EntityDetails(entity_id),
+
+        // ── Debug ──────────────────────────────────
+        UserAction::WarpToMap { map_name, position } => {
+            NetworkCommand::WarpToMap { map_name, position }
+        }
+        #[cfg(feature = "debug")]
+        UserAction::SendRawToMapServer(bytes) => NetworkCommand::SendRawToMapServer(bytes),
+    };
+    net.send(command);
 }
 
 /// Dispatch a NetworkCommand to the networking system.
