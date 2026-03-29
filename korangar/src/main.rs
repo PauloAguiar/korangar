@@ -3124,11 +3124,6 @@ impl Client {
 
                                 player.set_position(map, position, client_tick);
                                 self.player_camera.set_focus_point(player.get_position());
-
-                                // Tell the sim thread about the player entity.
-                                self.sim_thread.send(korangar_simulation::SimThreadCommand::SetPlayerEntity(
-                                    player.to_sim_state(),
-                                ));
                             }
 
                             self.directional_shadow_camera.set_level_bound(map.get_level_bound());

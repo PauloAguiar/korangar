@@ -3671,7 +3671,9 @@ mod sim_state_tests {
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities[0].entity_id, EntityId(100));
 
-        // SetPlayerEntity inserts at index 0.
+        // Player is created by the orchestrator during lobby→map transition,
+        // always as the first entity (index 0). Here we simulate that by
+        // inserting at index 0 directly.
         let player = crate::entity_state::SimEntityState {
             entity_id: EntityId(1),
             position: cgmath::Point3::new(5.0, 0.0, 5.0),
@@ -3689,7 +3691,7 @@ mod sim_state_tests {
             disappearing: None,
             picking_up_item: None,
         };
-        state.tick(vec![SimThreadCommand::SetPlayerEntity(player)], vec![], &mut net);
+        state.entities.insert(0, player);
         assert_eq!(state.entities.len(), 2);
         assert_eq!(state.entities[0].entity_id, EntityId(1)); // Player at index 0.
         assert_eq!(state.entities[1].entity_id, EntityId(100)); // NPC after.
@@ -4132,57 +4134,24 @@ mod sim_state_tests {
         assert!(!state.auto_attack);
     }
 
+    /// The orchestrator creates the player entity from CharacterInformation
+    /// during the lobby→map transition.
     #[test]
-    fn command_set_player_entity_updates_existing() {
+    fn lifecycle_player_entity_created_on_map_transition() {
         let mut net = new_mock_net();
-        let mut state = SimulationState::default();
-        state.collision_data = Some(test_collision_5x5());
+        let mut orch = new_orch();
 
-        // Add player entity.
-        let player = crate::entity_state::SimEntityState {
-            entity_id: EntityId(1),
-            position: cgmath::Point3::new(5.0, 0.0, 5.0),
-            tile_position: TilePosition { x: 1, y: 1 },
-            direction: ragnarok_packets::Direction::South,
-            movement: None,
-            movement_speed: 150,
-            idle: true,
-            job_id: JobId(0),
-            head: 0,
-            sex: Sex::Male,
-            details: None,
-            health_points: 100,
-            maximum_health_points: 100,
-            disappearing: None,
-            picking_up_item: None,
-        };
-        state.tick(vec![SimThreadCommand::SetPlayerEntity(player)], vec![], &mut net);
-        assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].tile_position, TilePosition { x: 1, y: 1 });
+        enter_map(&mut orch, &mut net);
 
-        // Update same player entity with new position.
-        let updated_player = crate::entity_state::SimEntityState {
-            entity_id: EntityId(1),
-            position: cgmath::Point3::new(15.0, 0.0, 15.0),
-            tile_position: TilePosition { x: 3, y: 3 },
-            direction: ragnarok_packets::Direction::South,
-            movement: None,
-            movement_speed: 200,
-            idle: true,
-            job_id: JobId(0),
-            head: 0,
-            sex: Sex::Male,
-            details: None,
-            health_points: 100,
-            maximum_health_points: 100,
-            disappearing: None,
-            picking_up_item: None,
-        };
-        state.tick(vec![SimThreadCommand::SetPlayerEntity(updated_player)], vec![], &mut net);
-        // Still one entity, updated in place.
-        assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].tile_position, TilePosition { x: 3, y: 3 });
-        assert_eq!(state.entities[0].movement_speed, 200);
+        // After entering map, the sim state should have the player entity.
+        if let SimMode::Map(state) = &orch.mode {
+            assert_eq!(state.entities.len(), 1);
+            // Entity ID comes from account_id in login_connected_event (AccountId(1)).
+            assert_eq!(state.entities[0].entity_id, EntityId(1));
+            assert_eq!(state.entities[0].job_id, JobId(0));
+        } else {
+            panic!("Expected Map mode");
+        }
     }
 
     // ══════════════════════════════════════════════════════════════

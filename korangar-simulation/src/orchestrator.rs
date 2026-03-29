@@ -115,10 +115,41 @@ impl SimOrchestrator {
                 );
 
                 lobby_shared.lobby = lobby_state.clone();
+
+                // Extract player entity data before dropping the lock.
+                let player_entity = if matches!(result, crate::lobby_handler::LobbyResult::TransitionToMap) {
+                    lobby_shared.map_transition.as_ref().map(|transition| {
+                        let char_info = &transition.character_information;
+                        crate::entity_state::SimEntityState {
+                            entity_id: ragnarok_packets::EntityId(transition.login_server_login_data.account_id.0),
+                            position: cgmath::Point3::new(0.0, 0.0, 0.0),
+                            tile_position: ragnarok_packets::TilePosition { x: 0, y: 0 },
+                            direction: ragnarok_packets::Direction::South,
+                            movement: None,
+                            idle: true,
+                            movement_speed: char_info.movement_speed as usize,
+                            job_id: char_info.job_id,
+                            head: char_info.head as u16,
+                            sex: char_info.sex,
+                            details: Some(char_info.name.clone()),
+                            health_points: char_info.health_points as i64,
+                            maximum_health_points: char_info.maximum_health_points as i64,
+                            disappearing: None,
+                            picking_up_item: None,
+                        }
+                    })
+                } else {
+                    None
+                };
+
                 drop(lobby_shared);
 
                 if matches!(result, crate::lobby_handler::LobbyResult::TransitionToMap) {
-                    self.mode = SimMode::Map(crate::simulation_state::SimulationState::new(self.shared_game_state.clone()));
+                    let mut sim_state = crate::simulation_state::SimulationState::new(self.shared_game_state.clone());
+                    if let Some(player) = player_entity {
+                        sim_state.entities.push(player);
+                    }
+                    self.mode = SimMode::Map(sim_state);
                 }
             }
             SimMode::Map(state) => {

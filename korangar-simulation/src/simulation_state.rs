@@ -90,19 +90,6 @@ impl SimulationState {
                     }
                     self.collision_data = Some(data);
                 }
-                SimThreadCommand::SetPlayerEntity(player) => {
-                    if let Some(existing) = self.entities.first_mut() {
-                        if existing.entity_id == player.entity_id {
-                            existing.position = player.position;
-                            existing.tile_position = player.tile_position;
-                            existing.movement_speed = player.movement_speed;
-                        } else {
-                            self.entities.insert(0, player);
-                        }
-                    } else {
-                        self.entities.push(player);
-                    }
-                }
                 SimThreadCommand::Tick(tick) => {
                     self.current_tick = tick;
                 }

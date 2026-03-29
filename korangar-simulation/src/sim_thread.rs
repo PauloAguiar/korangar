@@ -8,7 +8,6 @@ use ragnarok_packets::handler::PacketCallback;
 use ragnarok_packets::{ClientTick, EntityId};
 
 use crate::collision::MapCollisionData;
-use crate::entity_state::SimEntityState;
 use crate::network_command::NetworkCommand;
 use crate::orchestrator::SimOrchestrator;
 
@@ -23,11 +22,6 @@ pub enum BufferedAction {
 pub enum SimThreadCommand {
     /// Update the collision data (when changing maps).
     SetCollisionData(Arc<MapCollisionData>),
-
-    /// Add or update the player entity on the sim thread.
-    /// Sent when the player spawns on a map (after CharacterSelected + map
-    /// load). The player is always at index 0 in the entity list.
-    SetPlayerEntity(SimEntityState),
 
     /// Update the client tick.
     Tick(ClientTick),
