@@ -45,7 +45,6 @@ mod world;
 
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::net::{SocketAddr, ToSocketAddrs};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -63,13 +62,13 @@ use korangar_debug::profiling::Profiler;
 use korangar_interface::Interface;
 use korangar_interface::layout::MouseButton;
 use korangar_simulation::{
-    HotkeyState, LoginServerLoginData, MessageColor, SellItem, SupportedPacketVersion,
+    HotkeyState, MessageColor, SellItem, SupportedPacketVersion,
 };
 #[cfg(feature = "debug")]
 use networking::PacketHistory;
 use korangar_simulation::{
-    BuyShopItemsResult, CharacterServerInformation, ClientTick, Direction, HotbarSlot, SellItemsResult,
-    SkillId, SkillLevel, SkillType, TilePosition, UnitId, WorldPosition,
+    BuyShopItemsResult, ClientTick, HotbarSlot, SellItemsResult,
+    SkillId, SkillLevel, SkillType, TilePosition, UnitId,
 };
 use renderer::InterfaceRenderer;
 use rust_state::{ManuallyAssertExt, State};
@@ -241,15 +240,6 @@ struct ActiveStatusEffect {
 }
 
 /// Saved connection/login data for reconnecting to servers.
-/// The networking system itself lives on the sim thread.
-struct ConnectionState {
-    saved_login_data: Option<LoginServerLoginData>,
-    saved_character_server: Option<CharacterServerInformation>,
-    saved_login_server_address: Option<SocketAddr>,
-    saved_password: String,
-    saved_username: String,
-    saved_packet_version: SupportedPacketVersion,
-}
 
 /// Tracks the last-seen generation counters for shared state polling.
 /// Reset on map transitions to force re-application of all state.
@@ -386,7 +376,6 @@ struct Client {
 
     /// Simulation context: networking, connection state, path finder.
     /// Will move to the simulation thread in a future phase.
-    connection: ConnectionState,
 
     particle_holder: ParticleHolder,
     point_light_manager: PointLightManager,
@@ -774,12 +763,6 @@ impl Client {
         });
 
         // TODO: Move all of these to the ClientState
-        let saved_login_data: Option<LoginServerLoginData> = None;
-        let saved_character_server: Option<CharacterServerInformation> = None;
-        let saved_login_server_address = None;
-        let saved_password = String::new();
-        let saved_username = String::new();
-        let saved_packet_version = FALLBACK_PACKET_VERSION;
 
         time_phase!("initialize simulation", {
             #[cfg(feature = "debug")]
@@ -920,14 +903,6 @@ impl Client {
             directional_shadow_partitions,
             point_shadow_camera,
             input_event_buffer,
-            connection: ConnectionState {
-                saved_login_data,
-                saved_character_server,
-                saved_login_server_address,
-                saved_password,
-                saved_username,
-                saved_packet_version,
-            },
             particle_holder,
             point_light_manager,
             effect_holder,
@@ -1742,10 +1717,10 @@ impl Client {
                                 slot: korangar_simulation::HotbarSlot(slot),
                             };
                             self.input_event_buffer.push(input_event);
-                        } else if let Some(login_data) = &self.connection.saved_login_data {
+                        } else {
                             let items = self.client_state.follow(client_state().inventory().items());
                             if let Some(item) = items.iter().find(|i| i.item_id.0 == id) {
-                                self.send_command(korangar_simulation::SimThreadCommand::UseItem { index: item.index, account_id: login_data.account_id });
+                                self.send_command(korangar_simulation::SimThreadCommand::UseItem(item.index));
                             }
                         }
                     }
@@ -1782,12 +1757,9 @@ impl Client {
                 use korangar_debug::overlay::InventoryCommand;
                 match cmd {
                     InventoryCommand::UseItem { index } => {
-                        if let Some(login_data) = &self.connection.saved_login_data {
-                            self.send_command(korangar_simulation::SimThreadCommand::UseItem {
-                                index: korangar_simulation::InventoryIndex(index),
-                                account_id: login_data.account_id,
-                            });
-                        }
+                        self.send_command(korangar_simulation::SimThreadCommand::UseItem(
+                            korangar_simulation::InventoryIndex(index),
+                        ));
                     }
                 }
             }
@@ -3525,7 +3497,7 @@ impl Client {
             korangar_simulation::LobbyState::Disconnected => {
                 self.interface_effects.push(InterfaceEffect::OpenLoginWindow);
             }
-            korangar_simulation::LobbyState::LoginServer { login_data, character_servers } => {
+            korangar_simulation::LobbyState::LoginServer { login_data: _, character_servers } => {
                 // Strip _m/_f suffix from username after first login.
                 {
                     let selected_service_path =
@@ -3539,7 +3511,6 @@ impl Client {
                     }
                 }
 
-                self.connection.saved_login_data = Some(login_data);
                 self.client_state.follow_mut(client_state()).set_character_servers(character_servers);
 
                 self.interface
@@ -3566,7 +3537,6 @@ impl Client {
         self.map_collision_data = None;
 
         // Save connection data for reconnects.
-        self.connection.saved_login_data = Some(transition.login_server_login_data);
 
         // Create the player entity.
         let mut player = Entity::Player(Player::new(
@@ -4042,10 +4012,6 @@ impl Client {
                     None => FALLBACK_PACKET_VERSION,
                 };
 
-                self.connection.saved_login_server_address = Some(socket_address);
-                self.connection.saved_username = username.clone();
-                self.connection.saved_password = password.clone();
-                self.connection.saved_packet_version = packet_version;
 
                 self.send_command(korangar_simulation::SimThreadCommand::Login {
                     address: socket_address,
@@ -4057,17 +4023,12 @@ impl Client {
             InputEvent::SelectServer {
                 character_server_information,
             } => {
-                self.connection.saved_character_server = Some(character_server_information.clone());
 
                 self.send_command(korangar_simulation::SimThreadCommand::DisconnectFromLogin);
 
-                // Korangar should never attempt to connect to the character
-                // server before it logged in to the login server, so it's fine to
-                // unwrap here.
-                let login_data = *self.connection.saved_login_data.as_ref().unwrap();
+                // The sim thread gets login_data from LobbyState and
+                // packet_version from the orchestrator's login_packet_version.
                 self.send_command(korangar_simulation::SimThreadCommand::SelectServer {
-                    packet_version: self.connection.saved_packet_version,
-                    login_data,
                     server: character_server_information,
                 });
             }
@@ -4153,9 +4114,8 @@ impl Client {
                 }
             }
             InputEvent::UseItem { index } => {
-                if let Some(login_data) = &self.connection.saved_login_data {
-                    self.send_command(korangar_simulation::SimThreadCommand::UseItem { index, account_id: login_data.account_id });
-                }
+                // The sim thread gets account_id from its own state.
+                self.send_command(korangar_simulation::SimThreadCommand::UseItem(index));
             }
             InputEvent::MoveItem { source, destination, item } => match (source, destination) {
                 (ItemSource::Inventory, ItemSource::Equipment { position }) => {

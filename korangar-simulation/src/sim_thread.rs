@@ -60,8 +60,6 @@ pub enum SimThreadCommand {
         version: korangar_networking::SupportedPacketVersion,
     },
     SelectServer {
-        packet_version: korangar_networking::SupportedPacketVersion,
-        login_data: korangar_networking::LoginServerLoginData,
         server: ragnarok_packets::CharacterServerInformation,
     },
     DisconnectFromLogin,
@@ -110,10 +108,7 @@ pub enum SimThreadCommand {
         position: ragnarok_packets::EquipPosition,
     },
     UnequipItem(ragnarok_packets::InventoryIndex),
-    UseItem {
-        index: ragnarok_packets::InventoryIndex,
-        account_id: ragnarok_packets::AccountId,
-    },
+    UseItem(ragnarok_packets::InventoryIndex),
 
     // ── Skills ─────────────────────────────────
     CastSkill {
@@ -340,8 +335,9 @@ pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::Network
         SimThreadCommand::Login { address, username, password, version } => {
             NetworkCommand::ConnectToLoginServer { address, username, password, version }
         }
-        SimThreadCommand::SelectServer { packet_version, login_data, server } => {
-            NetworkCommand::ConnectToCharacterServer { packet_version, login_data, server }
+        // SelectServer is handled by the orchestrator (needs login_data + packet_version from state).
+        SimThreadCommand::SelectServer { .. } => {
+            unreachable!("SelectServer must be handled by the orchestrator, not dispatch_to_network")
         }
         SimThreadCommand::DisconnectFromLogin => NetworkCommand::DisconnectFromLoginServer,
         SimThreadCommand::DisconnectFromCharacter => NetworkCommand::DisconnectFromCharacterServer,
@@ -381,8 +377,9 @@ pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::Network
             NetworkCommand::RequestItemEquip { item_index: index, equip_position: position }
         }
         SimThreadCommand::UnequipItem(index) => NetworkCommand::RequestItemUnequip(index),
-        SimThreadCommand::UseItem { index, account_id } => {
-            NetworkCommand::UseItem { index, account_id }
+        // UseItem is handled by the orchestrator (needs account_id from state).
+        SimThreadCommand::UseItem(_) => {
+            unreachable!("UseItem must be handled by the orchestrator, not dispatch_to_network")
         }
 
         // ── Skills ─────────────────────────────────

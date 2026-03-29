@@ -47,6 +47,8 @@ pub struct SimOrchestrator {
     pub(crate) mode: SimMode,
     shared_game_state: crate::shared_state::SharedGameStateHandle,
     shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
+    /// Packet version from the last Login command.
+    pub(crate) login_packet_version: korangar_networking::SupportedPacketVersion,
     /// Saved from the last successful login, used to reconnect on logout.
     pub(crate) saved_connection: Option<SavedConnection>,
 }
@@ -60,6 +62,7 @@ impl SimOrchestrator {
             mode: SimMode::Lobby(LobbyState::Disconnected),
             shared_game_state,
             shared_lobby_state,
+            login_packet_version: korangar_networking::SupportedPacketVersion::_20220406,
             saved_connection: None,
         }
     }
@@ -88,21 +91,30 @@ impl SimOrchestrator {
 
                 // Process commands -- User actions must be executed in all modes.
                 for cmd in commands {
-                    if !cmd.is_sim_command() {
-                        // Save connection data for reconnecting after logout.
-                        if let SimThreadCommand::SelectServer {
-                            packet_version,
-                            login_data,
-                            server,
-                        } = &cmd
-                        {
-                            self.saved_connection = Some(SavedConnection {
-                                packet_version: *packet_version,
-                                login_data: *login_data,
-                                character_server: server.clone(),
-                            });
+                    match cmd {
+                        SimThreadCommand::Login { ref version, .. } => {
+                            self.login_packet_version = *version;
+                            crate::sim_thread::dispatch_to_network(net, cmd);
                         }
-                        crate::sim_thread::dispatch_to_network(net, cmd);
+                        SimThreadCommand::SelectServer { server } => {
+                            // Build the full network command from orchestrator state.
+                            if let LobbyState::LoginServer { login_data, .. } = lobby_state {
+                                self.saved_connection = Some(SavedConnection {
+                                    packet_version: self.login_packet_version,
+                                    login_data: *login_data,
+                                    character_server: server.clone(),
+                                });
+                                net.send(crate::network_command::NetworkCommand::ConnectToCharacterServer {
+                                    packet_version: self.login_packet_version,
+                                    login_data: *login_data,
+                                    server,
+                                });
+                            }
+                        }
+                        other if !other.is_sim_command() => {
+                            crate::sim_thread::dispatch_to_network(net, other);
+                        }
+                        _ => {}
                     }
                 }
 
@@ -155,10 +167,18 @@ impl SimOrchestrator {
             SimMode::Map(state) => {
                 // Route commands: sim commands go to SimulationState, the
                 // rest are network-bound user actions dispatched immediately.
+                // Some commands need orchestrator state and are handled here.
                 let mut sim_commands = Vec::new();
                 for cmd in commands {
                     if cmd.is_sim_command() {
                         sim_commands.push(cmd);
+                    } else if let SimThreadCommand::UseItem(index) = cmd {
+                        if let Some(conn) = &self.saved_connection {
+                            net.send(crate::network_command::NetworkCommand::UseItem {
+                                index,
+                                account_id: conn.login_data.account_id,
+                            });
+                        }
                     } else {
                         crate::sim_thread::dispatch_to_network(net, cmd);
                     }

@@ -1341,9 +1341,15 @@ mod sim_state_tests {
             unknown: [0; 128],
         };
 
-        let cmd = SimThreadCommand::SelectServer {
-            packet_version: korangar_networking::SupportedPacketVersion::_20220406,
+        // The orchestrator needs to be in LoginServer state so it can read login_data,
+        // and needs login_packet_version set (normally done by Login command).
+        orch.login_packet_version = korangar_networking::SupportedPacketVersion::_20220406;
+        orch.mode = SimMode::Lobby(LobbyState::LoginServer {
             login_data,
+            character_servers: vec![server.clone()],
+        });
+
+        let cmd = SimThreadCommand::SelectServer {
             server: server.clone(),
         };
         orch.pump(vec![cmd], vec![], &mut net);
@@ -1362,8 +1368,7 @@ mod sim_state_tests {
         let mut net = new_mock_net();
         let mut orch = new_orch();
 
-        // Full login → map flow, which populates saved_connection via enter_map helper.
-        // We need to manually send ConnectToCharacterServer first to populate saved_connection.
+        // Full login → map flow, which populates saved_connection via SelectServer.
         let login_data = korangar_networking::LoginServerLoginData {
             account_id: ragnarok_packets::AccountId(1),
             login_id1: 100,
@@ -1380,11 +1385,16 @@ mod sim_state_tests {
             unknown: [0; 128],
         };
 
+        // Set up orchestrator state so SelectServer can read login_data.
+        orch.login_packet_version = korangar_networking::SupportedPacketVersion::_20220406;
+        orch.mode = SimMode::Lobby(LobbyState::LoginServer {
+            login_data,
+            character_servers: vec![server.clone()],
+        });
+
         // Populate saved_connection.
         let cmd = SimThreadCommand::SelectServer {
-            packet_version: korangar_networking::SupportedPacketVersion::_20220406,
-            login_data,
-            server,
+            server: server.clone(),
         };
         orch.pump(vec![cmd], vec![], &mut net);
         assert!(orch.saved_connection.is_some());
