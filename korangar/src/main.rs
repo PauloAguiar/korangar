@@ -2603,9 +2603,11 @@ impl Client {
         self.point_light_instructions.clear();
     }
 
-    /// Read all fields from SharedGameState under the lock, then release it.
+    /// Read all fields from SharedGameState (read lock) and SimFrameOutput
+    /// (mutex drain), then release both.
     fn consume_shared_state(&mut self) -> SharedStateSnapshot {
-        let mut sim_state = self.sim_thread.lock_game_state();
+        // Read persistent state under a read lock (no write needed).
+        let sim_state = self.sim_thread.lock_game_state();
         let ready = sim_state.ready;
         let entity_states_generation = sim_state.entity_states_generation;
         let entity_states = if entity_states_generation != self.generations.entity_states {
@@ -2614,8 +2616,6 @@ impl Client {
             None
         };
         let buffered_target = sim_state.buffered_target;
-        let sim_events = std::mem::take(&mut sim_state.sim_events);
-        let return_to_lobby = std::mem::take(&mut sim_state.return_to_lobby);
         let stat_costs_generation = sim_state.stat_costs_generation;
         let stat_costs = if stat_costs_generation != self.generations.stat_costs {
             Some(sim_state.stat_costs.clone())
@@ -2676,19 +2676,18 @@ impl Client {
         } else {
             None
         };
-        let client_tick_sync = sim_state.client_tick_sync.take();
-        let pending_map_change = sim_state.pending_map_change.take();
-        let player_resurrected = std::mem::take(&mut sim_state.player_resurrected);
-        let pending_friend_request = sim_state.pending_friend_request.take();
         drop(sim_state);
+
+        // Drain one-shot frame output from the separate Mutex.
+        let frame = self.sim_thread.take_frame_output();
 
         SharedStateSnapshot {
             ready,
             entity_states,
             entity_states_generation,
             buffered_target,
-            sim_events,
-            return_to_lobby,
+            sim_events: frame.sim_events,
+            return_to_lobby: frame.return_to_lobby,
             stat_costs,
             stat_costs_generation,
             player_stats,
@@ -2709,10 +2708,10 @@ impl Client {
             shop_generation,
             ground_items,
             ground_items_generation,
-            client_tick_sync,
-            pending_map_change,
-            player_resurrected,
-            pending_friend_request,
+            client_tick_sync: frame.client_tick_sync,
+            pending_map_change: frame.pending_map_change,
+            player_resurrected: frame.player_resurrected,
+            pending_friend_request: frame.pending_friend_request,
         }
     }
 

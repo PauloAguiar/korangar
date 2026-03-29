@@ -8,7 +8,7 @@ use crate::entity_state::SimEntityState;
 use crate::game_timer::GameTimer;
 use crate::network_command::NetworkCommand;
 use crate::pathing::PathFinder;
-use crate::shared_state::SharedGameStateHandle;
+use crate::shared_state::{SharedGameStateHandle, SimFrameOutputHandle};
 use crate::sim_thread::BufferedAction;
 use crate::sim_event::SimEvent;
 
@@ -48,10 +48,12 @@ pub struct SimulationState {
     pub(crate) logged_out: bool,
     /// Shared state readable by the main/UI thread via RwLock.
     pub(crate) shared_state: SharedGameStateHandle,
+    /// One-shot frame output, drained by the main thread each frame.
+    pub(crate) frame_output: SimFrameOutputHandle,
 }
 
 impl SimulationState {
-    pub fn new(shared_state: SharedGameStateHandle) -> Self {
+    pub fn new(shared_state: SharedGameStateHandle, frame_output: SimFrameOutputHandle) -> Self {
         Self {
             entities: Vec::new(),
             collision_data: None,
@@ -64,6 +66,7 @@ impl SimulationState {
             game_timer: GameTimer::new(),
             logged_out: false,
             shared_state,
+            frame_output,
         }
     }
 
@@ -186,7 +189,7 @@ impl SimulationState {
             // Timer sync is always processed.
             if let NetworkEvent::UpdateClientTick { client_tick, received_at } = &event {
                 self.game_timer.set_client_tick(*client_tick, *received_at);
-                self.shared_state.write().unwrap().client_tick_sync = Some((*client_tick, *received_at));
+                self.frame_output.lock().unwrap().client_tick_sync = Some((*client_tick, *received_at));
                 continue;
             }
 
@@ -297,6 +300,9 @@ impl SimulationState {
 
 impl Default for SimulationState {
     fn default() -> Self {
-        Self::new(crate::shared_state::new_shared_game_state())
+        Self::new(
+            crate::shared_state::new_shared_game_state(),
+            crate::shared_state::new_sim_frame_output(),
+        )
     }
 }

@@ -1,4 +1,4 @@
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use korangar_networking::{HotkeyState, InventoryItem, MessageColor, NoMetadata, ShopItem};
@@ -157,15 +157,6 @@ pub struct SharedGameState {
     pub tick: u32,
     pub buffered_target: Option<EntityId>,
 
-    // ── Queues (drained by main thread each frame) ─────────
-    /// UI effects produced by the sim thread for the main thread.
-    pub sim_events: Vec<SimEvent>,
-
-    // ── Flags (polled by main thread) ──────────────────────
-    /// Set by sim thread when returning to lobby (logout or disconnect).
-    /// Main thread reads and resets this each frame.
-    pub return_to_lobby: bool,
-
     // ── Connection state ────────────────────────────────────
     pub is_map_server_connected: bool,
 
@@ -199,9 +190,6 @@ pub struct SharedGameState {
     pub hotbar_slots: Vec<HotkeyState>,
     pub hotbar_generation: u64,
 
-    // ── Timer sync ────────────────────────────────────────────
-    pub client_tick_sync: Option<(ClientTick, Instant)>,
-
     // ── Dialog ────────────────────────────────────────────────
     pub dialog: SharedDialogState,
     pub dialog_generation: u64,
@@ -214,12 +202,6 @@ pub struct SharedGameState {
     pub status_effects: Vec<SharedStatusEffect>,
     pub status_effects_generation: u64,
 
-    // ── Map change ────────────────────────────────────────────
-    pub pending_map_change: Option<PendingMapChange>,
-
-    // ── Misc flags ────────────────────────────────────────────
-    pub player_resurrected: bool,
-    pub pending_friend_request: Option<Friend>,
 }
 
 impl Default for SharedGameState {
@@ -232,8 +214,6 @@ impl Default for SharedGameState {
             ready: false,
             tick: 0,
             buffered_target: None,
-            sim_events: Vec::new(),
-            return_to_lobby: false,
             is_map_server_connected: false,
             inventory: Vec::new(),
             friend_list: Vec::new(),
@@ -248,16 +228,12 @@ impl Default for SharedGameState {
             inventory_generation: 0,
             hotbar_slots: Vec::new(),
             hotbar_generation: 0,
-            client_tick_sync: None,
             dialog: SharedDialogState::default(),
             dialog_generation: 0,
             shop: SharedShopState::default(),
             shop_generation: 0,
             status_effects: Vec::new(),
             status_effects_generation: 0,
-            pending_map_change: None,
-            player_resurrected: false,
-            pending_friend_request: None,
         }
     }
 }
@@ -266,4 +242,31 @@ pub type SharedGameStateHandle = Arc<RwLock<SharedGameState>>;
 
 pub fn new_shared_game_state() -> SharedGameStateHandle {
     Arc::new(RwLock::new(SharedGameState::default()))
+}
+
+// ── One-shot frame output (Mutex, drained by main thread) ──
+
+/// One-shot output from the sim thread, drained by the main thread each frame.
+/// Behind a separate Mutex so the main thread only needs a read lock on
+/// SharedGameState for persistent state.
+#[derive(Default)]
+pub struct SimFrameOutput {
+    /// UI effects produced by the sim thread for the main thread.
+    pub sim_events: Vec<SimEvent>,
+    /// Set by sim thread when returning to lobby (logout or disconnect).
+    pub return_to_lobby: bool,
+    /// Pending map change from the sim thread.
+    pub pending_map_change: Option<PendingMapChange>,
+    /// Set when the player is resurrected.
+    pub player_resurrected: bool,
+    /// Incoming friend request.
+    pub pending_friend_request: Option<Friend>,
+    /// Timer sync data from the server.
+    pub client_tick_sync: Option<(ClientTick, Instant)>,
+}
+
+pub type SimFrameOutputHandle = Arc<Mutex<SimFrameOutput>>;
+
+pub fn new_sim_frame_output() -> SimFrameOutputHandle {
+    Arc::new(Mutex::new(SimFrameOutput::default()))
 }

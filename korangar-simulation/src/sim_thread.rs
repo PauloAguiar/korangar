@@ -193,6 +193,7 @@ pub struct SimThreadHandle {
     command_sender: mpsc::Sender<SimThreadCommand>,
     shared_game_state: crate::shared_state::SharedGameStateHandle,
     shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
+    frame_output: crate::shared_state::SimFrameOutputHandle,
     join_handle: Option<thread::JoinHandle<()>>,
     shutdown: Arc<AtomicBool>,
 }
@@ -216,10 +217,12 @@ impl SimThreadHandle {
 
         let (command_sender, command_receiver) = mpsc::channel();
         let shutdown = Arc::new(AtomicBool::new(false));
+        let frame_output = crate::shared_state::new_sim_frame_output();
 
         let thread_shutdown = shutdown.clone();
         let thread_game = shared_game_state.clone();
         let thread_lobby = shared_lobby_state.clone();
+        let thread_frame_output = frame_output.clone();
         let tick_duration = Duration::from_micros(1_000_000 / tick_rate as u64);
 
         let join_handle = thread::Builder::new()
@@ -233,6 +236,7 @@ impl SimThreadHandle {
                     network_event_buffer,
                     thread_game,
                     thread_lobby,
+                    thread_frame_output,
                 );
             })
             .expect("failed to spawn simulation thread");
@@ -241,6 +245,7 @@ impl SimThreadHandle {
             command_sender,
             shared_game_state,
             shared_lobby_state,
+            frame_output,
             join_handle: Some(join_handle),
             shutdown,
         }
@@ -251,11 +256,16 @@ impl SimThreadHandle {
         let _ = self.command_sender.send(command);
     }
 
-    /// Lock shared game state for reading. Takes a write lock to allow
-    /// draining one-shot fields (sim_events, etc.).
-    /// The caller reads what it needs and the lock is released on drop.
-    pub fn lock_game_state(&self) -> std::sync::RwLockWriteGuard<'_, crate::shared_state::SharedGameState> {
-        self.shared_game_state.write().unwrap()
+    /// Lock shared game state for reading (persistent state only).
+    /// One-shot fields are now in SimFrameOutput; use `take_frame_output()`.
+    pub fn lock_game_state(&self) -> std::sync::RwLockReadGuard<'_, crate::shared_state::SharedGameState> {
+        self.shared_game_state.read().unwrap()
+    }
+
+    /// Drain the one-shot frame output written by the sim thread.
+    /// Returns the accumulated output and resets it to default.
+    pub fn take_frame_output(&self) -> crate::shared_state::SimFrameOutput {
+        std::mem::take(&mut *self.frame_output.lock().unwrap())
     }
 
     /// Lock shared lobby state. The main thread polls generation counters
@@ -298,8 +308,9 @@ fn sim_thread_main<Callback: PacketCallback + Send>(
     mut network_event_buffer: NetworkEventBuffer,
     shared_game_state: crate::shared_state::SharedGameStateHandle,
     shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
+    frame_output: crate::shared_state::SimFrameOutputHandle,
 ) {
-    let mut orchestrator = SimOrchestrator::new(shared_game_state, shared_lobby_state);
+    let mut orchestrator = SimOrchestrator::new(shared_game_state, shared_lobby_state, frame_output);
 
     loop {
         let tick_start = Instant::now();

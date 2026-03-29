@@ -396,11 +396,11 @@ mod sim_state_tests {
         assert!(state.entities.is_empty());
         assert!(!state.ready);
         assert!(state.collision_data.is_none());
-        // ChangeMap now writes to shared state instead of producing a SimEvent.
+        // ChangeMap now writes to frame output instead of producing a SimEvent.
         assert!(result.sim_events.is_empty());
-        let shared = state.shared_state.read().unwrap();
-        assert!(shared.pending_map_change.is_some());
-        assert_eq!(shared.pending_map_change.as_ref().unwrap().map_name, "prontera");
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.pending_map_change.is_some());
+        assert_eq!(frame.pending_map_change.as_ref().unwrap().map_name, "prontera");
     }
 
     #[test]
@@ -758,11 +758,11 @@ mod sim_state_tests {
     use crate::{LobbyState, SimMode, SimOrchestrator};
 
     fn new_orch() -> SimOrchestrator {
-        SimOrchestrator::new(crate::new_shared_game_state(), crate::new_shared_lobby_state())
+        SimOrchestrator::new(crate::new_shared_game_state(), crate::new_shared_lobby_state(), crate::new_sim_frame_output())
     }
 
     fn drain_sim_events(orch: &SimOrchestrator) -> Vec<crate::SimEvent> {
-        std::mem::take(&mut orch.shared_game_state().write().unwrap().sim_events)
+        std::mem::take(&mut orch.frame_output().lock().unwrap().sim_events)
     }
 
     fn login_connected_event() -> NetworkEvent {
@@ -2495,7 +2495,7 @@ mod sim_state_tests {
             entity_id: ragnarok_packets::EntityId(999),
         }], &mut net);
 
-        assert!(state.shared_state.read().unwrap().player_resurrected);
+        assert!(state.frame_output.lock().unwrap().player_resurrected);
     }
 
     // ── ChatMessage updates shared state and is forwarded ──
@@ -2773,7 +2773,7 @@ mod sim_state_tests {
 
         // Should be written to shared state, not forwarded as SimEvent.
         assert!(result.sim_events.is_empty());
-        assert!(state.shared_state.read().unwrap().client_tick_sync.is_some());
+        assert!(state.frame_output.lock().unwrap().client_tick_sync.is_some());
     }
 
     // ── ChangeMap clears entities created without collision data ──

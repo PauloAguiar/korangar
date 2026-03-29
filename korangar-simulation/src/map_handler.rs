@@ -52,7 +52,7 @@ impl SimulationState {
             }
             NetworkEvent::ChangeMap { map_name, position } => {
                 self.clear_map_state();
-                self.shared_state.write().unwrap().pending_map_change = Some(
+                self.frame_output.lock().unwrap().pending_map_change = Some(
                     crate::shared_state::PendingMapChange { map_name, position },
                 );
                 return;
@@ -365,7 +365,7 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::FriendRequest { requestee } => {
-                self.shared_state.write().unwrap().pending_friend_request = Some(requestee);
+                self.frame_output.lock().unwrap().pending_friend_request = Some(requestee);
                 return;
             }
             NetworkEvent::ItemObtained { item_id, quantity, is_identified } => {
@@ -488,7 +488,7 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::ResurrectPlayer { entity_id: _ } => {
-                self.shared_state.write().unwrap().player_resurrected = true;
+                self.frame_output.lock().unwrap().player_resurrected = true;
                 return;
             }
             _ => {}

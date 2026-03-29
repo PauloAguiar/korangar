@@ -47,6 +47,7 @@ pub struct SimOrchestrator {
     pub(crate) mode: SimMode,
     shared_game_state: crate::shared_state::SharedGameStateHandle,
     shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
+    frame_output: crate::shared_state::SimFrameOutputHandle,
     /// Packet version from the last Login command.
     pub(crate) login_packet_version: korangar_networking::SupportedPacketVersion,
     /// Saved from the last successful login, used to reconnect on logout.
@@ -57,11 +58,13 @@ impl SimOrchestrator {
     pub fn new(
         shared_game_state: crate::shared_state::SharedGameStateHandle,
         shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
+        frame_output: crate::shared_state::SimFrameOutputHandle,
     ) -> Self {
         Self {
             mode: SimMode::Lobby(LobbyState::Disconnected),
             shared_game_state,
             shared_lobby_state,
+            frame_output,
             login_packet_version: korangar_networking::SupportedPacketVersion::_20220406,
             saved_connection: None,
         }
@@ -73,6 +76,10 @@ impl SimOrchestrator {
 
     pub fn shared_lobby_state(&self) -> &crate::shared_state::SharedLobbyStateHandle {
         &self.shared_lobby_state
+    }
+
+    pub fn frame_output(&self) -> &crate::shared_state::SimFrameOutputHandle {
+        &self.frame_output
     }
 
     /// Execute one iteration: process events, update state, write to shared
@@ -157,7 +164,7 @@ impl SimOrchestrator {
                 drop(lobby_shared);
 
                 if matches!(result, crate::lobby_handler::LobbyResult::TransitionToMap) {
-                    let mut sim_state = crate::simulation_state::SimulationState::new(self.shared_game_state.clone());
+                    let mut sim_state = crate::simulation_state::SimulationState::new(self.shared_game_state.clone(), self.frame_output.clone());
                     if let Some(player) = player_entity {
                         sim_state.entities.push(player);
                     }
@@ -187,7 +194,7 @@ impl SimOrchestrator {
                 let result = state.tick(sim_commands, network_events, net);
 
                 let return_to_lobby = state.logged_out || result.return_to_lobby;
-                // Write all output to shared game state.
+                // Write persistent state to shared game state (read-only from main).
                 {
                     let mut shared = self.shared_game_state.write().unwrap();
                     shared.entity_states = result.entity_states;
@@ -197,9 +204,13 @@ impl SimOrchestrator {
                     shared.ready = result.ready;
                     shared.tick = state.current_tick.0;
                     shared.buffered_target = result.buffered_target;
-                    shared.sim_events.extend(result.sim_events);
+                }
+                // Write one-shot fields to frame output (drained by main each frame).
+                {
+                    let mut frame = self.frame_output.lock().unwrap();
+                    frame.sim_events.extend(result.sim_events);
                     if return_to_lobby {
-                        shared.return_to_lobby = true;
+                        frame.return_to_lobby = true;
                     }
                 }
 
