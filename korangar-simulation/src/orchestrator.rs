@@ -158,6 +158,10 @@ impl SimOrchestrator {
                 for cmd in commands {
                     match cmd {
                         SimThreadCommand::Network(net_cmd) => {
+                            // Player-initiated move cancels any buffered action.
+                            if matches!(net_cmd, crate::NetworkCommand::PlayerMove(_)) {
+                                state.buffered_action = None;
+                            }
                             net.send(net_cmd);
                         }
                         other => sim_commands.push(other),

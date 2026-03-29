@@ -4110,15 +4110,34 @@ mod sim_state_tests {
     }
 
     #[test]
-    fn command_clear_buffered_action() {
+    /// PlayerMove command clears buffered action (player changed their mind).
+    fn player_move_clears_buffered_action() {
         let mut net = new_mock_net();
-        let mut state = SimulationState::default();
-        state.buffered_action = Some(crate::sim_thread::BufferedAction::AttackEntity {
-            entity_id: EntityId(42),
-        });
+        let mut orch = new_orch();
+        enter_map(&mut orch, &mut net);
 
-        state.tick(vec![SimThreadCommand::ClearBufferedAction], vec![], &mut net);
-        assert!(state.buffered_action.is_none());
+        // Set a buffered action on the sim state.
+        if let SimMode::Map(state) = &mut orch.mode {
+            state.collision_data = Some(test_collision_5x5());
+            state.buffered_action = Some(crate::sim_thread::BufferedAction::AttackEntity {
+                entity_id: EntityId(42),
+            });
+        }
+
+        // Send a PlayerMove command — should clear the buffered action.
+        orch.pump(
+            vec![SimThreadCommand::Network(NetworkCommand::PlayerMove(
+                ragnarok_packets::WorldPosition { x: 5, y: 5, direction: ragnarok_packets::Direction::South },
+            ))],
+            vec![],
+            &mut net,
+        );
+
+        if let SimMode::Map(state) = &orch.mode {
+            assert!(state.buffered_action.is_none());
+        } else {
+            panic!("Expected Map mode");
+        }
     }
 
     #[test]

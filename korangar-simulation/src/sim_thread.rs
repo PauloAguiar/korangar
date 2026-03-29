@@ -48,9 +48,6 @@ pub enum SimThreadCommand {
     /// Buffer an action to execute when the player stops moving.
     SetBufferedAction(BufferedAction),
 
-    /// Clear the buffered action (e.g. target died, item picked up).
-    ClearBufferedAction,
-
     /// Update the auto-attack setting.
     SetAutoAttack(bool),
 

@@ -4113,8 +4113,6 @@ impl Client {
                     }));
                 }
 
-                // Unbuffer any buffered action.
-                self.sim_thread.send(korangar_simulation::SimThreadCommand::ClearBufferedAction);
             }
             InputEvent::PlayerInteract { entity_id } => {
                 let entity = self

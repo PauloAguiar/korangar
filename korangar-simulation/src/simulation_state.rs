@@ -112,9 +112,6 @@ impl SimulationState {
                 SimThreadCommand::SetBufferedAction(action) => {
                     self.buffered_action = Some(action);
                 }
-                SimThreadCommand::ClearBufferedAction => {
-                    self.buffered_action = None;
-                }
                 SimThreadCommand::SetAutoAttack(enabled) => {
                     self.auto_attack = enabled;
                 }
