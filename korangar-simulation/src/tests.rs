@@ -308,20 +308,8 @@ mod sim_state_tests {
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
 
-        // Add player at index 0.
-        let player_data = EntityData {
-            entity_id: EntityId(1),
-            movement_speed: 150,
-            job_id: JobId(0),
-            head: 1,
-            position: WorldPosition { x: 0, y: 0, direction: ragnarok_packets::Direction::South },
-            destination: None,
-            health_points: 100,
-            maximum_health_points: 100,
-            head_direction: 0,
-            sex: Sex::Male,
-        };
-        state.tick(vec![], vec![NetworkEvent::AddEntity { entity_data: player_data }], &mut net);
+        // Set player.
+        state.player = Some(make_player(EntityId(1), 0, 0, 150));
 
         // Add ground item that we want to pick up.
         state.tick(vec![], vec![NetworkEvent::AddGroundItem {
@@ -345,7 +333,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert!(!state.entities[0].idle);
+        assert!(!state.player.as_ref().unwrap().idle);
         assert!(state.buffered_action.is_some());
 
         // Advance past movement completion.
@@ -463,7 +451,7 @@ mod sim_state_tests {
         state.auto_attack = true;
 
         // Add player.
-        state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
+        state.player = Some(make_player(EntityId(1), 0, 0, 150));
 
         // Move player and buffer attack.
         state.buffered_action = Some(BufferedAction::AttackEntity { entity_id: EntityId(99) });
@@ -497,7 +485,7 @@ mod sim_state_tests {
         state.set_tick(ragnarok_packets::ClientTick(1000));
         state.auto_attack = false;
 
-        state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
+        state.player = Some(make_player(EntityId(1), 0, 0, 150));
         state.buffered_action = Some(BufferedAction::AttackEntity { entity_id: EntityId(99) });
         state.tick(
             vec![],
@@ -581,22 +569,22 @@ mod sim_state_tests {
     }
 
     #[test]
-    fn sim_state_player_move_targets_first_entity() {
+    fn sim_state_player_move_targets_player_field() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
         state.set_tick(ragnarok_packets::ClientTick(1000));
 
-        // Add player (index 0) and NPC (index 1).
-        state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
+        // Set player as dedicated field, add NPC to entities.
+        state.player = Some(make_player(EntityId(1), 0, 0, 150));
         state.tick(vec![], vec![add_entity_event(EntityId(42), 3, 3, 200)], &mut net);
 
-        // PlayerMove should target first entity (player).
+        // PlayerMove should target the player field.
         state.tick(vec![], vec![player_move_event(0, 0, 2, 0, 1000)], &mut net);
 
-        assert!(!state.entities[0].idle); // Player is moving.
-        assert!(state.entities[1].idle);  // NPC is not affected.
+        assert!(!state.player.as_ref().unwrap().idle); // Player is moving.
+        assert!(state.entities[0].idle);  // NPC is not affected.
     }
 
     #[test]
@@ -676,7 +664,7 @@ mod sim_state_tests {
         state.set_tick(ragnarok_packets::ClientTick(1000));
 
         // Add player at (1,1) and ground item at (1,2) -- adjacent.
-        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
         state.tick(vec![], vec![NetworkEvent::AddGroundItem {
             entity_id: EntityId(99),
             item_id: ragnarok_packets::ItemId(501),
@@ -706,7 +694,7 @@ mod sim_state_tests {
         state.set_tick(ragnarok_packets::ClientTick(1000));
 
         // Add player at (0,0) and ground item at (4,0) -- far away.
-        state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
+        state.player = Some(make_player(EntityId(1), 0, 0, 150));
         state.tick(vec![], vec![NetworkEvent::AddGroundItem {
             entity_id: EntityId(99),
             item_id: ragnarok_packets::ItemId(501),
@@ -1643,6 +1631,24 @@ mod sim_state_tests {
 
     // ── Test helpers ──────────────────────────────────────────
 
+    fn make_player(id: EntityId, x: u16, y: u16, speed: u16) -> crate::entity_state::SimEntityState {
+        crate::entity_state::SimEntityState {
+            entity_id: id,
+            position: cgmath::Point3::new(0.0, 0.0, 0.0),
+            tile_position: TilePosition { x, y },
+            direction: ragnarok_packets::Direction::South,
+            movement: None,
+            idle: true,
+            movement_speed: speed as usize,
+            job_id: ragnarok_packets::JobId(0),
+            head: 1,
+            sex: ragnarok_packets::Sex::Male,
+            details: None,
+            health_points: 100,
+            maximum_health_points: 100,
+        }
+    }
+
     fn add_entity_event(id: EntityId, x: u16, y: u16, speed: u16) -> NetworkEvent {
         NetworkEvent::AddEntity {
             entity_data: EntityData {
@@ -2225,10 +2231,10 @@ mod sim_state_tests {
         assert_eq!(state.entities[0].maximum_health_points, 200);
     }
 
-    // ── EntityPickUpItem sets picking_up_item on entity ──
+    // ── EntityPickUpItem emits SimEvent ──
 
     #[test]
-    fn map_entity_pick_up_item_sets_state() {
+    fn map_entity_pick_up_item_emits_event() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -2242,10 +2248,13 @@ mod sim_state_tests {
             item_entity_id: EntityId(99),
         }], &mut net);
 
-        // Output includes picking_up_item for one frame (main thread sees it).
-        assert_eq!(result.entity_states[0].picking_up_item, Some(TilePosition { x: 2, y: 2 }));
-        // Internal state is cleared after output is produced.
-        assert_eq!(state.entities[0].picking_up_item, None);
+        assert!(result.sim_events.iter().any(|e| matches!(
+            e,
+            SimEvent::EntityPickingUpItem {
+                entity_id: EntityId(42),
+                item_position: TilePosition { x: 2, y: 2 },
+            }
+        )));
     }
 
     // ── PlayerStandUp stops movement ──
@@ -2860,10 +2869,10 @@ mod sim_state_tests {
         assert!(state.ground_items.is_empty());
     }
 
-    // ── RemoveEntity marks entity as disappearing ──
+    // ── RemoveEntity emits disappearing event ──
 
     #[test]
-    fn map_remove_entity_marks_disappearing() {
+    fn map_remove_entity_emits_disappearing() {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
@@ -2871,18 +2880,21 @@ mod sim_state_tests {
 
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
 
-        // RemoveEntity marks the entity as disappearing (visible for one more frame).
         let result = state.tick(vec![], vec![NetworkEvent::RemoveEntity {
             entity_id: EntityId(42),
             reason: ragnarok_packets::DisappearanceReason::OutOfSight,
         }], &mut net);
 
-        // Entity is removed after the update() step outputs it one last time.
+        // Entity removed immediately from sim state.
         assert!(state.entities.is_empty());
-        // The disappearing state is carried in entity_states output.
-        let vanished = result.entity_states.iter().find(|e| e.entity_id == EntityId(42));
-        assert!(vanished.is_some());
-        assert!(vanished.unwrap().disappearing.is_some());
+        // Disappearance communicated via SimEvent.
+        assert!(result.sim_events.iter().any(|e| matches!(
+            e,
+            SimEvent::EntityDisappearing {
+                entity_id: EntityId(42),
+                reason: crate::entity_state::DisappearanceState::Vanished,
+            }
+        )));
     }
 
     // ── SetFriendList updates shared state, not forwarded ──
@@ -3371,67 +3383,8 @@ mod sim_state_tests {
         assert!(result.sim_events.is_empty());
     }
 
-    // ── Disappearing entity with Died reason: visible one frame then removed ──
-
-    #[test]
-    fn map_disappearing_entity_in_output_then_removed() {
-        let mut net = new_mock_net();
-        let mut state = SimulationState::default();
-        state.collision_data = Some(test_collision_5x5());
-        state.set_tick(ragnarok_packets::ClientTick(1000));
-
-        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-
-        // First tick: RemoveEntity with Died reason.
-        let result = state.tick(vec![], vec![NetworkEvent::RemoveEntity {
-            entity_id: EntityId(42),
-            reason: ragnarok_packets::DisappearanceReason::Died,
-        }], &mut net);
-
-        // Entity appears in entity_states with disappearing=Some(Died).
-        let ent = result.entity_states.iter().find(|e| e.entity_id == EntityId(42));
-        assert!(ent.is_some());
-        assert!(matches!(
-            ent.unwrap().disappearing,
-            Some(crate::entity_state::DisappearanceState::Died)
-        ));
-
-        // Second tick: no events, entity should be gone from entity_states.
-        let result2 = state.tick(vec![], vec![], &mut net);
-        let ent2 = result2.entity_states.iter().find(|e| e.entity_id == EntityId(42));
-        assert!(ent2.is_none());
-    }
-
-    // ── Disappearing entity with OutOfSight reason: Vanished state ──
-
-    #[test]
-    fn map_disappearing_vanished_entity() {
-        let mut net = new_mock_net();
-        let mut state = SimulationState::default();
-        state.collision_data = Some(test_collision_5x5());
-        state.set_tick(ragnarok_packets::ClientTick(1000));
-
-        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-
-        // RemoveEntity with OutOfSight reason.
-        let result = state.tick(vec![], vec![NetworkEvent::RemoveEntity {
-            entity_id: EntityId(42),
-            reason: ragnarok_packets::DisappearanceReason::OutOfSight,
-        }], &mut net);
-
-        // Entity appears with disappearing=Some(Vanished).
-        let ent = result.entity_states.iter().find(|e| e.entity_id == EntityId(42));
-        assert!(ent.is_some());
-        assert!(matches!(
-            ent.unwrap().disappearing,
-            Some(crate::entity_state::DisappearanceState::Vanished)
-        ));
-
-        // Second tick: entity gone.
-        let result2 = state.tick(vec![], vec![], &mut net);
-        let ent2 = result2.entity_states.iter().find(|e| e.entity_id == EntityId(42));
-        assert!(ent2.is_none());
-    }
+    // NOTE: Disappearing entity tests moved to remove_entity_emits_disappearing_event_died
+    // and remove_entity_emits_disappearing_event_vanished (SimEvent-based).
 
     // ── ChatMessage accumulates in shared state, not forwarded ──
 
@@ -3700,8 +3653,6 @@ mod sim_state_tests {
             details: None,
             health_points: 100,
             maximum_health_points: 100,
-            disappearing: None,
-            picking_up_item: None,
         };
         state.entities.insert(0, player);
         assert_eq!(state.entities.len(), 2);
@@ -4200,10 +4151,10 @@ mod sim_state_tests {
 
         // After entering map, the sim state should have the player entity.
         if let SimMode::Map(state) = &orch.mode {
-            assert_eq!(state.entities.len(), 1);
+            let player = state.player.as_ref().expect("player should be set after map transition");
             // Entity ID comes from account_id in login_connected_event (AccountId(1)).
-            assert_eq!(state.entities[0].entity_id, EntityId(1));
-            assert_eq!(state.entities[0].job_id, JobId(0));
+            assert_eq!(player.entity_id, EntityId(1));
+            assert_eq!(player.job_id, JobId(0));
         } else {
             panic!("Expected Map mode");
         }
@@ -4485,16 +4436,16 @@ mod sim_state_tests {
         state.collision_data = Some(test_collision_5x5());
 
         // Add player entity with speed 150.
-        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
-        assert_eq!(state.entities[0].movement_speed, 150);
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+        assert_eq!(state.player.as_ref().unwrap().movement_speed, 150);
 
         // Server sends MovementSpeed stat update.
         state.tick(vec![], vec![NetworkEvent::UpdateStat {
             stat_type: ragnarok_packets::StatType::MovementSpeed(200),
         }], &mut net);
 
-        // Entity speed should be updated.
-        assert_eq!(state.entities[0].movement_speed, 200);
+        // Player speed should be updated.
+        assert_eq!(state.player.as_ref().unwrap().movement_speed, 200);
 
         // Shared state player_stats should also have the update.
         let shared = state.shared_state.read().unwrap();
@@ -4634,8 +4585,7 @@ mod sim_state_tests {
         state.collision_data = Some(test_collision_5x5());
 
         // Add player entity.
-        state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
-        net.drain();
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
 
         // ItemSkill with non-passive type should cast on the player.
         state.tick(vec![], vec![NetworkEvent::ItemSkill {
@@ -4671,5 +4621,188 @@ mod sim_state_tests {
         }], &mut net);
 
         assert!(net.commands.is_empty());
+    }
+
+    // ── AddEntity re-announces player ──
+
+    #[test]
+    fn add_entity_matching_player_updates_in_place() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        // Set player at (1,1).
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Server re-announces the player at a new position with updated stats.
+        let entity_data = EntityData {
+            entity_id: EntityId(1),
+            movement_speed: 200,
+            job_id: JobId(42),
+            head: 5,
+            position: WorldPosition { x: 3, y: 4, direction: ragnarok_packets::Direction::South },
+            destination: None,
+            health_points: 80,
+            maximum_health_points: 150,
+            head_direction: 0,
+            sex: Sex::Female,
+        };
+        state.tick(vec![], vec![NetworkEvent::AddEntity { entity_data }], &mut net);
+
+        let player = state.player.as_ref().unwrap();
+        assert_eq!(player.tile_position, TilePosition { x: 3, y: 4 });
+        assert_eq!(player.movement_speed, 200);
+        assert_eq!(player.job_id, JobId(42));
+        assert_eq!(player.head, 5);
+        assert_eq!(player.health_points, 80);
+        assert_eq!(player.maximum_health_points, 150);
+        assert_eq!(player.sex, Sex::Female);
+        // Should NOT be added to entities list.
+        assert!(state.entities.is_empty());
+    }
+
+    #[test]
+    fn add_entity_matching_player_without_collision_data() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        // No collision data set.
+        state.ready = true;
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        state.player = Some(make_player(EntityId(1), 0, 0, 150));
+
+        let entity_data = EntityData {
+            entity_id: EntityId(1),
+            movement_speed: 200,
+            job_id: JobId(0),
+            head: 1,
+            position: WorldPosition { x: 3, y: 4, direction: ragnarok_packets::Direction::South },
+            destination: None,
+            health_points: 100,
+            maximum_health_points: 100,
+            head_direction: 0,
+            sex: Sex::Male,
+        };
+        state.tick(vec![], vec![NetworkEvent::AddEntity { entity_data }], &mut net);
+
+        // Player tile position should be updated even without collision data.
+        let player = state.player.as_ref().unwrap();
+        assert_eq!(player.tile_position, TilePosition { x: 3, y: 4 });
+        assert_eq!(player.movement_speed, 200);
+        // World position stays placeholder (no collision data to compute it).
+        assert_eq!(player.position, cgmath::Point3::new(0.0, 0.0, 0.0));
+    }
+
+    // ── Player always first in entity_states output ──
+
+    #[test]
+    fn player_is_first_in_entity_states_output() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        // Add NPC first, then set player.
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 2, 2, 200)], &mut net);
+        state.player = Some(make_player(EntityId(1), 0, 0, 150));
+
+        let result = state.tick(vec![], vec![], &mut net);
+
+        // Player should be at index 0 regardless of insertion order.
+        assert_eq!(result.entity_states.len(), 2);
+        assert_eq!(result.entity_states[0].entity_id, EntityId(1));
+        assert_eq!(result.entity_states[1].entity_id, EntityId(42));
+    }
+
+    // ── RemoveEntity produces SimEvent instead of transient field ──
+
+    #[test]
+    fn remove_entity_emits_disappearing_event_died() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
+
+        let result = state.tick(vec![], vec![NetworkEvent::RemoveEntity {
+            entity_id: EntityId(42),
+            reason: ragnarok_packets::DisappearanceReason::Died,
+        }], &mut net);
+
+        // Entity removed immediately from sim state.
+        assert!(state.entities.is_empty());
+
+        // Disappearance communicated via SimEvent, not entity_states.
+        assert!(result.entity_states.iter().all(|e| e.entity_id != EntityId(42)));
+        assert!(result.sim_events.iter().any(|e| matches!(
+            e,
+            SimEvent::EntityDisappearing {
+                entity_id: EntityId(42),
+                reason: crate::entity_state::DisappearanceState::Died,
+            }
+        )));
+    }
+
+    #[test]
+    fn remove_entity_emits_disappearing_event_vanished() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.set_tick(ragnarok_packets::ClientTick(1000));
+
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
+
+        let result = state.tick(vec![], vec![NetworkEvent::RemoveEntity {
+            entity_id: EntityId(42),
+            reason: ragnarok_packets::DisappearanceReason::OutOfSight,
+        }], &mut net);
+
+        assert!(state.entities.is_empty());
+        assert!(result.entity_states.iter().all(|e| e.entity_id != EntityId(42)));
+        assert!(result.sim_events.iter().any(|e| matches!(
+            e,
+            SimEvent::EntityDisappearing {
+                entity_id: EntityId(42),
+                reason: crate::entity_state::DisappearanceState::Vanished,
+            }
+        )));
+    }
+
+    // ── EntityPickUpItem produces SimEvent instead of transient field ──
+
+    #[test]
+    fn entity_pick_up_item_emits_event() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
+        state.ground_items.push(crate::shared_state::SharedGroundItem {
+            entity_id: EntityId(99),
+            item_id: ragnarok_packets::ItemId(0),
+            is_identified: false,
+            quantity: 1,
+            position: TilePosition { x: 2, y: 2 },
+            x_offset: 0,
+            y_offset: 0,
+        });
+
+        let result = state.tick(vec![], vec![NetworkEvent::EntityPickUpItem {
+            entity_id: EntityId(42),
+            item_entity_id: EntityId(99),
+        }], &mut net);
+
+        // Pickup communicated via SimEvent, not a field on entity_states.
+        assert!(result.sim_events.iter().any(|e| matches!(
+            e,
+            SimEvent::EntityPickingUpItem {
+                entity_id: EntityId(42),
+                item_position: TilePosition { x: 2, y: 2 },
+            }
+        )));
     }
 }

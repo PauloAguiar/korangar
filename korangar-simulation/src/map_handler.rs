@@ -1,16 +1,33 @@
 use cgmath::Point3;
 use korangar_networking::NetworkEvent;
-use ragnarok_packets::Direction;
+use ragnarok_packets::{Direction, EntityId};
 
 use crate::entity_state::SimEntityState;
 use crate::network_command::NetworkCommand;
 use crate::simulation_state::SimulationState;
-use crate::sim_thread::BufferedAction;
 use crate::sim_event::SimEvent;
+use crate::sim_thread::BufferedAction;
 
 impl SimulationState {
+    /// Find a mutable reference to any entity by ID, checking both the
+    /// player field and the NPC/monster list.
+    fn find_entity_mut(&mut self, id: EntityId) -> Option<&mut SimEntityState> {
+        if let Some(player) = self.player.as_mut() {
+            if player.entity_id == id {
+                return Some(player);
+            }
+        }
+        self.entities.iter_mut().find(|e| e.entity_id == id)
+    }
+
     /// Reset all map-specific state. Called on logout, disconnect, and map change.
-    fn clear_map_state(&mut self) {
+    /// The player entity is preserved across map changes (ChangeMap) since the
+    /// server re-announces it via AddEntity; it is only cleared on full
+    /// logout/disconnect when the session ends.
+    fn clear_map_state(&mut self, clear_player: bool) {
+        if clear_player {
+            self.player = None;
+        }
         self.entities.clear();
         self.ready = false;
         self.buffered_action = None;
@@ -32,14 +49,14 @@ impl SimulationState {
             NetworkEvent::LoggedOut => {
                 // Intentional logout: clean up map state, disconnect map server.
                 // The orchestrator will reconnect to the character server.
-                self.clear_map_state();
+                self.clear_map_state(true);
                 net.send(crate::network_command::NetworkCommand::DisconnectFromMapServer);
                 // Signal the orchestrator to transition to Lobby.
                 self.logged_out = true;
                 return;
             }
             NetworkEvent::MapServerDisconnected { reason } => {
-                self.clear_map_state();
+                self.clear_map_state(true);
                 if reason != korangar_networking::DisconnectReason::ClosedByClient {
                     *return_to_lobby = true;
                 }
@@ -51,7 +68,15 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::ChangeMap { map_name, position } => {
-                self.clear_map_state();
+                // Update player tile position from the server's authoritative
+                // position. World position will be set once collision data loads.
+                if let Some(player) = self.player.as_mut() {
+                    player.tile_position = position;
+                    player.position = Point3::new(0.0, 0.0, 0.0);
+                    player.movement = None;
+                    player.idle = true;
+                }
+                self.clear_map_state(false);
                 self.frame_output.lock().unwrap().pending_map_change = Some(
                     crate::shared_state::PendingMapChange { map_name, position },
                 );
@@ -125,7 +150,7 @@ impl SimulationState {
             NetworkEvent::ItemSkill { skill_id, skill_type, skill_level, .. } => {
                 if *skill_type != ragnarok_packets::SkillType::Passive {
                     // Item-triggered skill: cast immediately on self.
-                    if let Some(player) = self.entities.first() {
+                    if let Some(player) = self.player.as_ref() {
                         net.send(NetworkCommand::CastSkill {
                             skill_id: *skill_id,
                             skill_level: *skill_level,
@@ -188,7 +213,7 @@ impl SimulationState {
                 // If the stat is MovementSpeed, also update the player entity's speed
                 // so the sim thread uses the correct value for pathfinding timing.
                 if let ragnarok_packets::StatType::MovementSpeed(speed) = stat_type {
-                    if let Some(player) = self.entities.first_mut() {
+                    if let Some(player) = self.player.as_mut() {
                         player.movement_speed = *speed as usize;
                     }
                 }
@@ -402,15 +427,13 @@ impl SimulationState {
         // Entity events that don't need collision data: process immediately.
         match event {
             NetworkEvent::RemoveEntity { entity_id, reason } => {
-                // Mark as disappearing instead of removing -- the main thread
-                // needs to see the entity for one more frame to trigger death/fade.
-                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
-                    entity.disappearing = Some(if reason == ragnarok_packets::DisappearanceReason::Died {
-                        crate::entity_state::DisappearanceState::Died
-                    } else {
-                        crate::entity_state::DisappearanceState::Vanished
-                    });
-                }
+                let disappearance = if reason == ragnarok_packets::DisappearanceReason::Died {
+                    crate::entity_state::DisappearanceState::Died
+                } else {
+                    crate::entity_state::DisappearanceState::Vanished
+                };
+                self.entities.retain(|e| e.entity_id != entity_id);
+                sim_events.push(SimEvent::EntityDisappearing { entity_id, reason: disappearance });
                 let targets_removed = self.buffered_action.as_ref().is_some_and(|a| match a {
                     BufferedAction::AttackEntity { entity_id: id } => *id == entity_id,
                     BufferedAction::PickUpItem { entity_id: id } => *id == entity_id,
@@ -421,31 +444,28 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::PlayerStandUp { entity_id } => {
-                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                if let Some(entity) = self.find_entity_mut(entity_id) {
                     entity.movement = None;
                     entity.idle = true;
                 }
                 return;
             }
             NetworkEvent::UpdateEntityDetails { entity_id, name } => {
-                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                if let Some(entity) = self.find_entity_mut(entity_id) {
                     entity.details = Some(name);
                 }
                 return;
             }
             NetworkEvent::UpdateEntityHealth { entity_id, health_points, maximum_health_points } => {
-                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                if let Some(entity) = self.find_entity_mut(entity_id) {
                     entity.health_points = health_points as i64;
                     entity.maximum_health_points = maximum_health_points as i64;
                 }
                 return;
             }
             NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
-                // Store the item's tile position on the entity for pickup animation.
-                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
-                    if let Some(item_pos) = self.ground_items.iter().find(|i| i.entity_id == item_entity_id).map(|i| i.position) {
-                        entity.picking_up_item = Some(item_pos);
-                    }
+                if let Some(item_pos) = self.ground_items.iter().find(|i| i.entity_id == item_entity_id).map(|i| i.position) {
+                    sim_events.push(SimEvent::EntityPickingUpItem { entity_id, item_position: item_pos });
                 }
                 return;
             }
@@ -465,7 +485,7 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical } => {
-                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == destination_entity_id) {
+                if let Some(entity) = self.find_entity_mut(destination_entity_id) {
                     entity.movement = None;
                     entity.idle = true;
                 }
@@ -475,14 +495,14 @@ impl SimulationState {
             NetworkEvent::ChangeJob { account_id, job_id } => {
                 // Update sim entity's job_id. The main thread detects the
                 // change reactively and reloads the model/skill tree layout.
-                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id.0 == account_id.0) {
+                if let Some(entity) = self.find_entity_mut(EntityId(account_id.0)) {
                     entity.job_id = job_id;
                 }
                 return;
             }
             NetworkEvent::ChangeHair { account_id, hair_id } => {
                 // Update sim entity's head. Main thread detects change and reloads model.
-                if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id.0 == account_id.0) {
+                if let Some(entity) = self.find_entity_mut(EntityId(account_id.0)) {
                     entity.head = hair_id as u16;
                 }
                 return;
@@ -494,6 +514,39 @@ impl SimulationState {
             _ => {}
         }
 
+        // Player AddEntity can be handled without collision data — just update
+        // tile position and fields. World position will be corrected when
+        // SetCollisionData arrives.
+        if let NetworkEvent::AddEntity { entity_data } = &event {
+            if let Some(player) = self.player.as_mut() {
+                if player.entity_id == entity_data.entity_id {
+                    let tile_pos = entity_data.position.tile_position();
+                    player.tile_position = tile_pos;
+                    player.job_id = entity_data.job_id;
+                    player.head = entity_data.head;
+                    player.sex = entity_data.sex;
+                    player.health_points = entity_data.health_points as i64;
+                    player.maximum_health_points = entity_data.maximum_health_points as i64;
+                    player.movement_speed = entity_data.movement_speed as usize;
+                    if let Some(ref cd) = self.collision_data {
+                        if let Some(pos) = cd.get_world_position(tile_pos) {
+                            player.position = pos;
+                        }
+                        if let Some(dest) = &entity_data.destination {
+                            player.move_from_to(
+                                cd.as_ref(),
+                                &mut self.path_finder,
+                                tile_pos,
+                                dest.tile_position(),
+                                self.current_tick,
+                            );
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
         // Entity events that need collision data for pathfinding/world position.
         // Defer if collision data is unavailable.
         if let Some(ref cd) = self.collision_data {
@@ -501,6 +554,7 @@ impl SimulationState {
                 NetworkEvent::AddEntity { entity_data } => {
                     let tile_pos = entity_data.position.tile_position();
 
+                    // Existing NPC/monster: update movement if re-announced.
                     if let Some(existing) = self.entities.iter_mut().find(|e| e.entity_id == entity_data.entity_id) {
                         if let Some(dest) = &entity_data.destination {
                             existing.move_from_to(
@@ -512,6 +566,7 @@ impl SimulationState {
                             );
                         }
                     } else {
+                        // New NPC/monster entity.
                         let world_pos = cd.get_world_position(tile_pos)
                             .unwrap_or(Point3::new(0.0, 0.0, 0.0));
                         let mut new_entity = SimEntityState {
@@ -528,8 +583,6 @@ impl SimulationState {
                             details: None,
                             health_points: entity_data.health_points as i64,
                             maximum_health_points: entity_data.maximum_health_points as i64,
-                            disappearing: None,
-                            picking_up_item: None,
                         };
                         if let Some(dest) = &entity_data.destination {
                             new_entity.move_from_to(
@@ -544,7 +597,10 @@ impl SimulationState {
                     }
                 }
                 NetworkEvent::EntityMove { entity_id, origin, destination, starting_timestamp } => {
-                    if let Some(entity) = self.entities.iter_mut().find(|e| e.entity_id == entity_id) {
+                    // Check player first, then entities.
+                    let entity = self.player.as_mut().filter(|p| p.entity_id == entity_id)
+                        .or_else(|| self.entities.iter_mut().find(|e| e.entity_id == entity_id));
+                    if let Some(entity) = entity {
                         entity.move_from_to(
                             cd.as_ref(),
                             &mut self.path_finder,
@@ -555,7 +611,7 @@ impl SimulationState {
                     }
                 }
                 NetworkEvent::PlayerMove { origin, destination, starting_timestamp } => {
-                    if let Some(player) = self.entities.first_mut() {
+                    if let Some(player) = self.player.as_mut() {
                         player.move_from_to(
                             cd.as_ref(),
                             &mut self.path_finder,
@@ -609,8 +665,6 @@ impl SimulationState {
                             details: None,
                             health_points: entity_data.health_points as i64,
                             maximum_health_points: entity_data.maximum_health_points as i64,
-                            disappearing: None,
-                            picking_up_item: None,
                         });
                     }
                 }

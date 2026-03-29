@@ -34,6 +34,8 @@ pub struct SimTickResult {
 /// Login/character selection is handled by the sim thread loop directly
 /// (purely reactive, no simulation needed).
 pub struct SimulationState {
+    /// The player entity, separate from NPCs/monsters to avoid index confusion.
+    pub(crate) player: Option<SimEntityState>,
     pub(crate) entities: Vec<SimEntityState>,
     pub(crate) collision_data: Option<Arc<MapCollisionData>>,
     pub(crate) current_tick: ClientTick,
@@ -55,6 +57,7 @@ pub struct SimulationState {
 impl SimulationState {
     pub fn new(shared_state: SharedGameStateHandle, frame_output: SimFrameOutputHandle) -> Self {
         Self {
+            player: None,
             entities: Vec::new(),
             collision_data: None,
             current_tick: ClientTick(0),
@@ -86,6 +89,11 @@ impl SimulationState {
                     // before collision data was available (they have placeholder
                     // positions). The server shouldn't send entities before
                     // MapLoaded, but this handles edge cases gracefully.
+                    if let Some(player) = &mut self.player {
+                        if let Some(pos) = data.get_world_position(player.tile_position) {
+                            player.position = pos;
+                        }
+                    }
                     for entity in &mut self.entities {
                         if let Some(pos) = data.get_world_position(entity.tile_position) {
                             entity.position = pos;
@@ -146,7 +154,7 @@ impl SimulationState {
                     let item_pos = self.ground_items.iter().find(|i| i.entity_id == entity_id).map(|i| i.position);
                     if let (Some(cd), Some(player), Some(item_pos)) = (
                         self.collision_data.as_ref(),
-                        self.entities.first(),
+                        self.player.as_ref(),
                         item_pos,
                     ) {
                         let player_pos = player.tile_position;
@@ -212,12 +220,16 @@ impl SimulationState {
                 cd.get_world_position(pos).unwrap_or(cgmath::Point3::new(0.0, 0.0, 0.0))
             };
 
+            // Update player separately from other entities.
             let mut player_stopped = false;
-            for (i, entity) in self.entities.iter_mut().enumerate() {
-                let stopped = entity.update(&get_pos, self.current_tick);
-                if i == 0 && stopped {
+            if let Some(player) = &mut self.player {
+                if player.update(&get_pos, self.current_tick) {
                     player_stopped = true;
                 }
+            }
+
+            for entity in self.entities.iter_mut() {
+                entity.update(&get_pos, self.current_tick);
             }
 
             if player_stopped {
@@ -241,35 +253,23 @@ impl SimulationState {
             }
         }
 
-        let states: Vec<_> = self.entities
-            .iter()
-            .map(|e| SimEntityState {
-                entity_id: e.entity_id,
-                position: e.position,
-                tile_position: e.tile_position,
-                direction: e.direction,
-                idle: e.movement.is_none(),
-                movement: None,
-                movement_speed: e.movement_speed,
-                job_id: e.job_id,
-                head: e.head,
-                sex: e.sex,
-                details: e.details.clone(),
-                health_points: e.health_points,
-                maximum_health_points: e.maximum_health_points,
-                disappearing: e.disappearing.clone(),
-                picking_up_item: e.picking_up_item,
-            })
-            .collect();
+        let snapshot = |e: &SimEntityState| SimEntityState {
+            entity_id: e.entity_id,
+            position: e.position,
+            tile_position: e.tile_position,
+            direction: e.direction,
+            idle: e.movement.is_none(),
+            movement: None,
+            movement_speed: e.movement_speed,
+            job_id: e.job_id,
+            head: e.head,
+            sex: e.sex,
+            details: e.details.clone(),
+            health_points: e.health_points,
+            maximum_health_points: e.maximum_health_points,
+        };
 
-        // Clear transient fields after they've been included in the output.
-        // The main thread sees them for one frame to trigger animations.
-        self.entities.retain(|e| e.disappearing.is_none());
-        for entity in &mut self.entities {
-            entity.picking_up_item = None;
-        }
-
-        states
+        self.player.iter().chain(self.entities.iter()).map(snapshot).collect()
     }
 
     /// Convenience: run a full tick (commands + events + update).

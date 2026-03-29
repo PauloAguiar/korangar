@@ -153,8 +153,6 @@ impl SimOrchestrator {
                             details: Some(char_info.name.clone()),
                             health_points: char_info.health_points as i64,
                             maximum_health_points: char_info.maximum_health_points as i64,
-                            disappearing: None,
-                            picking_up_item: None,
                         }
                     })
                 } else {
@@ -165,9 +163,7 @@ impl SimOrchestrator {
 
                 if matches!(result, crate::lobby_handler::LobbyResult::TransitionToMap) {
                     let mut sim_state = crate::simulation_state::SimulationState::new(self.shared_game_state.clone(), self.frame_output.clone());
-                    if let Some(player) = player_entity {
-                        sim_state.entities.push(player);
-                    }
+                    sim_state.player = player_entity;
                     self.mode = SimMode::Map(sim_state);
                 }
             }
