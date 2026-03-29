@@ -3,6 +3,29 @@ use ragnarok_packets::{ClientTick, Direction, EntityId, JobId, Sex, TilePosition
 
 use crate::pathing::{PathFinder, Traversable};
 
+/// Entity type derived from job ID. Determines interaction behavior.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum EntityType {
+    Hidden,
+    Monster,
+    Npc,
+    Player,
+    Warp,
+}
+
+impl From<JobId> for EntityType {
+    fn from(job_id: JobId) -> Self {
+        match job_id.0 {
+            45 => EntityType::Warp,
+            111 => EntityType::Hidden,
+            0..=44 | 4000..=5999 => EntityType::Player,
+            46..=999 | 10000..=19999 => EntityType::Npc,
+            1000..=3999 | 20000..=29999 => EntityType::Monster,
+            _ => EntityType::Npc,
+        }
+    }
+}
+
 /// Diagonal movement takes sqrt(2) times longer than orthogonal movement.
 const DIAGONAL_MULTIPLIER: f32 = std::f32::consts::SQRT_2;
 

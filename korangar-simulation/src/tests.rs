@@ -335,8 +335,9 @@ mod sim_state_tests {
         }], &mut net);
 
         // Start player moving and buffer a pickup.
+        state.buffered_action = Some(BufferedAction::PickUpItem { entity_id: EntityId(99) });
         state.tick(
-            vec![SimThreadCommand::SetBufferedAction(BufferedAction::PickUpItem { entity_id: EntityId(99) })],
+            vec![],
             vec![NetworkEvent::PlayerMove {
                 origin: WorldPosition { x: 0, y: 0, direction: ragnarok_packets::Direction::South },
                 destination: WorldPosition { x: 2, y: 0, direction: ragnarok_packets::Direction::South },
@@ -465,8 +466,9 @@ mod sim_state_tests {
         state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
 
         // Move player and buffer attack.
+        state.buffered_action = Some(BufferedAction::AttackEntity { entity_id: EntityId(99) });
         state.tick(
-            vec![SimThreadCommand::SetBufferedAction(BufferedAction::AttackEntity { entity_id: EntityId(99) })],
+            vec![],
             vec![player_move_event(0, 0, 2, 0, 1000)],
             &mut net,
         );
@@ -496,8 +498,9 @@ mod sim_state_tests {
         state.auto_attack = false;
 
         state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
+        state.buffered_action = Some(BufferedAction::AttackEntity { entity_id: EntityId(99) });
         state.tick(
-            vec![SimThreadCommand::SetBufferedAction(BufferedAction::AttackEntity { entity_id: EntityId(99) })],
+            vec![],
             vec![player_move_event(0, 0, 2, 0, 1000)],
             &mut net,
         );
@@ -524,9 +527,7 @@ mod sim_state_tests {
         state.tick(vec![], vec![add_entity_event(EntityId(99), 3, 3, 200)], &mut net);
 
         // Buffer attack on entity 42.
-        state.process_commands(vec![
-            SimThreadCommand::SetBufferedAction(BufferedAction::AttackEntity { entity_id: EntityId(42) }),
-        ].into_iter(), &mut net);
+        state.buffered_action = Some(BufferedAction::AttackEntity { entity_id: EntityId(42) });
 
         // Remove entity 99 (not the target).
         state.tick(vec![], vec![NetworkEvent::RemoveEntity {
@@ -620,8 +621,9 @@ mod sim_state_tests {
         assert!(state.ground_items.iter().any(|i| i.entity_id == EntityId(99)));
 
         // Start moving toward item with buffered pickup.
+        state.buffered_action = Some(BufferedAction::PickUpItem { entity_id: EntityId(99) });
         state.tick(
-            vec![SimThreadCommand::SetBufferedAction(BufferedAction::PickUpItem { entity_id: EntityId(99) })],
+            vec![],
             vec![player_move_event(0, 0, 3, 0, 1000)],
             &mut net,
         );
@@ -4141,16 +4143,36 @@ mod sim_state_tests {
     }
 
     #[test]
-    fn command_set_auto_attack() {
+    fn player_interact_request_sets_auto_attack() {
         let mut net = new_mock_net();
-        let mut state = SimulationState::default();
-        assert!(!state.auto_attack);
+        let mut orch = new_orch();
+        enter_map(&mut orch, &mut net);
 
-        state.tick(vec![SimThreadCommand::SetAutoAttack(true)], vec![], &mut net);
-        assert!(state.auto_attack);
+        let monster_id = EntityId(42);
 
-        state.tick(vec![SimThreadCommand::SetAutoAttack(false)], vec![], &mut net);
-        assert!(!state.auto_attack);
+        // Add a monster entity (job_id 1002 is in the monster range 1000-3999).
+        if let SimMode::Map(state) = &mut orch.mode {
+            state.collision_data = Some(test_collision_5x5());
+        }
+        orch.pump(vec![], vec![add_entity_event(monster_id, 2, 2, 150)], &mut net);
+
+        // Send PlayerInteractRequest with auto_attack: true.
+        net.drain();
+        orch.pump(
+            vec![SimThreadCommand::PlayerInteractRequest { entity_id: monster_id, auto_attack: true }],
+            vec![],
+            &mut net,
+        );
+
+        if let SimMode::Map(state) = &orch.mode {
+            assert!(state.auto_attack);
+            assert!(matches!(
+                state.buffered_action,
+                Some(BufferedAction::AttackEntity { entity_id }) if entity_id == monster_id
+            ));
+        } else {
+            panic!("Expected Map mode");
+        }
     }
 
     /// The orchestrator creates the player entity from CharacterInformation

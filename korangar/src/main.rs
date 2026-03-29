@@ -4112,43 +4112,11 @@ impl Client {
                 }
             }
             InputEvent::PlayerInteract { entity_id } => {
-                let entity = self
-                    .client_state
-                    .follow_mut(client_state()).entities
-                    .iter_mut()
-                    .find(|entity| entity.get_entity_id() == entity_id);
-
-                if let Some(entity) = entity {
-                    match entity.get_entity_type() {
-                        EntityType::Npc => {
-                            self.send_network(korangar_simulation::NetworkCommand::StartDialog(entity_id));
-                        }
-                        EntityType::Monster => {
-                            let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
-
-                            // Send continuous attack if auto-attack is on.
-                            // The server handles the attack loop natively with action type 7.
-                            if auto_attack {
-                                self.sim_thread.send(korangar_simulation::SimThreadCommand::SetAutoAttack(true));
-                                self.sim_thread.send(korangar_simulation::SimThreadCommand::SetBufferedAction(
-                                    korangar_simulation::BufferedAction::AttackEntity { entity_id },
-                                ));
-                                self.send_network(korangar_simulation::NetworkCommand::PlayerContinuousAttack(entity_id));
-                            } else {
-                                self.send_network(korangar_simulation::NetworkCommand::PlayerAttack(entity_id));
-                            }
-                        }
-                        EntityType::Warp => {
-                            let position = entity.get_tile_position();
-                            self.send_network(korangar_simulation::NetworkCommand::PlayerMove(WorldPosition {
-                                x: position.x,
-                                y: position.y,
-                                direction: Direction::North,
-                            }));
-                        }
-                        _ => {}
-                    }
-                }
+                let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
+                self.sim_thread.send(korangar_simulation::SimThreadCommand::PlayerInteractRequest {
+                    entity_id,
+                    auto_attack,
+                });
             }
             InputEvent::PickUpItem { entity_id } => {
                 self.mouse_cursor.set_state(MouseCursorState::PickUpItem, client_tick);

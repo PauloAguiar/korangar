@@ -109,8 +109,35 @@ impl SimulationState {
                 SimThreadCommand::Network(_) => {
                     // Network commands are handled by the thread wrapper.
                 }
-                SimThreadCommand::SetBufferedAction(action) => {
-                    self.buffered_action = Some(action);
+                SimThreadCommand::PlayerInteractRequest { entity_id, auto_attack } => {
+                    // Find the entity and determine action from its type.
+                    if let Some(entity) = self.entities.iter().find(|e| e.entity_id == entity_id) {
+                        use crate::entity_state::EntityType;
+                        match EntityType::from(entity.job_id) {
+                            EntityType::Npc => {
+                                net.send(NetworkCommand::StartDialog(entity_id));
+                            }
+                            EntityType::Monster => {
+                                if auto_attack {
+                                    self.auto_attack = true;
+                                    self.buffered_action = Some(BufferedAction::AttackEntity { entity_id });
+                                    net.send(NetworkCommand::PlayerContinuousAttack(entity_id));
+                                } else {
+                                    net.send(NetworkCommand::PlayerAttack(entity_id));
+                                }
+                            }
+                            EntityType::Warp => {
+                                let pos = entity.tile_position;
+                                self.buffered_action = None;
+                                net.send(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
+                                    x: pos.x,
+                                    y: pos.y,
+                                    direction: ragnarok_packets::Direction::North,
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 SimThreadCommand::PlayerMoveRequest { destination } => {
                     self.buffered_action = None;
@@ -119,9 +146,6 @@ impl SimulationState {
                         y: destination.y,
                         direction: ragnarok_packets::Direction::North,
                     }));
-                }
-                SimThreadCommand::SetAutoAttack(enabled) => {
-                    self.auto_attack = enabled;
                 }
                 SimThreadCommand::PickUpItemRequest { entity_id } => {
                     let item_pos = self.ground_items.iter().find(|i| i.entity_id == entity_id).map(|i| i.position);

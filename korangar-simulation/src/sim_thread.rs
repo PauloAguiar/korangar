@@ -41,6 +41,11 @@ pub enum SimThreadCommand {
     /// constructs the WorldPosition and sends the PlayerMove packet.
     PlayerMoveRequest { destination: ragnarok_packets::TilePosition },
 
+    /// Request to interact with an entity (NPC dialog, attack monster,
+    /// walk to warp). The sim thread determines the entity type from
+    /// job_id and chooses the appropriate action.
+    PlayerInteractRequest { entity_id: EntityId, auto_attack: bool },
+
     /// Request to pick up a ground item. The sim thread checks distance,
     /// pathfinds if needed, and either sends PickUpItem directly or
     /// PlayerMove + buffered pickup.
@@ -48,12 +53,6 @@ pub enum SimThreadCommand {
 
     /// Execute a network operation through the sim thread's NetworkingSystem.
     Network(NetworkCommand),
-
-    /// Buffer an action to execute when the player stops moving.
-    SetBufferedAction(BufferedAction),
-
-    /// Update the auto-attack setting.
-    SetAutoAttack(bool),
 
     /// Shut down the simulation thread.
     Shutdown,
