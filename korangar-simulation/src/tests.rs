@@ -4105,7 +4105,11 @@ mod sim_state_tests {
         state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
         assert_eq!(state.entities.len(), 1);
 
-        state.tick(vec![SimThreadCommand::ClearEntities], vec![], &mut net);
+        // ChangeMap triggers clear_map_state which clears entities.
+        state.tick(vec![], vec![NetworkEvent::ChangeMap {
+            map_name: "other".to_string(),
+            position: TilePosition { x: 0, y: 0 },
+        }], &mut net);
         assert!(state.entities.is_empty());
         assert!(!state.ready);
         assert!(state.buffered_action.is_none());

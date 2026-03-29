@@ -26,11 +26,6 @@ pub enum SimThreadCommand {
     /// Update the client tick.
     Tick(ClientTick),
 
-    /// Clear all entity state (e.g. on map change). Prevents stale positions
-    /// from being applied to entities on the new map. Also marks the sim
-    /// thread as not ready until a `MapReady` command is received.
-    ClearEntities,
-
     /// Signal that the map has loaded and all entity/collision data is current.
     /// The sim thread processes this after SetCollisionData and
     /// SetPlayerEntity, guaranteeing it has fresh data before producing

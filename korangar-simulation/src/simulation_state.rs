@@ -93,11 +93,6 @@ impl SimulationState {
                 SimThreadCommand::Tick(tick) => {
                     self.current_tick = tick;
                 }
-                SimThreadCommand::ClearEntities => {
-                    self.entities.clear();
-                    self.ready = false;
-                    self.buffered_action = None;
-                }
                 SimThreadCommand::MapReady => {
                     self.ready = true;
                     // Tell the server we're ready. Both collision data (sim) and
