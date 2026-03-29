@@ -11,9 +11,47 @@ use crate::collision::MapCollisionData;
 use crate::network_command::NetworkCommand;
 use crate::orchestrator::SimOrchestrator;
 
-/// High-level user actions sent from the main thread.
-/// The sim thread translates these to protocol-specific NetworkCommands.
-pub enum UserAction {
+/// Buffered actions the sim thread executes when the player stops moving.
+#[derive(Debug, Clone, Copy)]
+pub enum BufferedAction {
+    AttackEntity { entity_id: EntityId },
+    PickUpItem { entity_id: EntityId },
+}
+
+/// Commands sent from the main thread to the simulation thread.
+pub enum SimThreadCommand {
+    // ── System commands (handled by SimulationState) ──────────
+    /// Update the collision data (when changing maps).
+    SetCollisionData(Arc<MapCollisionData>),
+
+    /// Update the client tick.
+    Tick(ClientTick),
+
+    /// Signal that the map has loaded and all entity/collision data is current.
+    /// The sim thread processes this after SetCollisionData and
+    /// SetPlayerEntity, guaranteeing it has fresh data before producing
+    /// output.
+    MapReady,
+
+    /// Request to move the player to a tile position. The sim thread
+    /// constructs the WorldPosition and sends the PlayerMove packet.
+    PlayerMoveRequest { destination: ragnarok_packets::TilePosition },
+
+    /// Request to interact with an entity (NPC dialog, attack monster,
+    /// walk to warp). The sim thread determines the entity type from
+    /// job_id and chooses the appropriate action.
+    PlayerInteractRequest { entity_id: EntityId, auto_attack: bool },
+
+    /// Request to pick up a ground item. The sim thread checks distance,
+    /// pathfinds if needed, and either sends PickUpItem directly or
+    /// PlayerMove + buffered pickup.
+    PickUpItemRequest { entity_id: EntityId },
+
+    /// Shut down the simulation thread.
+    Shutdown,
+
+    // ── Network-bound user actions (dispatched to networking) ──
+
     // ── Connection ─────────────────────────────
     Login {
         address: std::net::SocketAddr,
@@ -135,47 +173,22 @@ pub enum UserAction {
     SendRawToMapServer(Vec<u8>),
 }
 
-/// Buffered actions the sim thread executes when the player stops moving.
-#[derive(Debug, Clone, Copy)]
-pub enum BufferedAction {
-    AttackEntity { entity_id: EntityId },
-    PickUpItem { entity_id: EntityId },
-}
-
-/// Commands sent from the main thread to the simulation thread.
-pub enum SimThreadCommand {
-    /// Update the collision data (when changing maps).
-    SetCollisionData(Arc<MapCollisionData>),
-
-    /// Update the client tick.
-    Tick(ClientTick),
-
-    /// Signal that the map has loaded and all entity/collision data is current.
-    /// The sim thread processes this after SetCollisionData and
-    /// SetPlayerEntity, guaranteeing it has fresh data before producing
-    /// output.
-    MapReady,
-
-    /// Request to move the player to a tile position. The sim thread
-    /// constructs the WorldPosition and sends the PlayerMove packet.
-    PlayerMoveRequest { destination: ragnarok_packets::TilePosition },
-
-    /// Request to interact with an entity (NPC dialog, attack monster,
-    /// walk to warp). The sim thread determines the entity type from
-    /// job_id and chooses the appropriate action.
-    PlayerInteractRequest { entity_id: EntityId, auto_attack: bool },
-
-    /// Request to pick up a ground item. The sim thread checks distance,
-    /// pathfinds if needed, and either sends PickUpItem directly or
-    /// PlayerMove + buffered pickup.
-    PickUpItemRequest { entity_id: EntityId },
-
-    /// Execute a high-level user action. The sim thread translates this to
-    /// protocol-specific NetworkCommands.
-    Action(UserAction),
-
-    /// Shut down the simulation thread.
-    Shutdown,
+impl SimThreadCommand {
+    /// Returns true if this command is handled by the simulation state
+    /// (system commands + sim-processed requests), false if it should be
+    /// dispatched to the network.
+    pub(crate) fn is_sim_command(&self) -> bool {
+        matches!(
+            self,
+            SimThreadCommand::SetCollisionData(_)
+                | SimThreadCommand::Tick(_)
+                | SimThreadCommand::MapReady
+                | SimThreadCommand::PlayerMoveRequest { .. }
+                | SimThreadCommand::PlayerInteractRequest { .. }
+                | SimThreadCommand::PickUpItemRequest { .. }
+                | SimThreadCommand::Shutdown
+        )
+    }
 }
 
 // SimEntityState is defined in entity_state.rs and used directly as shared output.
@@ -319,101 +332,113 @@ fn sim_thread_main<Callback: PacketCallback + Send>(
     }
 }
 
-/// Translate a UserAction into a NetworkCommand and send it.
-pub(crate) fn dispatch_user_action(net: &mut impl crate::network_command::NetworkSender, action: UserAction) {
-    let command = match action {
+/// Translate a network-bound SimThreadCommand into a NetworkCommand and send it.
+/// Panics if called with a system command (use `is_sim_command()` to filter).
+pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::NetworkSender, cmd: SimThreadCommand) {
+    let command = match cmd {
         // ── Connection ─────────────────────────────
-        UserAction::Login { address, username, password, version } => {
+        SimThreadCommand::Login { address, username, password, version } => {
             NetworkCommand::ConnectToLoginServer { address, username, password, version }
         }
-        UserAction::SelectServer { packet_version, login_data, server } => {
+        SimThreadCommand::SelectServer { packet_version, login_data, server } => {
             NetworkCommand::ConnectToCharacterServer { packet_version, login_data, server }
         }
-        UserAction::DisconnectFromLogin => NetworkCommand::DisconnectFromLoginServer,
-        UserAction::DisconnectFromCharacter => NetworkCommand::DisconnectFromCharacterServer,
-        UserAction::LogOut => NetworkCommand::LogOut,
-        UserAction::Respawn => NetworkCommand::Respawn,
+        SimThreadCommand::DisconnectFromLogin => NetworkCommand::DisconnectFromLoginServer,
+        SimThreadCommand::DisconnectFromCharacter => NetworkCommand::DisconnectFromCharacterServer,
+        SimThreadCommand::LogOut => NetworkCommand::LogOut,
+        SimThreadCommand::Respawn => NetworkCommand::Respawn,
 
         // ── Character management ───────────────────
-        UserAction::SelectCharacter(slot) => NetworkCommand::SelectCharacter(slot),
-        UserAction::CreateCharacter { slot, name } => NetworkCommand::CreateCharacter { slot, name },
-        UserAction::DeleteCharacter(id) => NetworkCommand::DeleteCharacter(id),
-        UserAction::SwitchCharacterSlot { origin_slot, destination_slot } => {
+        SimThreadCommand::SelectCharacter(slot) => NetworkCommand::SelectCharacter(slot),
+        SimThreadCommand::CreateCharacter { slot, name } => NetworkCommand::CreateCharacter { slot, name },
+        SimThreadCommand::DeleteCharacter(id) => NetworkCommand::DeleteCharacter(id),
+        SimThreadCommand::SwitchCharacterSlot { origin_slot, destination_slot } => {
             NetworkCommand::SwitchCharacterSlot { origin_slot, destination_slot }
         }
 
         // ── Chat ───────────────────────────────────
-        UserAction::SendMessage { player_name, text } => {
+        SimThreadCommand::SendMessage { player_name, text } => {
             NetworkCommand::SendChatMessage { player_name, text }
         }
 
         // ── Dialog ─────────────────────────────────
-        UserAction::NextDialog(npc_id) => NetworkCommand::NextDialog(npc_id),
-        UserAction::CloseDialog(npc_id) => NetworkCommand::CloseDialog(npc_id),
-        UserAction::ChooseDialogOption { npc_id, option } => {
+        SimThreadCommand::NextDialog(npc_id) => NetworkCommand::NextDialog(npc_id),
+        SimThreadCommand::CloseDialog(npc_id) => NetworkCommand::CloseDialog(npc_id),
+        SimThreadCommand::ChooseDialogOption { npc_id, option } => {
             NetworkCommand::ChooseDialogOption { npc_id, option }
         }
 
         // ── Shop ───────────────────────────────────
-        UserAction::SelectBuyOrSell { shop_id, buy_or_sell } => {
+        SimThreadCommand::SelectBuyOrSell { shop_id, buy_or_sell } => {
             NetworkCommand::SelectBuyOrSell { shop_id, buy_or_sell }
         }
-        UserAction::PurchaseItems(items) => NetworkCommand::PurchaseItems(items),
-        UserAction::SellItems(items) => NetworkCommand::SellItems(items),
-        UserAction::CloseShop => NetworkCommand::CloseShop,
+        SimThreadCommand::PurchaseItems(items) => NetworkCommand::PurchaseItems(items),
+        SimThreadCommand::SellItems(items) => NetworkCommand::SellItems(items),
+        SimThreadCommand::CloseShop => NetworkCommand::CloseShop,
 
         // ── Inventory ──────────────────────────────
-        UserAction::EquipItem { index, position } => {
+        SimThreadCommand::EquipItem { index, position } => {
             NetworkCommand::RequestItemEquip { item_index: index, equip_position: position }
         }
-        UserAction::UnequipItem(index) => NetworkCommand::RequestItemUnequip(index),
-        UserAction::UseItem { index, account_id } => {
+        SimThreadCommand::UnequipItem(index) => NetworkCommand::RequestItemUnequip(index),
+        SimThreadCommand::UseItem { index, account_id } => {
             NetworkCommand::UseItem { index, account_id }
         }
 
         // ── Skills ─────────────────────────────────
-        UserAction::CastSkill { skill_id, skill_level, target_id } => {
+        SimThreadCommand::CastSkill { skill_id, skill_level, target_id } => {
             NetworkCommand::CastSkill { skill_id, skill_level, target_id }
         }
-        UserAction::CastGroundSkill { skill_id, skill_level, target_position } => {
+        SimThreadCommand::CastGroundSkill { skill_id, skill_level, target_position } => {
             NetworkCommand::CastGroundSkill { skill_id, skill_level, target_position }
         }
-        UserAction::CastChannelingSkill { skill_id, skill_level, target_id } => {
+        SimThreadCommand::CastChannelingSkill { skill_id, skill_level, target_id } => {
             NetworkCommand::CastChannelingSkill { skill_id, skill_level, target_id }
         }
-        UserAction::StopChannelingSkill(skill_id) => NetworkCommand::StopChannelingSkill(skill_id),
-        UserAction::LevelUpSkill(skill_id) => NetworkCommand::LevelUpSkill(skill_id),
-        UserAction::RequestStatUp(stat_type) => NetworkCommand::RequestStatUp(stat_type),
+        SimThreadCommand::StopChannelingSkill(skill_id) => NetworkCommand::StopChannelingSkill(skill_id),
+        SimThreadCommand::LevelUpSkill(skill_id) => NetworkCommand::LevelUpSkill(skill_id),
+        SimThreadCommand::RequestStatUp(stat_type) => NetworkCommand::RequestStatUp(stat_type),
 
         // ── Hotbar ─────────────────────────────────
-        UserAction::SetHotkeyData { tab, slot, hotkey_data } => {
+        SimThreadCommand::SetHotkeyData { tab, slot, hotkey_data } => {
             NetworkCommand::SetHotkeyData { tab, slot, hotkey_data }
         }
-        UserAction::SetHotkeyRowShift { tab, rotate } => {
+        SimThreadCommand::SetHotkeyRowShift { tab, rotate } => {
             NetworkCommand::SetHotkeyRowShift { tab, rotate }
         }
 
         // ── Social ─────────────────────────────────
-        UserAction::AddFriend(name) => NetworkCommand::AddFriend(name),
-        UserAction::RemoveFriend { account_id, character_id } => {
+        SimThreadCommand::AddFriend(name) => NetworkCommand::AddFriend(name),
+        SimThreadCommand::RemoveFriend { account_id, character_id } => {
             NetworkCommand::RemoveFriend { account_id, character_id }
         }
-        UserAction::AcceptFriendRequest { account_id, character_id } => {
+        SimThreadCommand::AcceptFriendRequest { account_id, character_id } => {
             NetworkCommand::AcceptFriendRequest { account_id, character_id }
         }
-        UserAction::RejectFriendRequest { account_id, character_id } => {
+        SimThreadCommand::RejectFriendRequest { account_id, character_id } => {
             NetworkCommand::RejectFriendRequest { account_id, character_id }
         }
 
         // ── Query ───────────────────────────────────
-        UserAction::EntityDetails(entity_id) => NetworkCommand::EntityDetails(entity_id),
+        SimThreadCommand::EntityDetails(entity_id) => NetworkCommand::EntityDetails(entity_id),
 
         // ── Debug ──────────────────────────────────
-        UserAction::WarpToMap { map_name, position } => {
+        SimThreadCommand::WarpToMap { map_name, position } => {
             NetworkCommand::WarpToMap { map_name, position }
         }
         #[cfg(feature = "debug")]
-        UserAction::SendRawToMapServer(bytes) => NetworkCommand::SendRawToMapServer(bytes),
+        SimThreadCommand::SendRawToMapServer(bytes) => NetworkCommand::SendRawToMapServer(bytes),
+
+        // System commands should never reach here.
+        SimThreadCommand::SetCollisionData(_)
+        | SimThreadCommand::Tick(_)
+        | SimThreadCommand::MapReady
+        | SimThreadCommand::PlayerMoveRequest { .. }
+        | SimThreadCommand::PlayerInteractRequest { .. }
+        | SimThreadCommand::PickUpItemRequest { .. }
+        | SimThreadCommand::Shutdown => {
+            unreachable!("system commands must not be dispatched to network")
+        }
     };
     net.send(command);
 }

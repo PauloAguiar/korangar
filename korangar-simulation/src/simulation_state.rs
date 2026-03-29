@@ -101,9 +101,6 @@ impl SimulationState {
                     net.send(crate::network_command::NetworkCommand::MapLoaded);
                     net.send(crate::network_command::NetworkCommand::RequestClientTick);
                 }
-                SimThreadCommand::Action(_) => {
-                    // User actions are handled by the thread wrapper.
-                }
                 SimThreadCommand::PlayerInteractRequest { entity_id, auto_attack } => {
                     // Find the entity and determine action from its type.
                     if let Some(entity) = self.entities.iter().find(|e| e.entity_id == entity_id) {
@@ -172,6 +169,9 @@ impl SimulationState {
                     }
                 }
                 SimThreadCommand::Shutdown => {}
+                // Network-bound user action commands are handled by the
+                // orchestrator before reaching here; ignore if any slip through.
+                _ => {}
             }
         }
     }

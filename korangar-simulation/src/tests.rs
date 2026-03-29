@@ -167,7 +167,7 @@ mod sim_state_tests {
 
     use crate::collision::MapCollisionData;
     use crate::network_command::{MockNetworkSender, NetworkCommand, NetworkSender};
-    use crate::sim_thread::{BufferedAction, SimThreadCommand, UserAction};
+    use crate::sim_thread::{BufferedAction, SimThreadCommand};
     use crate::simulation_state::SimulationState;
     use crate::SimEvent;
 
@@ -1304,12 +1304,12 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Send a Login action while in Lobby mode.
-        let cmd = SimThreadCommand::Action(UserAction::Login {
+        let cmd = SimThreadCommand::Login {
             address: "127.0.0.1:6900".parse().unwrap(),
             username: "test".to_string(),
             password: "pass".to_string(),
             version: korangar_networking::SupportedPacketVersion::_20220406,
-        });
+        };
         orch.pump(vec![cmd], vec![], &mut net);
 
         assert_eq!(net.commands.len(), 1);
@@ -1341,11 +1341,11 @@ mod sim_state_tests {
             unknown: [0; 128],
         };
 
-        let cmd = SimThreadCommand::Action(UserAction::SelectServer {
+        let cmd = SimThreadCommand::SelectServer {
             packet_version: korangar_networking::SupportedPacketVersion::_20220406,
             login_data,
             server: server.clone(),
-        });
+        };
         orch.pump(vec![cmd], vec![], &mut net);
 
         assert!(orch.saved_connection.is_some());
@@ -1381,11 +1381,11 @@ mod sim_state_tests {
         };
 
         // Populate saved_connection.
-        let cmd = SimThreadCommand::Action(UserAction::SelectServer {
+        let cmd = SimThreadCommand::SelectServer {
             packet_version: korangar_networking::SupportedPacketVersion::_20220406,
             login_data,
             server,
-        });
+        };
         orch.pump(vec![cmd], vec![], &mut net);
         assert!(orch.saved_connection.is_some());
 
@@ -4379,7 +4379,7 @@ mod sim_state_tests {
 
         // Send an Action while in Map mode.
         orch.pump(
-            vec![SimThreadCommand::Action(UserAction::NextDialog(EntityId(42)))],
+            vec![SimThreadCommand::NextDialog(EntityId(42))],
             vec![],
             &mut net,
         );

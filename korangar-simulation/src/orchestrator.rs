@@ -88,13 +88,13 @@ impl SimOrchestrator {
 
                 // Process commands -- User actions must be executed in all modes.
                 for cmd in commands {
-                    if let SimThreadCommand::Action(action) = cmd {
+                    if !cmd.is_sim_command() {
                         // Save connection data for reconnecting after logout.
-                        if let crate::sim_thread::UserAction::SelectServer {
+                        if let SimThreadCommand::SelectServer {
                             packet_version,
                             login_data,
                             server,
-                        } = &action
+                        } = &cmd
                         {
                             self.saved_connection = Some(SavedConnection {
                                 packet_version: *packet_version,
@@ -102,7 +102,7 @@ impl SimOrchestrator {
                                 character_server: server.clone(),
                             });
                         }
-                        crate::sim_thread::dispatch_user_action(net, action);
+                        crate::sim_thread::dispatch_to_network(net, cmd);
                     }
                 }
 
@@ -153,14 +153,14 @@ impl SimOrchestrator {
                 }
             }
             SimMode::Map(state) => {
-                // Send user actions immediately (no queuing).
+                // Route commands: sim commands go to SimulationState, the
+                // rest are network-bound user actions dispatched immediately.
                 let mut sim_commands = Vec::new();
                 for cmd in commands {
-                    match cmd {
-                        SimThreadCommand::Action(action) => {
-                            crate::sim_thread::dispatch_user_action(net, action);
-                        }
-                        other => sim_commands.push(other),
+                    if cmd.is_sim_command() {
+                        sim_commands.push(cmd);
+                    } else {
+                        crate::sim_thread::dispatch_to_network(net, cmd);
                     }
                 }
 

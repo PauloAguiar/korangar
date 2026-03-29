@@ -20,7 +20,7 @@ pub use game_timer::GameTimer;
 pub use network_command::NetworkSender;
 pub use orchestrator::{LobbyState, SimMode, SimOrchestrator};
 pub use shared_state::{MapTransitionData, PendingMapChange, SharedDialogState, SharedGameStateHandle, SharedGroundItem, SharedLobbyStateHandle, SharedShopState, StatCosts, new_shared_game_state, new_shared_lobby_state};
-pub use sim_thread::{BufferedAction, SimThreadCommand, SimThreadHandle, UserAction};
+pub use sim_thread::{BufferedAction, SimThreadCommand, SimThreadHandle};
 pub use sim_event::SimEvent;
 
 // Re-export networking and packet data types so the UI crate imports
