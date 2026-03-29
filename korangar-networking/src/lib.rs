@@ -597,6 +597,16 @@ where
         }
     }
 
+    /// Send raw bytes to the map server without packet serialization.
+    /// Used by the debug packet crafter to inject arbitrary packets.
+    #[cfg(feature = "debug")]
+    pub fn send_raw_to_map_server(&mut self, bytes: Vec<u8>) -> Result<(), NotConnectedError> {
+        match &mut self.map_server_connection {
+            ServerConnection::Connected { action_sender, .. } => action_sender.send(bytes).map_err(|_| NotConnectedError),
+            _ => Err(NotConnectedError),
+        }
+    }
+
     fn create_login_server_packet_handler(
         packet_callback: Callback,
         packet_version: SupportedPacketVersion,

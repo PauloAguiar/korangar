@@ -539,24 +539,6 @@ impl KeybindingSettings {
         map
     }
 
-    /// Convert all bindings to display entries for the debug overlay.
-    #[cfg(feature = "debug")]
-    pub fn to_display_entries(&self) -> Vec<korangar_debug::overlay::KeybindingDisplayEntry> {
-        self.bindings
-            .iter()
-            .map(|b| korangar_debug::overlay::KeybindingDisplayEntry {
-                action: b.action.display_name().to_owned(),
-                key: format!("{:?}", b.combo.key),
-                alt: b.combo.alt,
-                ctrl: b.combo.ctrl,
-                shift: b.combo.shift,
-                trigger: format!("{:?}", b.trigger),
-                debug_only: b.action.is_debug_only(),
-                category: b.action.category().to_owned(),
-                mode: b.action.binding_mode().to_owned(),
-            })
-            .collect()
-    }
 
     /// Update the key combo of a binding at the given index.
     #[cfg(feature = "debug")]
