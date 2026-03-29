@@ -37,6 +37,10 @@ pub enum SimThreadCommand {
     /// output.
     MapReady,
 
+    /// Request to move the player to a tile position. The sim thread
+    /// constructs the WorldPosition and sends the PlayerMove packet.
+    PlayerMoveRequest { destination: ragnarok_packets::TilePosition },
+
     /// Request to pick up a ground item. The sim thread checks distance,
     /// pathfinds if needed, and either sends PickUpItem directly or
     /// PlayerMove + buffered pickup.

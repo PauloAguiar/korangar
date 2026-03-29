@@ -112,6 +112,14 @@ impl SimulationState {
                 SimThreadCommand::SetBufferedAction(action) => {
                     self.buffered_action = Some(action);
                 }
+                SimThreadCommand::PlayerMoveRequest { destination } => {
+                    self.buffered_action = None;
+                    net.send(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
+                        x: destination.x,
+                        y: destination.y,
+                        direction: ragnarok_packets::Direction::North,
+                    }));
+                }
                 SimThreadCommand::SetAutoAttack(enabled) => {
                     self.auto_attack = enabled;
                 }

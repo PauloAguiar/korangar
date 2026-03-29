@@ -4106,13 +4106,10 @@ impl Client {
             }
             InputEvent::PlayerMove { destination } => {
                 if self.client_state.try_follow(this_entity()).is_some() {
-                    self.send_network(korangar_simulation::NetworkCommand::PlayerMove(WorldPosition {
-                        x: destination.x,
-                        y: destination.y,
-                        direction: Direction::North,
-                    }));
+                    self.sim_thread.send(korangar_simulation::SimThreadCommand::PlayerMoveRequest {
+                        destination,
+                    });
                 }
-
             }
             InputEvent::PlayerInteract { entity_id } => {
                 let entity = self

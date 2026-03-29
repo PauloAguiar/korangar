@@ -4124,11 +4124,11 @@ mod sim_state_tests {
             });
         }
 
-        // Send a PlayerMove command — should clear the buffered action.
+        // Send a PlayerMoveRequest — should clear the buffered action.
         orch.pump(
-            vec![SimThreadCommand::Network(NetworkCommand::PlayerMove(
-                ragnarok_packets::WorldPosition { x: 5, y: 5, direction: ragnarok_packets::Direction::South },
-            ))],
+            vec![SimThreadCommand::PlayerMoveRequest {
+                destination: TilePosition { x: 5, y: 5 },
+            }],
             vec![],
             &mut net,
         );
