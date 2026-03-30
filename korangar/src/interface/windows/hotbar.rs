@@ -1,5 +1,5 @@
 use korangar_interface::window::{CustomWindow, Window};
-use rust_state::Path;
+use rust_state::{Path, PathExt};
 
 use crate::interface::windows::WindowClass;
 use crate::state::hotbar::HotbarSlotContent;
@@ -28,6 +28,8 @@ where
     fn to_window<'a>(self) -> impl Window<ClientState> + 'a {
         use korangar_interface::prelude::*;
 
+        let hotbar_path = self.hotbar_path;
+
         window! {
             title: client_state().localization().hotbar_window_title(),
             class: Self::window_class(),
@@ -35,13 +37,17 @@ where
             elements: (
                 split! {
                     gaps: theme().window().gaps(),
-                    children: std::array::from_fn::<_, N, _>(|_slot| {
-                        // TODO: Render skill_box for Skill variants and item display for Item
-                        // variants. Currently showing empty placeholders because the skill_box
-                        // component requires a LearnableSkill path, which does not match the
-                        // HotbarSlotContent enum. A new hotbar_slot_box component is needed.
-                        text! {
-                            text: "",
+                    children: std::array::from_fn::<_, N, _>(|slot| {
+                        let label = ComputedSelector::new_default(move |state: &ClientState| {
+                            match &hotbar_path.follow_safe(state)[slot] {
+                                Some(HotbarSlotContent::Skill(skill)) => format!("{}", skill.skill_name),
+                                Some(HotbarSlotContent::Item { name, .. }) => name.clone(),
+                                None => format!("{}", slot + 1),
+                            }
+                        });
+                        button! {
+                            text: label,
+                            event: crate::input::InputEvent::ActivateHotbarSlot { slot: korangar_simulation::HotbarSlot(slot as u16) },
                         }
                     }),
                 },
