@@ -309,6 +309,7 @@ struct SharedStateSnapshot {
     pending_map_change: Option<korangar_simulation::PendingMapChange>,
     player_resurrected: bool,
     pending_friend_request: Option<korangar_simulation::Friend>,
+    pending_skill_targeting: Option<korangar_simulation::SkillTargetingRequest>,
 }
 
 struct Client {
@@ -2005,6 +2006,7 @@ impl Client {
             pending_map_change: frame.pending_map_change,
             player_resurrected: frame.player_resurrected,
             pending_friend_request: frame.pending_friend_request,
+            pending_skill_targeting: frame.pending_skill_targeting,
         }
     }
 
@@ -2312,6 +2314,20 @@ impl Client {
         // Friend request -- open friend request window.
         if let Some(requestee) = snapshot.pending_friend_request {
             self.interface_effects.push(InterfaceEffect::OpenFriendRequestWindow(requestee));
+        }
+
+        // Skill targeting -- sim thread requested targeting, set buffered action
+        // so the main thread shows the targeting cursor.
+        if let Some(targeting) = snapshot.pending_skill_targeting {
+            use korangar_simulation::SkillTargetingRequest;
+            self.client_state.follow_mut(client_state()).buffered_action = Some(match targeting {
+                SkillTargetingRequest::Entity { skill_id, skill_level, fallback_self_cast } => {
+                    BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast }
+                }
+                SkillTargetingRequest::Ground { skill_id, skill_level } => {
+                    BufferedAction::SkillTargetGround { skill_id, skill_level }
+                }
+            });
         }
 
         if snapshot.return_to_lobby {
@@ -3453,61 +3469,7 @@ impl Client {
                 }
             }
             InputEvent::ActivateHotbarSlot { slot } => {
-                let slot_content = self.client_state.follow(client_state()).hotbar.get_slot(slot).clone();
-                match slot_content {
-                    Some(HotbarSlotContent::Skill(learnable_skill)) => {
-                        if let Some(learned_skill) =
-                            self.client_state
-                                .follow(client_state()).skill_tree.skills()
-                                .iter()
-                                .find(|learned_skill| {
-                                    learned_skill.skill_id == learnable_skill.skill_id
-                                        && learned_skill.skill_level.0 >= learnable_skill.maximum_level.0
-                                })
-                        {
-                            let skill_id = learnable_skill.skill_id;
-                            let skill_level = learnable_skill.maximum_level;
-
-                            match learned_skill.skill_type {
-                                SkillType::Passive => {}
-                                SkillType::SelfCast => {
-                                    if skill_id == ROLLING_CUTTER_ID {
-                                        self.send_command(korangar_simulation::SimThreadCommand::CastChannelingSkill {
-                                            skill_id,
-                                            skill_level,
-                                            target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                        });
-                                    } else {
-                                        self.send_command(korangar_simulation::SimThreadCommand::CastSkill {
-                                            skill_id,
-                                            skill_level,
-                                            target_id: self.client_state.follow(this_entity().manually_asserted()).get_entity_id(),
-                                        });
-                                    }
-                                }
-                                SkillType::Attack => {
-                                    self.client_state.follow_mut(client_state()).buffered_action =
-                                        Some(BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast: false });
-                                }
-                                SkillType::Support => {
-                                    self.client_state.follow_mut(client_state()).buffered_action =
-                                        Some(BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast: true });
-                                }
-                                SkillType::Ground | SkillType::Trap => {
-                                    self.client_state.follow_mut(client_state()).buffered_action =
-                                        Some(BufferedAction::SkillTargetGround { skill_id, skill_level });
-                                }
-                            }
-                        }
-                    }
-                    Some(HotbarSlotContent::Item { item_id, .. }) => {
-                        let items = self.client_state.follow(client_state().inventory().items());
-                        if let Some(item) = items.iter().find(|i| i.item_id == item_id) {
-                            self.send_command(korangar_simulation::SimThreadCommand::UseItem(item.index));
-                        }
-                    }
-                    None => {}
-                }
+                self.send_command(korangar_simulation::SimThreadCommand::ActivateHotbarSlot { slot });
             }
             InputEvent::StopSkill { slot } => {
                 if let Some(HotbarSlotContent::Skill(skill)) = self.client_state.follow(client_state()).hotbar.get_slot(slot)
@@ -3517,47 +3479,18 @@ impl Client {
                 }
             }
             InputEvent::ResolveSkillTarget { mouse_target } => {
-                let buffered_action = self.client_state.follow_mut(client_state()).buffered_action.take();
-                if let Some(action) = buffered_action {
-                    match action {
-                        BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast } => {
-                            match mouse_target {
-                                PickerTarget::Entity(entity_id) => {
-                                    self.send_command(korangar_simulation::SimThreadCommand::CastSkill {
-                                        skill_id,
-                                        skill_level,
-                                        target_id: entity_id,
-                                    });
-                                }
-                                _ if fallback_self_cast => {
-                                    let self_id = self.client_state.follow(this_entity().manually_asserted()).get_entity_id();
-                                    self.send_command(korangar_simulation::SimThreadCommand::CastSkill {
-                                        skill_id,
-                                        skill_level,
-                                        target_id: self_id,
-                                    });
-                                }
-                                _ => {
-                                    // No valid target, keep targeting active.
-                                    self.client_state.follow_mut(client_state()).buffered_action = Some(action);
-                                }
-                            }
-                        }
-                        BufferedAction::SkillTargetGround { skill_id, skill_level } => {
-                            if let PickerTarget::Tile { x, y } = mouse_target {
-                                self.send_command(korangar_simulation::SimThreadCommand::CastGroundSkill {
-                                    skill_id,
-                                    skill_level,
-                                    target_position: TilePosition { x, y },
-                                });
-                            } else {
-                                // No valid target, keep targeting active.
-                                self.client_state.follow_mut(client_state()).buffered_action = Some(action);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                let target_entity = match mouse_target {
+                    PickerTarget::Entity(id) => Some(id),
+                    _ => None,
+                };
+                let target_position = match mouse_target {
+                    PickerTarget::Tile { x, y } => Some(TilePosition { x, y }),
+                    _ => None,
+                };
+                self.send_command(korangar_simulation::SimThreadCommand::ResolveSkillTarget {
+                    target_entity,
+                    target_position,
+                });
             }
             InputEvent::CancelSkillTarget => {
                 if self.client_state.follow(client_state()).buffered_action
