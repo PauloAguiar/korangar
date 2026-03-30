@@ -18,43 +18,53 @@ use crate::state::skills::LearnableSkill;
 use crate::world::MarkerIdentifier;
 use crate::world::ResourceMetadata;
 
-/// An event triggered by the user through mouse or keyboard input.
+/// Camera-related input events (player and debug cameras).
 #[derive(Clone, Debug)]
-pub enum InputEvent {
-    /// Log in to the login server.
-    LogIn {
-        /// Id of the selected service.
-        service_id: ServiceId,
-        /// Account username.
-        username: String,
-        /// Account password.
-        password: String,
-    },
-    /// Select a character server.
-    SelectServer {
-        /// Selected character server.
-        character_server_information: CharacterServerInformation,
-    },
-    /// Respawn the player.
-    Respawn,
-    /// Log out of the map server.
-    LogOut,
-    /// Log out of the character server.
-    LogOutCharacter,
-    /// Exit Korangar.
-    Exit,
+pub enum CameraEvent {
     /// Zoom the player camera.
-    ZoomCamera {
+    Zoom {
         /// Amount to zoom.
         zoom_factor: f32,
     },
     /// Rotate the player camera.
-    RotateCamera {
+    Rotate {
         /// Amount of rotation.
         rotation: f32,
     },
     /// Reset the player camera rotation.
-    ResetCameraRotation,
+    ResetRotation,
+    /// Move the view direction of the debug camera.
+    #[cfg(feature = "debug")]
+    LookAround {
+        /// Offset of the view direction.
+        offset: Vector2<f32>,
+    },
+    /// Move the debug camera forward.
+    #[cfg(feature = "debug")]
+    MoveForward,
+    /// Move the debug camera backward.
+    #[cfg(feature = "debug")]
+    MoveBackward,
+    /// Move the debug camera left.
+    #[cfg(feature = "debug")]
+    MoveLeft,
+    /// Move the debug camera right.
+    #[cfg(feature = "debug")]
+    MoveRight,
+    /// Move the debug camera up.
+    #[cfg(feature = "debug")]
+    MoveUp,
+    /// Set the debug camera speed to its higher value.
+    #[cfg(feature = "debug")]
+    Accelerate,
+    /// Set the debug camera speed to its lower value.
+    #[cfg(feature = "debug")]
+    Decelerate,
+}
+
+/// UI-related input events (window toggles, character selection UI, debug windows).
+#[derive(Clone, Debug)]
+pub enum UiEvent {
     /// Open or close the menu window. Only works while playing.
     ToggleMenuWindow,
     /// Open or close the inventory window. Only works while playing.
@@ -91,6 +101,78 @@ pub enum InputEvent {
     },
     /// Cancel character creation and return to character selection.
     CancelCharacterCreation,
+    /// Open or close the render options window.
+    #[cfg(feature = "debug")]
+    ToggleRenderOptionsWindow,
+    /// Open the map data window.
+    #[cfg(feature = "debug")]
+    OpenMapDataWindow,
+    /// Open or close the client state inspector window.
+    #[cfg(feature = "debug")]
+    ToggleClientStateInspectorWindow,
+    /// Open or close the maps window. Only works while playing.
+    #[cfg(feature = "debug")]
+    ToggleMapsWindow,
+    /// Open or close the commands window. Only works while playing.
+    #[cfg(feature = "debug")]
+    ToggleCommandsWindow,
+    /// Open the theme inspector window.
+    #[cfg(feature = "debug")]
+    ToggleThemeInspectorWindow,
+    /// Open or close the profiler window.
+    #[cfg(feature = "debug")]
+    ToggleProfilerWindow,
+    /// Open or close the packet inspector window.
+    #[cfg(feature = "debug")]
+    TogglePacketInspectorWindow,
+    /// Open the cache statistics window.
+    #[cfg(feature = "debug")]
+    ToggleCacheStatisticsWindow,
+    /// Toggle the debug overlay visibility.
+    #[cfg(feature = "debug")]
+    ToggleDebugOverlay,
+    /// Reload the language from disk.
+    #[cfg(feature = "debug")]
+    ReloadLanguage,
+    /// Save the language to disk.
+    #[cfg(feature = "debug")]
+    SaveLanguage,
+    /// Open a window with the details for a marker.
+    #[cfg(feature = "debug")]
+    OpenMarkerDetails {
+        /// Id of the marker to inspect.
+        marker_identifier: MarkerIdentifier,
+    },
+    /// Open a window to inspect a frame.
+    #[cfg(feature = "debug")]
+    InspectFrame { measurement: FrameMeasurement },
+}
+
+/// Game-logic input events (login, movement, dialog, shop, skills, friends, etc.).
+#[derive(Clone, Debug)]
+pub enum GameEvent {
+    /// Exit Korangar.
+    Exit,
+    /// Log in to the login server.
+    LogIn {
+        /// Id of the selected service.
+        service_id: ServiceId,
+        /// Account username.
+        username: String,
+        /// Account password.
+        password: String,
+    },
+    /// Select a character server.
+    SelectServer {
+        /// Selected character server.
+        character_server_information: CharacterServerInformation,
+    },
+    /// Respawn the player.
+    Respawn,
+    /// Log out of the map server.
+    LogOut,
+    /// Log out of the character server.
+    LogOutCharacter,
     /// Create a new character.
     CreateCharacter {
         /// Slot in which to create the new character.
@@ -249,12 +331,6 @@ pub enum InputEvent {
         /// sequentially from start to end.
         skill_ids: Vec<SkillId>,
     },
-    /// Reload the language from disk.
-    #[cfg(feature = "debug")]
-    ReloadLanguage,
-    /// Save the language to disk.
-    #[cfg(feature = "debug")]
-    SaveLanguage,
     /// Warp the player.
     #[cfg(feature = "debug")]
     WarpToMap {
@@ -263,72 +339,17 @@ pub enum InputEvent {
         /// Position on the new map after the warp.
         position: TilePosition,
     },
-    /// Open a window with the details for a marker.
-    #[cfg(feature = "debug")]
-    OpenMarkerDetails {
-        /// Id of the marker to inspect.
-        marker_identifier: MarkerIdentifier,
-    },
-    /// Open or close the render options window.
-    #[cfg(feature = "debug")]
-    ToggleRenderOptionsWindow,
-    /// Open the map data window.
-    #[cfg(feature = "debug")]
-    OpenMapDataWindow,
-    /// Open or close the client state inspector window.
-    #[cfg(feature = "debug")]
-    ToggleClientStateInspectorWindow,
-    /// Open or close the maps window. Only works while playing.
-    #[cfg(feature = "debug")]
-    ToggleMapsWindow,
-    /// Open or close the commands window. Only works while playing.
-    #[cfg(feature = "debug")]
-    ToggleCommandsWindow,
-    /// Open the theme inspector window.
-    #[cfg(feature = "debug")]
-    ToggleThemeInspectorWindow,
-    /// Open or close the profiler window.
-    #[cfg(feature = "debug")]
-    ToggleProfilerWindow,
-    /// Open or close the packet inspector window.
-    #[cfg(feature = "debug")]
-    TogglePacketInspectorWindow,
-    /// Open the cache statistics window.
-    #[cfg(feature = "debug")]
-    ToggleCacheStatisticsWindow,
-    /// Move the view direction of the debug camera.
-    #[cfg(feature = "debug")]
-    CameraLookAround {
-        /// Offset of the view direction.
-        offset: Vector2<f32>,
-    },
-    /// Move the debug camera forward.
-    #[cfg(feature = "debug")]
-    CameraMoveForward,
-    /// Move the debug camera backward.
-    #[cfg(feature = "debug")]
-    CameraMoveBackward,
-    /// Move the debug camera left.
-    #[cfg(feature = "debug")]
-    CameraMoveLeft,
-    /// Move the debug camera right.
-    #[cfg(feature = "debug")]
-    CameraMoveRight,
-    /// Move the debug camera up.
-    #[cfg(feature = "debug")]
-    CameraMoveUp,
-    /// Set the debug camera speed to its higher value.
-    #[cfg(feature = "debug")]
-    CameraAccelerate,
-    /// Set the debug camera speed to its lower value.
-    #[cfg(feature = "debug")]
-    CameraDecelerate,
-    /// Toggle the debug overlay visibility.
-    #[cfg(feature = "debug")]
-    ToggleDebugOverlay,
-    /// Open a window to inspect a frame.
-    #[cfg(feature = "debug")]
-    InspectFrame { measurement: FrameMeasurement },
+}
+
+/// An event triggered by the user through mouse or keyboard input.
+#[derive(Clone, Debug)]
+pub enum InputEvent {
+    /// A camera-related event.
+    Camera(CameraEvent),
+    /// A UI-related event.
+    Ui(UiEvent),
+    /// A game-logic event.
+    Game(GameEvent),
 }
 
 impl From<InputEvent> for Event<ClientState> {

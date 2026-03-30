@@ -7,7 +7,7 @@ use korangar_interface::window::{CustomWindow, Window};
 use korangar_simulation::{CharacterServerInformation, CharacterServerInformationPathExt};
 use rust_state::{Path, State};
 
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::interface::windows::WindowClass;
 use crate::state::localization::LocalizationPathExt;
 use crate::state::theme::InterfaceThemeType;
@@ -67,7 +67,7 @@ where
                                 text: self.path.index(index).manually_asserted().server_name(),
                                 event: move |state: &State<ClientState>, queue: &mut EventQueue<ClientState>| {
                                     let character_server_information = state.get(&path).clone();
-                                    queue.queue(InputEvent::SelectServer { character_server_information });
+                                    queue.queue(InputEvent::Game(GameEvent::SelectServer { character_server_information }));
                                 },
                             }));
                         }

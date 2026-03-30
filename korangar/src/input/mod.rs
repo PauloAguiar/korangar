@@ -9,7 +9,7 @@ use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::keyboard::KeyCode;
 
-pub use self::event::InputEvent;
+pub use self::event::{CameraEvent, GameEvent, InputEvent, UiEvent};
 pub use self::key::Key;
 pub use self::mode::{Grabbed, MouseInputMode, MouseModeExt};
 use crate::graphics::{PickerTarget, ScreenPosition, ScreenSize};
@@ -269,7 +269,7 @@ impl InputSystem {
         #[cfg(feature = "debug")]
         if self.right_mouse_button.down() && !self.right_mouse_button.pressed() && process_mouse && use_debug_camera {
             let offset = -cgmath::Vector2::new(self.mouse_delta.width, self.mouse_delta.height);
-            events.push(InputEvent::CameraLookAround { offset });
+            events.push(InputEvent::Camera(CameraEvent::LookAround { offset }));
         }
 
         self.input_buffer.clear();

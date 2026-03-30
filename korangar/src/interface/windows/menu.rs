@@ -1,6 +1,6 @@
 use korangar_interface::window::{CustomWindow, Window};
 
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent, UiEvent};
 use crate::interface::windows::WindowClass;
 #[cfg(feature = "debug")]
 use crate::state::client_theme;
@@ -29,25 +29,25 @@ impl CustomWindow<ClientState> for MenuWindow {
             elements: (
                 button! {
                     text: client_state().localization().game_settings_button_text(),
-                    event: InputEvent::ToggleGameSettingsWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleGameSettingsWindow),
                 },
                 button! {
                     text: client_state().localization().interface_settings_button_text(),
-                    event: InputEvent::ToggleInterfaceSettingsWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleInterfaceSettingsWindow),
                 },
                 button! {
                     text: client_state().localization().graphics_settings_button_text(),
-                    event: InputEvent::ToggleGraphicsSettingsWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleGraphicsSettingsWindow),
                 },
                 button! {
                     text: client_state().localization().audio_settings_button_text(),
-                    event: InputEvent::ToggleAudioSettingsWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleAudioSettingsWindow),
                 },
                 #[cfg(feature = "debug")]
                 button! {
                     text: "Render options",
                     tooltip: "Special render options (^000001only available in debug mode^000000)",
-                    event: InputEvent::ToggleRenderOptionsWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleRenderOptionsWindow),
                     foreground_color: client_theme().debug_button().foreground_color(),
                     hovered_background_color: client_theme().debug_button().hovered_background_color(),
                 },
@@ -55,7 +55,7 @@ impl CustomWindow<ClientState> for MenuWindow {
                 button! {
                     text: "Map inspector",
                     tooltip: "Inspect the raw map data (^000001only available in debug mode^000000)",
-                    event: InputEvent::OpenMapDataWindow,
+                    event: InputEvent::Ui(UiEvent::OpenMapDataWindow),
                     foreground_color: client_theme().debug_button().foreground_color(),
                     hovered_background_color: client_theme().debug_button().hovered_background_color(),
                 },
@@ -63,7 +63,7 @@ impl CustomWindow<ClientState> for MenuWindow {
                 button! {
                     text: "Client state inspector",
                     tooltip: "Inspect and modify the internal client state (^000001only available in debug mode^000000)",
-                    event: InputEvent::ToggleClientStateInspectorWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleClientStateInspectorWindow),
                     foreground_color: client_theme().debug_button().foreground_color(),
                     hovered_background_color: client_theme().debug_button().hovered_background_color(),
                 },
@@ -71,7 +71,7 @@ impl CustomWindow<ClientState> for MenuWindow {
                 button! {
                     text: "Maps",
                     tooltip: "List of maps used for testing (^000001only available in debug mode^000000)",
-                    event: InputEvent::ToggleMapsWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleMapsWindow),
                     foreground_color: client_theme().debug_button().foreground_color(),
                     hovered_background_color: client_theme().debug_button().hovered_background_color(),
                 },
@@ -79,7 +79,7 @@ impl CustomWindow<ClientState> for MenuWindow {
                 button! {
                     text: "Commands",
                     tooltip: "List of commands used for testing (^000001only available in debug mode^000000)",
-                    event: InputEvent::ToggleCommandsWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleCommandsWindow),
                     foreground_color: client_theme().debug_button().foreground_color(),
                     hovered_background_color: client_theme().debug_button().hovered_background_color(),
                 },
@@ -87,7 +87,7 @@ impl CustomWindow<ClientState> for MenuWindow {
                 button! {
                     text: "Theme inspector",
                     tooltip: "Inspect and edit the theme (^000001only available in debug mode^000000)",
-                    event: InputEvent::ToggleThemeInspectorWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleThemeInspectorWindow),
                     foreground_color: client_theme().debug_button().foreground_color(),
                     hovered_background_color: client_theme().debug_button().hovered_background_color(),
                 },
@@ -95,7 +95,7 @@ impl CustomWindow<ClientState> for MenuWindow {
                 button! {
                     text: "Profiler",
                     tooltip: "Profile the client (^000001only available in debug mode^000000)",
-                    event: InputEvent::ToggleProfilerWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleProfilerWindow),
                     foreground_color: client_theme().debug_button().foreground_color(),
                     hovered_background_color: client_theme().debug_button().hovered_background_color(),
                 },
@@ -103,7 +103,7 @@ impl CustomWindow<ClientState> for MenuWindow {
                 button! {
                     text: "Packet inspector",
                     tooltip: "Inspect all incoming and outgoing packets (^000001only available in debug mode^000000)",
-                    event: InputEvent::TogglePacketInspectorWindow,
+                    event: InputEvent::Ui(UiEvent::TogglePacketInspectorWindow),
                     foreground_color: client_theme().debug_button().foreground_color(),
                     hovered_background_color: client_theme().debug_button().hovered_background_color(),
                 },
@@ -111,17 +111,17 @@ impl CustomWindow<ClientState> for MenuWindow {
                 button! {
                     text: "Cache statistics",
                     tooltip: "Shows statistics of the caches used by the client (^000001only available in debug mode^000000)",
-                    event: InputEvent::ToggleCacheStatisticsWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleCacheStatisticsWindow),
                     foreground_color: client_theme().debug_button().foreground_color(),
                     hovered_background_color: client_theme().debug_button().hovered_background_color(),
                 },
                 button! {
                     text: client_state().localization().log_out_button_text(),
-                    event: InputEvent::LogOut,
+                    event: InputEvent::Game(GameEvent::LogOut),
                 },
                 button! {
                     text: client_state().localization().exit_button_text(),
-                    event: InputEvent::Exit,
+                    event: InputEvent::Game(GameEvent::Exit),
                 },
             ),
         }

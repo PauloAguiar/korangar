@@ -11,7 +11,7 @@ use rust_state::{Path, RustState, State};
 
 use super::WindowClass;
 use crate::graphics::Color;
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::loaders::{FontSize, OverflowBehavior};
 use crate::state::localization::LocalizationPathExt;
 use crate::state::theme::{ChatThemePathExt, InterfaceThemePathExt, InterfaceThemeType};
@@ -193,7 +193,7 @@ where
             if !text.is_empty() {
                 // Clear the text box.
                 state.update_value_with(current_text_path, |current_text| current_text.clear());
-                queue.queue(InputEvent::SendMessage { text: text.clone() });
+                queue.queue(InputEvent::Game(GameEvent::SendMessage { text: text.clone() }));
                 queue.queue(Event::Unfocus);
             }
         };

@@ -2,10 +2,10 @@ use super::*;
 
 impl Client {
     #[allow(unused_variables)]
-    pub(crate) fn handle_game_action(&mut self, event: InputEvent, client_tick: ClientTick, event_loop: &ActiveEventLoop) {
+    pub(crate) fn handle_game_action(&mut self, event: GameEvent, client_tick: ClientTick, event_loop: &ActiveEventLoop) {
         match event {
-            InputEvent::Exit => event_loop.exit(),
-            InputEvent::LogIn {
+            GameEvent::Exit => event_loop.exit(),
+            GameEvent::LogIn {
                 service_id,
                 username,
                 password,
@@ -30,7 +30,7 @@ impl Client {
                     packet_version,
                 });
             }
-            InputEvent::SelectServer {
+            GameEvent::SelectServer {
                 character_server_information,
             } => {
 
@@ -42,59 +42,56 @@ impl Client {
                     server: character_server_information,
                 });
             }
-            InputEvent::Respawn => {
+            GameEvent::Respawn => {
                 self.send_command(korangar_simulation::SimThreadCommand::Respawn);
                 self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
             }
-            InputEvent::LogOut => {
+            GameEvent::LogOut => {
                 self.send_command(korangar_simulation::SimThreadCommand::LogOut);
             }
-            InputEvent::LogOutCharacter => {
+            GameEvent::LogOutCharacter => {
                 self.send_command(korangar_simulation::SimThreadCommand::DisconnectFromCharacter);
             }
-            InputEvent::SelectCharacter { slot } => {
-                self.send_command(korangar_simulation::SimThreadCommand::SelectCharacter(slot));
-            }
-            InputEvent::CreateCharacter { slot, name } => {
+            GameEvent::CreateCharacter { slot, name } => {
                 self.send_command(korangar_simulation::SimThreadCommand::CreateCharacter { slot, name });
             }
-            InputEvent::DeleteCharacter { character_id } => {
+            GameEvent::DeleteCharacter { character_id } => {
                 let client = self.client_state.follow_mut(client_state());
                 if !client.is_deletion_in_progress() {
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::DeleteCharacter(character_id));
                     client.start_character_deletion(character_id);
                 }
             }
-            InputEvent::SwitchCharacterSlot {
+            GameEvent::SwitchCharacterSlot {
                 origin_slot,
                 destination_slot,
             } => {
                 self.send_command(korangar_simulation::SimThreadCommand::SwitchCharacterSlot { origin_slot, destination_slot });
             }
-            InputEvent::PlayerMove { destination } => {
+            GameEvent::PlayerMove { destination } => {
                 if self.client_state.try_follow(this_entity()).is_some() {
                     self.sim_thread.send(korangar_simulation::SimThreadCommand::PlayerMoveRequest {
                         destination,
                     });
                 }
             }
-            InputEvent::PlayerInteract { entity_id } => {
+            GameEvent::PlayerInteract { entity_id } => {
                 let auto_attack = *self.client_state.follow(client_state().game_settings().auto_attack());
                 self.sim_thread.send(korangar_simulation::SimThreadCommand::PlayerInteractRequest {
                     entity_id,
                     auto_attack,
                 });
             }
-            InputEvent::PickUpItem { entity_id } => {
+            GameEvent::PickUpItem { entity_id } => {
                 self.mouse_cursor.set_state(MouseCursorState::PickUpItem, client_tick);
                 // Sim thread handles distance check, pathfinding, and pickup.
                 self.sim_thread.send(korangar_simulation::SimThreadCommand::PickUpItemRequest { entity_id });
             }
             #[cfg(feature = "debug")]
-            InputEvent::WarpToMap { map_name, position } => {
+            GameEvent::WarpToMap { map_name, position } => {
                 self.send_command(korangar_simulation::SimThreadCommand::WarpToMap { map_name, position });
             }
-            InputEvent::SendMessage { text } => {
+            GameEvent::SendMessage { text } => {
                 // Handle special client commands.
                 if text.as_str() == "/nc" {
                     let auto_attack = self.client_state.follow_mut(client_state().game_settings().auto_attack());
@@ -108,26 +105,26 @@ impl Client {
                     text,
                 });
             }
-            InputEvent::NextDialog { npc_id } => {
+            GameEvent::NextDialog { npc_id } => {
                 self.send_command(korangar_simulation::SimThreadCommand::NextDialog(npc_id));
             }
-            InputEvent::CloseDialog { npc_id } => {
+            GameEvent::CloseDialog { npc_id } => {
                 self.send_command(korangar_simulation::SimThreadCommand::CloseDialog(npc_id));
                 self.client_state.follow_mut(client_state().dialog_window()).end();
                 self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
             }
-            InputEvent::ChooseDialogOption { npc_id, option } => {
+            GameEvent::ChooseDialogOption { npc_id, option } => {
                 self.send_command(korangar_simulation::SimThreadCommand::ChooseDialogOption { npc_id, option });
 
                 if option == -1 {
                     self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
                 }
             }
-            InputEvent::UseItem { index } => {
+            GameEvent::UseItem { index } => {
                 // The sim thread gets account_id from its own state.
                 self.send_command(korangar_simulation::SimThreadCommand::UseItem(index));
             }
-            InputEvent::MoveItem { source, destination, item } => match (source, destination) {
+            GameEvent::MoveItem { source, destination, item } => match (source, destination) {
                 (ItemSource::Inventory, ItemSource::Equipment { position }) => {
                     self.send_command(korangar_simulation::SimThreadCommand::EquipItem { index: item.index, position });
                 }
@@ -136,7 +133,7 @@ impl Client {
                 }
                 _ => {}
             },
-            InputEvent::MoveSkill {
+            GameEvent::MoveSkill {
                 source,
                 destination,
                 skill,
@@ -167,17 +164,17 @@ impl Client {
                     _ => {}
                 }
             }
-            InputEvent::ActivateHotbarSlot { slot } => {
+            GameEvent::ActivateHotbarSlot { slot } => {
                 self.send_command(korangar_simulation::SimThreadCommand::ActivateHotbarSlot { slot });
             }
-            InputEvent::StopSkill { slot } => {
+            GameEvent::StopSkill { slot } => {
                 if let Some(HotbarSlotContent::Skill(skill)) = self.client_state.follow(client_state()).hotbar.get_slot(slot)
                     && skill.skill_id == ROLLING_CUTTER_ID
                 {
                     self.send_command(korangar_simulation::SimThreadCommand::StopChannelingSkill(skill.skill_id));
                 }
             }
-            InputEvent::ResolveSkillTarget { mouse_target } => {
+            GameEvent::ResolveSkillTarget { mouse_target } => {
                 let target_entity = match mouse_target {
                     PickerTarget::Entity(id) => Some(id),
                     _ => None,
@@ -193,14 +190,14 @@ impl Client {
                     target_position,
                 });
             }
-            InputEvent::CancelSkillTarget => {
+            GameEvent::CancelSkillTarget => {
                 if self.client_state.follow(client_state()).buffered_action
                     .is_some_and(|ba| ba.is_skill_targeting())
                 {
                     self.client_state.follow_mut(client_state()).buffered_action = None;
                 }
             }
-            InputEvent::AddFriend { character_name } => {
+            GameEvent::AddFriend { character_name } => {
                 if character_name.len() > 24 {
                     #[cfg(feature = "debug")]
                     print_debug!("[{}] friend name {} is too long", "error".red(), character_name.magenta());
@@ -208,21 +205,21 @@ impl Client {
                     self.send_command(korangar_simulation::SimThreadCommand::AddFriend(character_name));
                 }
             }
-            InputEvent::RemoveFriend { account_id, character_id } => {
+            GameEvent::RemoveFriend { account_id, character_id } => {
                 self.send_command(korangar_simulation::SimThreadCommand::RemoveFriend { account_id, character_id });
             }
-            InputEvent::RejectFriendRequest { account_id, character_id } => {
+            GameEvent::RejectFriendRequest { account_id, character_id } => {
                 self.send_command(korangar_simulation::SimThreadCommand::RejectFriendRequest { account_id, character_id });
                 self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::FriendRequest));
             }
-            InputEvent::AcceptFriendRequest { account_id, character_id } => {
+            GameEvent::AcceptFriendRequest { account_id, character_id } => {
                 self.send_command(korangar_simulation::SimThreadCommand::AcceptFriendRequest { account_id, character_id });
                 self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::FriendRequest));
             }
-            InputEvent::BuyItems { items } => {
+            GameEvent::BuyItems { items } => {
                 self.send_command(korangar_simulation::SimThreadCommand::PurchaseItems(items));
             }
-            InputEvent::CloseShop => {
+            GameEvent::CloseShop => {
                 self.send_command(korangar_simulation::SimThreadCommand::CloseShop);
 
                 self.client_state.follow_mut(client_state()).clear_shop_carts();
@@ -232,17 +229,17 @@ impl Client {
                 self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Sell));
                 self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
             }
-            InputEvent::BuyOrSell { shop_id, buy_or_sell } => {
+            GameEvent::BuyOrSell { shop_id, buy_or_sell } => {
                 self.send_command(korangar_simulation::SimThreadCommand::SelectBuyOrSell { shop_id, buy_or_sell });
                 self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyOrSell));
             }
-            InputEvent::SellItems { items } => {
+            GameEvent::SellItems { items } => {
                 self.send_command(korangar_simulation::SimThreadCommand::SellItems(items));
             }
-            InputEvent::StatUp { stat_type } => {
+            GameEvent::StatUp { stat_type } => {
                 self.send_command(korangar_simulation::SimThreadCommand::RequestStatUp(stat_type));
             }
-            InputEvent::DistributePointsForSkill { skill_id } => {
+            GameEvent::DistributePointsForSkill { skill_id } => {
                 if let Some(available_skill_points) = self.client_state.try_follow(this_player().skill_points()).copied() {
                     let job_id = self.client_state.follow(this_entity().manually_asserted()).get_job_id();
                     let pending_skill_points = self
@@ -289,12 +286,11 @@ impl Client {
                     }
                 }
             }
-            InputEvent::LevelUpSkills { skill_ids } => {
+            GameEvent::LevelUpSkills { skill_ids } => {
                 for skill_id in skill_ids {
                     self.send_command(korangar_simulation::SimThreadCommand::LevelUpSkill(skill_id));
                 }
             }
-            _ => {}
         }
     }
 }

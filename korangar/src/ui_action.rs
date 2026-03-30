@@ -12,39 +12,39 @@ impl Client {
         }
     }
 
-    pub(crate) fn handle_ui_action(&mut self, event: InputEvent, _client_tick: ClientTick) {
+    pub(crate) fn handle_ui_action(&mut self, event: UiEvent, _client_tick: ClientTick) {
         match event {
-            InputEvent::ToggleMenuWindow => {
+            UiEvent::ToggleMenuWindow => {
                 self.toggle_gameplay_window(WindowClass::Menu, InterfaceEffect::OpenMenuWindow);
             }
-            InputEvent::ToggleInventoryWindow => {
+            UiEvent::ToggleInventoryWindow => {
                 self.toggle_gameplay_window(WindowClass::Inventory, InterfaceEffect::OpenInventoryWindow);
             }
-            InputEvent::ToggleEquipmentWindow => {
+            UiEvent::ToggleEquipmentWindow => {
                 self.toggle_gameplay_window(WindowClass::Equipment, InterfaceEffect::OpenEquipmentWindow);
             }
-            InputEvent::ToggleSkillTreeWindow => {
+            UiEvent::ToggleSkillTreeWindow => {
                 self.toggle_gameplay_window(WindowClass::SkillTree, InterfaceEffect::OpenSkillTreeWindow);
             }
-            InputEvent::ToggleStatsWindow => {
+            UiEvent::ToggleStatsWindow => {
                 self.toggle_gameplay_window(WindowClass::Stats, InterfaceEffect::OpenStatsWindow);
             }
-            InputEvent::ToggleGameSettingsWindow => {
+            UiEvent::ToggleGameSettingsWindow => {
                 self.toggle_gameplay_window(WindowClass::GameSettings, InterfaceEffect::OpenGameSettingsWindow);
             }
-            InputEvent::ToggleInterfaceSettingsWindow => {
+            UiEvent::ToggleInterfaceSettingsWindow => {
                 self.toggle_gameplay_window(WindowClass::InterfaceSettings, InterfaceEffect::OpenInterfaceSettingsWindow);
             }
-            InputEvent::ToggleGraphicsSettingsWindow => {
+            UiEvent::ToggleGraphicsSettingsWindow => {
                 self.toggle_gameplay_window(WindowClass::GraphicsSettings, InterfaceEffect::OpenGraphicsSettingsWindow);
             }
-            InputEvent::ToggleAudioSettingsWindow => {
+            UiEvent::ToggleAudioSettingsWindow => {
                 self.toggle_gameplay_window(WindowClass::AudioSettings, InterfaceEffect::OpenAudioSettingsWindow);
             }
-            InputEvent::ToggleFriendListWindow => {
+            UiEvent::ToggleFriendListWindow => {
                 self.toggle_gameplay_window(WindowClass::FriendList, InterfaceEffect::OpenFriendListWindow);
             }
-            InputEvent::CloseTopWindow => {
+            UiEvent::CloseTopWindow => {
                 if self.client_state.follow(client_state()).buffered_action
                     .is_some_and(|ba| ba.is_skill_targeting())
                 {
@@ -53,15 +53,18 @@ impl Client {
                     self.interface.close_top_window(&self.client_state);
                 }
             }
-            InputEvent::ToggleShowInterface => self.show_interface = !self.show_interface,
-            InputEvent::OpenCharacterCreationWindow { slot } => {
+            UiEvent::ToggleShowInterface => self.show_interface = !self.show_interface,
+            UiEvent::SelectCharacter { slot } => {
+                self.send_command(korangar_simulation::SimThreadCommand::SelectCharacter(slot));
+            }
+            UiEvent::OpenCharacterCreationWindow { slot } => {
                 // Clear the name before opening the window.
                 self.client_state.follow_mut(client_state()).create_character_name.clear();
 
                 self.interface.close_window_with_class(WindowClass::CharacterSelection);
                 self.interface_effects.push(InterfaceEffect::OpenCharacterCreationWindow(slot));
             }
-            InputEvent::CancelCharacterCreation => {
+            UiEvent::CancelCharacterCreation => {
                 self.interface.close_window_with_class(WindowClass::CharacterCreation);
 
                 // Reopen character selection from current lobby state.
@@ -78,7 +81,7 @@ impl Client {
                 }
             }
             #[cfg(feature = "debug")]
-            InputEvent::ToggleMapsWindow => {
+            UiEvent::ToggleMapsWindow => {
                 if self.map.is_some() {
                     match self.interface.is_window_with_class_open(WindowClass::Maps) {
                         true => self.interface.close_window_with_class(WindowClass::Maps),
@@ -87,26 +90,26 @@ impl Client {
                 }
             }
             #[cfg(feature = "debug")]
-            InputEvent::ToggleClientStateInspectorWindow => {
+            UiEvent::ToggleClientStateInspectorWindow => {
                 match self.interface.is_window_with_class_open(WindowClass::ClientStateInspector) {
                     true => self.interface.close_window_with_class(WindowClass::ClientStateInspector),
                     false => self.interface.open_state_window_mut(client_state()),
                 }
             }
             #[cfg(feature = "debug")]
-            InputEvent::ToggleRenderOptionsWindow => match self.interface.is_window_with_class_open(WindowClass::RenderOptions) {
+            UiEvent::ToggleRenderOptionsWindow => match self.interface.is_window_with_class_open(WindowClass::RenderOptions) {
                 true => self.interface.close_window_with_class(WindowClass::RenderOptions),
                 false => self
                     .interface
                     .open_window(RenderOptionsWindow::new(client_state().render_options())),
             },
             #[cfg(feature = "debug")]
-            InputEvent::ToggleProfilerWindow => match self.interface.is_window_with_class_open(WindowClass::Profiler) {
+            UiEvent::ToggleProfilerWindow => match self.interface.is_window_with_class_open(WindowClass::Profiler) {
                 true => self.interface.close_window_with_class(WindowClass::Profiler),
                 false => self.interface_effects.push(InterfaceEffect::OpenProfilerWindow),
             },
             #[cfg(feature = "debug")]
-            InputEvent::ToggleCommandsWindow => {
+            UiEvent::ToggleCommandsWindow => {
                 if self.map.is_some() {
                     match self.interface.is_window_with_class_open(WindowClass::Commands) {
                         true => self.interface.close_window_with_class(WindowClass::Commands),
@@ -115,37 +118,37 @@ impl Client {
                 }
             }
             #[cfg(feature = "debug")]
-            InputEvent::ToggleThemeInspectorWindow => match self.interface.is_window_with_class_open(WindowClass::ThemeInspector) {
+            UiEvent::ToggleThemeInspectorWindow => match self.interface.is_window_with_class_open(WindowClass::ThemeInspector) {
                 true => self.interface.close_window_with_class(WindowClass::ThemeInspector),
                 false => self.interface_effects.push(InterfaceEffect::OpenThemeInspectorWindow),
             },
             #[cfg(feature = "debug")]
-            InputEvent::TogglePacketInspectorWindow => match self.interface.is_window_with_class_open(WindowClass::PacketInspector) {
+            UiEvent::TogglePacketInspectorWindow => match self.interface.is_window_with_class_open(WindowClass::PacketInspector) {
                 true => self.interface.close_window_with_class(WindowClass::PacketInspector),
                 false => self.interface_effects.push(InterfaceEffect::OpenPacketInspectorWindow),
             },
             #[cfg(feature = "debug")]
-            InputEvent::ToggleCacheStatisticsWindow => match self.interface.is_window_with_class_open(WindowClass::CacheStatistics) {
+            UiEvent::ToggleCacheStatisticsWindow => match self.interface.is_window_with_class_open(WindowClass::CacheStatistics) {
                 true => self.interface.close_window_with_class(WindowClass::CacheStatistics),
                 false => self.interface.open_state_window(client_state().cache_statistics()),
             },
             #[cfg(feature = "debug")]
-            InputEvent::ToggleDebugOverlay => {
+            UiEvent::ToggleDebugOverlay => {
                 // Debug overlay removed; keybinding kept as placeholder.
             }
             #[cfg(feature = "debug")]
-            InputEvent::ReloadLanguage => {
+            UiEvent::ReloadLanguage => {
                 let language = *self.client_state.follow(client_state().interface_settings().language());
                 *self.client_state.follow_mut(client_state().localization()) =
                     Localization::load_language(&self.game_file_loader, language);
             }
             #[cfg(feature = "debug")]
-            InputEvent::SaveLanguage => {
+            UiEvent::SaveLanguage => {
                 let language = *self.client_state.follow(client_state().interface_settings().language());
                 self.client_state.follow(client_state().localization()).save_language(language);
             }
             #[cfg(feature = "debug")]
-            InputEvent::OpenMarkerDetails { marker_identifier } => {
+            UiEvent::OpenMarkerDetails { marker_identifier } => {
                 if let Some(map) = &self.map {
                     match marker_identifier {
                         MarkerIdentifier::Object(key) => {
@@ -199,7 +202,7 @@ impl Client {
                 }
             }
             #[cfg(feature = "debug")]
-            InputEvent::OpenMapDataWindow => {
+            UiEvent::OpenMapDataWindow => {
                 if let Some(map) = self.map.as_ref() {
                     let inspecting_maps = self.client_state.follow_mut(client_state().inspecting_maps());
                     let map_data_path = state::prepare_map_inspection(inspecting_maps, map.get_map_data());
@@ -208,8 +211,7 @@ impl Client {
                 }
             }
             #[cfg(feature = "debug")]
-            InputEvent::InspectFrame { measurement } => self.interface_effects.push(InterfaceEffect::OpenFrameInspectorWindow(measurement)),
-            _ => {}
+            UiEvent::InspectFrame { measurement } => self.interface_effects.push(InterfaceEffect::OpenFrameInspectorWindow(measurement)),
         }
     }
 }

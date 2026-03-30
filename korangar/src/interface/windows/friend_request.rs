@@ -1,7 +1,7 @@
 use korangar_interface::window::{CustomWindow, Window};
 use korangar_simulation::Friend;
 
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::interface::windows::WindowClass;
 use crate::state::ClientState;
 use crate::state::theme::InterfaceThemeType;
@@ -34,17 +34,17 @@ impl CustomWindow<ClientState> for FriendRequestWindow {
                     children: (
                         button! {
                             text: "Reject",
-                            event: InputEvent::RejectFriendRequest {
+                            event: InputEvent::Game(GameEvent::RejectFriendRequest {
                                 account_id: self.friend.account_id,
                                 character_id: self.friend.character_id,
-                            },
+                            }),
                         },
                         button! {
                             text: "Accept",
-                            event: InputEvent::AcceptFriendRequest {
+                            event: InputEvent::Game(GameEvent::AcceptFriendRequest {
                                 account_id: self.friend.account_id,
                                 character_id: self.friend.character_id,
-                            },
+                            }),
                         },
                     ),
                 },

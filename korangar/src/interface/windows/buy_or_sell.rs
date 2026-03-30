@@ -2,7 +2,7 @@ use korangar_interface::window::{CustomWindow, Window};
 use korangar_simulation::{BuyOrSellOption, ShopId};
 
 use super::WindowClass;
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::state::ClientState;
 use crate::state::theme::InterfaceThemeType;
 
@@ -31,17 +31,17 @@ impl CustomWindow<ClientState> for BuyOrSellWindow {
             elements: (
                 button! {
                     text: "Buy",
-                    event: InputEvent::BuyOrSell {
+                    event: InputEvent::Game(GameEvent::BuyOrSell {
                         shop_id: self.shop_id,
                         buy_or_sell: BuyOrSellOption::Buy,
-                    },
+                    }),
                 },
                 button! {
                     text: "Sell",
-                    event: InputEvent::BuyOrSell {
+                    event: InputEvent::Game(GameEvent::BuyOrSell {
                         shop_id: self.shop_id,
                         buy_or_sell: BuyOrSellOption::Sell,
-                    },
+                    }),
                 },
             ),
         }

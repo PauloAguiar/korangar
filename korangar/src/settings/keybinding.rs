@@ -9,7 +9,9 @@ use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use winit::keyboard::KeyCode;
 
-use crate::input::InputEvent;
+#[cfg(feature = "debug")]
+use crate::input::CameraEvent;
+use crate::input::{GameEvent, InputEvent, UiEvent};
 
 /// Serialize/deserialize [`KeyCode`] as its variant name string, since winit
 /// does not provide serde support.
@@ -276,54 +278,54 @@ impl BindingAction {
     /// Convert this action to the [`InputEvent`] emitted on key press.
     pub fn to_press_event(self) -> InputEvent {
         match self {
-            Self::ToggleMenuWindow => InputEvent::ToggleMenuWindow,
-            Self::ToggleInventoryWindow => InputEvent::ToggleInventoryWindow,
-            Self::ToggleEquipmentWindow => InputEvent::ToggleEquipmentWindow,
-            Self::ToggleSkillTreeWindow => InputEvent::ToggleSkillTreeWindow,
-            Self::ToggleStatsWindow => InputEvent::ToggleStatsWindow,
-            Self::ToggleFriendListWindow => InputEvent::ToggleFriendListWindow,
-            Self::ToggleGameSettingsWindow => InputEvent::ToggleGameSettingsWindow,
-            Self::ToggleInterfaceSettingsWindow => InputEvent::ToggleInterfaceSettingsWindow,
-            Self::ToggleGraphicsSettingsWindow => InputEvent::ToggleGraphicsSettingsWindow,
-            Self::ToggleAudioSettingsWindow => InputEvent::ToggleAudioSettingsWindow,
-            Self::ToggleShowInterface => InputEvent::ToggleShowInterface,
-            Self::CloseTopWindow => InputEvent::CloseTopWindow,
-            Self::ActivateHotbarSlot0 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(0) },
-            Self::ActivateHotbarSlot1 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(1) },
-            Self::ActivateHotbarSlot2 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(2) },
-            Self::ActivateHotbarSlot3 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(3) },
-            Self::ActivateHotbarSlot4 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(4) },
-            Self::ActivateHotbarSlot5 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(5) },
-            Self::ActivateHotbarSlot6 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(6) },
-            Self::ActivateHotbarSlot7 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(7) },
-            Self::ActivateHotbarSlot8 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(8) },
-            Self::ActivateHotbarSlot9 => InputEvent::ActivateHotbarSlot { slot: HotbarSlot(9) },
+            Self::ToggleMenuWindow => InputEvent::Ui(UiEvent::ToggleMenuWindow),
+            Self::ToggleInventoryWindow => InputEvent::Ui(UiEvent::ToggleInventoryWindow),
+            Self::ToggleEquipmentWindow => InputEvent::Ui(UiEvent::ToggleEquipmentWindow),
+            Self::ToggleSkillTreeWindow => InputEvent::Ui(UiEvent::ToggleSkillTreeWindow),
+            Self::ToggleStatsWindow => InputEvent::Ui(UiEvent::ToggleStatsWindow),
+            Self::ToggleFriendListWindow => InputEvent::Ui(UiEvent::ToggleFriendListWindow),
+            Self::ToggleGameSettingsWindow => InputEvent::Ui(UiEvent::ToggleGameSettingsWindow),
+            Self::ToggleInterfaceSettingsWindow => InputEvent::Ui(UiEvent::ToggleInterfaceSettingsWindow),
+            Self::ToggleGraphicsSettingsWindow => InputEvent::Ui(UiEvent::ToggleGraphicsSettingsWindow),
+            Self::ToggleAudioSettingsWindow => InputEvent::Ui(UiEvent::ToggleAudioSettingsWindow),
+            Self::ToggleShowInterface => InputEvent::Ui(UiEvent::ToggleShowInterface),
+            Self::CloseTopWindow => InputEvent::Ui(UiEvent::CloseTopWindow),
+            Self::ActivateHotbarSlot0 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(0) }),
+            Self::ActivateHotbarSlot1 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(1) }),
+            Self::ActivateHotbarSlot2 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(2) }),
+            Self::ActivateHotbarSlot3 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(3) }),
+            Self::ActivateHotbarSlot4 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(4) }),
+            Self::ActivateHotbarSlot5 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(5) }),
+            Self::ActivateHotbarSlot6 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(6) }),
+            Self::ActivateHotbarSlot7 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(7) }),
+            Self::ActivateHotbarSlot8 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(8) }),
+            Self::ActivateHotbarSlot9 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(9) }),
             #[cfg(feature = "debug")]
-            Self::ToggleMapsWindow => InputEvent::ToggleMapsWindow,
+            Self::ToggleMapsWindow => InputEvent::Ui(UiEvent::ToggleMapsWindow),
             #[cfg(feature = "debug")]
-            Self::ToggleClientStateInspectorWindow => InputEvent::ToggleClientStateInspectorWindow,
+            Self::ToggleClientStateInspectorWindow => InputEvent::Ui(UiEvent::ToggleClientStateInspectorWindow),
             #[cfg(feature = "debug")]
-            Self::ToggleRenderOptionsWindow => InputEvent::ToggleRenderOptionsWindow,
+            Self::ToggleRenderOptionsWindow => InputEvent::Ui(UiEvent::ToggleRenderOptionsWindow),
             #[cfg(feature = "debug")]
-            Self::ToggleProfilerWindow => InputEvent::ToggleProfilerWindow,
+            Self::ToggleProfilerWindow => InputEvent::Ui(UiEvent::ToggleProfilerWindow),
             #[cfg(feature = "debug")]
-            Self::ToggleCommandsWindow => InputEvent::ToggleCommandsWindow,
+            Self::ToggleCommandsWindow => InputEvent::Ui(UiEvent::ToggleCommandsWindow),
             #[cfg(feature = "debug")]
-            Self::TogglePacketInspectorWindow => InputEvent::TogglePacketInspectorWindow,
+            Self::TogglePacketInspectorWindow => InputEvent::Ui(UiEvent::TogglePacketInspectorWindow),
             #[cfg(feature = "debug")]
-            Self::ToggleDebugOverlay => InputEvent::ToggleDebugOverlay,
+            Self::ToggleDebugOverlay => InputEvent::Ui(UiEvent::ToggleDebugOverlay),
             #[cfg(feature = "debug")]
-            Self::CameraAccelerate => InputEvent::CameraAccelerate,
+            Self::CameraAccelerate => InputEvent::Camera(CameraEvent::Accelerate),
             #[cfg(feature = "debug")]
-            Self::CameraMoveForward => InputEvent::CameraMoveForward,
+            Self::CameraMoveForward => InputEvent::Camera(CameraEvent::MoveForward),
             #[cfg(feature = "debug")]
-            Self::CameraMoveBackward => InputEvent::CameraMoveBackward,
+            Self::CameraMoveBackward => InputEvent::Camera(CameraEvent::MoveBackward),
             #[cfg(feature = "debug")]
-            Self::CameraMoveLeft => InputEvent::CameraMoveLeft,
+            Self::CameraMoveLeft => InputEvent::Camera(CameraEvent::MoveLeft),
             #[cfg(feature = "debug")]
-            Self::CameraMoveRight => InputEvent::CameraMoveRight,
+            Self::CameraMoveRight => InputEvent::Camera(CameraEvent::MoveRight),
             #[cfg(feature = "debug")]
-            Self::CameraMoveUp => InputEvent::CameraMoveUp,
+            Self::CameraMoveUp => InputEvent::Camera(CameraEvent::MoveUp),
         }
     }
 
@@ -331,18 +333,18 @@ impl BindingAction {
     /// any.
     pub fn to_release_event(self) -> Option<InputEvent> {
         match self {
-            Self::ActivateHotbarSlot0 => Some(InputEvent::StopSkill { slot: HotbarSlot(0) }),
-            Self::ActivateHotbarSlot1 => Some(InputEvent::StopSkill { slot: HotbarSlot(1) }),
-            Self::ActivateHotbarSlot2 => Some(InputEvent::StopSkill { slot: HotbarSlot(2) }),
-            Self::ActivateHotbarSlot3 => Some(InputEvent::StopSkill { slot: HotbarSlot(3) }),
-            Self::ActivateHotbarSlot4 => Some(InputEvent::StopSkill { slot: HotbarSlot(4) }),
-            Self::ActivateHotbarSlot5 => Some(InputEvent::StopSkill { slot: HotbarSlot(5) }),
-            Self::ActivateHotbarSlot6 => Some(InputEvent::StopSkill { slot: HotbarSlot(6) }),
-            Self::ActivateHotbarSlot7 => Some(InputEvent::StopSkill { slot: HotbarSlot(7) }),
-            Self::ActivateHotbarSlot8 => Some(InputEvent::StopSkill { slot: HotbarSlot(8) }),
-            Self::ActivateHotbarSlot9 => Some(InputEvent::StopSkill { slot: HotbarSlot(9) }),
+            Self::ActivateHotbarSlot0 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(0) })),
+            Self::ActivateHotbarSlot1 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(1) })),
+            Self::ActivateHotbarSlot2 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(2) })),
+            Self::ActivateHotbarSlot3 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(3) })),
+            Self::ActivateHotbarSlot4 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(4) })),
+            Self::ActivateHotbarSlot5 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(5) })),
+            Self::ActivateHotbarSlot6 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(6) })),
+            Self::ActivateHotbarSlot7 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(7) })),
+            Self::ActivateHotbarSlot8 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(8) })),
+            Self::ActivateHotbarSlot9 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(9) })),
             #[cfg(feature = "debug")]
-            Self::CameraAccelerate => Some(InputEvent::CameraDecelerate),
+            Self::CameraAccelerate => Some(InputEvent::Camera(CameraEvent::Decelerate)),
             _ => None,
         }
     }

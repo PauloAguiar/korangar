@@ -10,7 +10,7 @@ use korangar_interface::layout::area::Area;
 use korangar_interface::layout::{Resolvers, WindowLayout, with_nth_resolver, with_single_resolver};
 use rust_state::{ManuallyAssertExt, Path, PathExt, State, VecIndexExt};
 
-use crate::input::{InputEvent, MouseInputMode};
+use crate::input::{GameEvent, InputEvent, MouseInputMode};
 use crate::interface::resource::SkillSource;
 use crate::interface::windows::SkillTreeWindowState;
 use crate::interface::windows::skill_tree::slot::SkillSlot;
@@ -202,11 +202,11 @@ impl<Children> DropHandler<ClientState> for DropSkillWrapper<Children> {
             mode: MouseInputMode::MoveSkill { source, skill },
         } = mouse_mode
         {
-            queue.queue(InputEvent::MoveSkill {
+            queue.queue(InputEvent::Game(GameEvent::MoveSkill {
                 source: *source,
                 destination: SkillSource::SkillTree,
                 skill: skill.clone(),
-            });
+            }));
         }
     }
 }

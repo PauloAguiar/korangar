@@ -10,7 +10,7 @@ use rust_state::{Path, State};
 
 use super::{SkillTreeWindowState, SkillTreeWindowStatePathExt};
 use crate::graphics::{Color, ShadowPadding};
-use crate::input::{InputEvent, MouseInputMode};
+use crate::input::{GameEvent, InputEvent, MouseInputMode};
 use crate::interface::resource::SkillSource;
 use crate::loaders::OverflowBehavior;
 use crate::renderer::LayoutExt;
@@ -88,7 +88,7 @@ where
 
             let skill_id = learnable_skill.skill_id;
 
-            queue.queue(InputEvent::DistributePointsForSkill { skill_id });
+            queue.queue(InputEvent::Game(GameEvent::DistributePointsForSkill { skill_id }));
         } else {
             let learned_skill = state.try_get(&self.learned_skill_path);
 

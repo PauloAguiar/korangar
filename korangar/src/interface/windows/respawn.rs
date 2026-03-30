@@ -1,6 +1,6 @@
 use korangar_interface::window::{CustomWindow, Window};
 
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::interface::windows::WindowClass;
 use crate::state::localization::LocalizationPathExt;
 use crate::state::theme::InterfaceThemeType;
@@ -24,11 +24,11 @@ impl CustomWindow<ClientState> for RespawnWindow {
             elements: (
                 button! {
                     text: client_state().localization().respawn_button_text(),
-                    event: InputEvent::Respawn,
+                    event: InputEvent::Game(GameEvent::Respawn),
                 },
                 button! {
                     text: client_state().localization().disconnect_button_text(),
-                    event: InputEvent::LogOut,
+                    event: InputEvent::Game(GameEvent::LogOut),
                 },
             ),
         }

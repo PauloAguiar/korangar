@@ -4,7 +4,7 @@ use korangar_interface::window::{CustomWindow, Window};
 use korangar_simulation::StatUpType;
 use rust_state::{Path, PathExt, Selector};
 
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::interface::windows::WindowClass;
 use crate::loaders::OverflowBehavior;
 use crate::state::localization::LocalizationPathExt;
@@ -149,7 +149,7 @@ where
                         button! {
                             text: CostTextSelector::new(self.player_path.$cost_name()),
                             disabled: disabled_cutoff(self.player_path.stat_points(), self.player_path.$cost_name()),
-                            event: InputEvent::StatUp { stat_type: StatUpType::$variant_name { amount: 1 } },
+                            event: InputEvent::Game(GameEvent::StatUp { stat_type: StatUpType::$variant_name { amount: 1 } }),
                         },
                     ),
                 }

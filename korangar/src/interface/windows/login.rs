@@ -5,7 +5,7 @@ use korangar_interface::window::{CustomWindow, Window};
 use rust_state::{Path, PathExt, RustState, State};
 
 use crate::graphics::{Color, ShadowPadding};
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::interface::windows::WindowClass;
 use crate::loaders::{ClientInfo, ClientInfoPathExt, OverflowBehavior, ServiceId};
 use crate::settings::{LoginSettings, LoginSettingsPathExt, ServiceSettingsPathExt};
@@ -77,11 +77,11 @@ where
             // starts.
             state.update_value(self.service_settings_path.recent_service_id(), Some(*selected_service_id));
 
-            queue.queue(InputEvent::LogIn {
+            queue.queue(InputEvent::Game(GameEvent::LogIn {
                 service_id: *selected_service_id,
                 username: username.clone(),
                 password: password.clone(),
-            });
+            }));
         };
 
         struct UsernameTextBox;

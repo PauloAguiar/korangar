@@ -109,7 +109,7 @@ use winit::keyboard::PhysicalKey;
 use winit::window::{Icon, Window, WindowId};
 
 use crate::graphics::*;
-use crate::input::{InputEvent, InputSystem};
+use crate::input::{CameraEvent, GameEvent, InputEvent, InputSystem, UiEvent};
 use crate::interface::cursor::{MouseCursor, MouseCursorState};
 use crate::interface::resource::{ItemSource, SkillSource};
 use crate::interface::effect::InterfaceEffect;
@@ -990,7 +990,7 @@ impl Client {
         if self.interface.get_mouse_mode().is_rotating_camera() {
             // TODO: Does this really need to be a InputEvent?
             let rotation = input_report.mouse_delta.width;
-            self.input_event_buffer.push(InputEvent::RotateCamera { rotation });
+            self.input_event_buffer.push(InputEvent::Camera(CameraEvent::Rotate { rotation }));
         }
 
         if !interface_has_focus {
@@ -1560,11 +1560,11 @@ impl Client {
                     if let Some(mouse_button) = input_report.mouse_click {
                         if is_skill_targeting && !is_interface_hovered {
                             if mouse_button == MouseButton::Left {
-                                self.input_event_buffer.push(InputEvent::ResolveSkillTarget {
+                                self.input_event_buffer.push(InputEvent::Game(GameEvent::ResolveSkillTarget {
                                     mouse_target: input_report.mouse_target,
-                                });
+                                }));
                             } else if mouse_button == MouseButton::Right {
-                                self.input_event_buffer.push(InputEvent::CancelSkillTarget);
+                                self.input_event_buffer.push(InputEvent::Game(GameEvent::CancelSkillTarget));
                             }
                         } else if is_interface_hovered {
                             interface_frame.click(&self.client_state, mouse_button);
@@ -1582,9 +1582,9 @@ impl Client {
                                             .any(|item| item.get_entity_id() == entity_id);
 
                                         if is_ground_item {
-                                            self.input_event_buffer.push(InputEvent::PickUpItem { entity_id })
+                                            self.input_event_buffer.push(InputEvent::Game(GameEvent::PickUpItem { entity_id }))
                                         } else {
-                                            self.input_event_buffer.push(InputEvent::PlayerInteract { entity_id })
+                                            self.input_event_buffer.push(InputEvent::Game(GameEvent::PlayerInteract { entity_id }))
                                         }
                                     }
                                     PickerTarget::Tile { x, y } => {
@@ -1592,11 +1592,11 @@ impl Client {
 
                                         interface_frame.set_mouse_mode(MouseInputMode::Walk { destination });
 
-                                        self.input_event_buffer.push(InputEvent::PlayerMove { destination });
+                                        self.input_event_buffer.push(InputEvent::Game(GameEvent::PlayerMove { destination }));
                                     }
                                     #[cfg(feature = "debug")]
                                     PickerTarget::Marker(marker_identifier) => {
-                                        self.input_event_buffer.push(InputEvent::OpenMarkerDetails { marker_identifier })
+                                        self.input_event_buffer.push(InputEvent::Ui(UiEvent::OpenMarkerDetails { marker_identifier }))
                                     }
                                 }
                             } else if mouse_button == MouseButton::Right && currently_playing {
@@ -1604,7 +1604,7 @@ impl Client {
                                 interface_frame.set_mouse_mode(MouseInputMode::RotateCamera);
                             } else if mouse_button == MouseButton::DoubleRight && currently_playing {
                                 #[cfg_attr(feature = "debug", korangar_debug::debug_condition(!render_options.use_debug_camera))]
-                                self.input_event_buffer.push(InputEvent::ResetCameraRotation);
+                                self.input_event_buffer.push(InputEvent::Camera(CameraEvent::ResetRotation));
                             }
                         }
                     } else if let Some(last_destination) = last_walking_destination
@@ -1616,7 +1616,7 @@ impl Client {
 
                         if last_destination != destination {
                             interface_frame.set_mouse_mode(MouseInputMode::Walk { destination });
-                            self.input_event_buffer.push(InputEvent::PlayerMove { destination });
+                            self.input_event_buffer.push(InputEvent::Game(GameEvent::PlayerMove { destination }));
                         }
                     }
 
@@ -1629,7 +1629,7 @@ impl Client {
                             interface_frame.scroll(&self.client_state, delta);
                         } else {
                             #[cfg_attr(feature = "debug", korangar_debug::debug_condition(!render_options.use_debug_camera))]
-                            self.input_event_buffer.push(InputEvent::ZoomCamera { zoom_factor: delta });
+                            self.input_event_buffer.push(InputEvent::Camera(CameraEvent::Zoom { zoom_factor: delta }));
                         }
                     }
 
@@ -1900,91 +1900,35 @@ impl Client {
 
 
 
-    fn handle_camera_action(&mut self, event: InputEvent, _delta_time: f64) {
+    fn handle_camera_action(&mut self, event: CameraEvent, _delta_time: f64) {
         match event {
-            InputEvent::ZoomCamera { zoom_factor } => self.player_camera.soft_zoom(zoom_factor),
-            InputEvent::RotateCamera { rotation } => self.player_camera.soft_rotate(rotation),
-            InputEvent::ResetCameraRotation => self.player_camera.reset_rotation(),
+            CameraEvent::Zoom { zoom_factor } => self.player_camera.soft_zoom(zoom_factor),
+            CameraEvent::Rotate { rotation } => self.player_camera.soft_rotate(rotation),
+            CameraEvent::ResetRotation => self.player_camera.reset_rotation(),
             #[cfg(feature = "debug")]
-            InputEvent::CameraLookAround { offset } => self.debug_camera.look_around(offset),
+            CameraEvent::LookAround { offset } => self.debug_camera.look_around(offset),
             #[cfg(feature = "debug")]
-            InputEvent::CameraMoveForward => self.debug_camera.move_forward(_delta_time as f32),
+            CameraEvent::MoveForward => self.debug_camera.move_forward(_delta_time as f32),
             #[cfg(feature = "debug")]
-            InputEvent::CameraMoveBackward => self.debug_camera.move_backward(_delta_time as f32),
+            CameraEvent::MoveBackward => self.debug_camera.move_backward(_delta_time as f32),
             #[cfg(feature = "debug")]
-            InputEvent::CameraMoveLeft => self.debug_camera.move_left(_delta_time as f32),
+            CameraEvent::MoveLeft => self.debug_camera.move_left(_delta_time as f32),
             #[cfg(feature = "debug")]
-            InputEvent::CameraMoveRight => self.debug_camera.move_right(_delta_time as f32),
+            CameraEvent::MoveRight => self.debug_camera.move_right(_delta_time as f32),
             #[cfg(feature = "debug")]
-            InputEvent::CameraMoveUp => self.debug_camera.move_up(_delta_time as f32),
+            CameraEvent::MoveUp => self.debug_camera.move_up(_delta_time as f32),
             #[cfg(feature = "debug")]
-            InputEvent::CameraAccelerate => self.debug_camera.accelerate(),
+            CameraEvent::Accelerate => self.debug_camera.accelerate(),
             #[cfg(feature = "debug")]
-            InputEvent::CameraDecelerate => self.debug_camera.decelerate(),
-            _ => {}
+            CameraEvent::Decelerate => self.debug_camera.decelerate(),
         }
     }
 
     fn process_input_event(&mut self, event: InputEvent, event_loop: &ActiveEventLoop, client_tick: ClientTick, _input_report: &InputReport, delta_time: f64) {
             match event {
-                // Camera actions (player)
-                InputEvent::ZoomCamera { .. }
-                | InputEvent::RotateCamera { .. }
-                | InputEvent::ResetCameraRotation => {
-                    self.handle_camera_action(event, delta_time);
-                }
-                // Camera actions (debug)
-                #[cfg(feature = "debug")]
-                InputEvent::CameraLookAround { .. }
-                | InputEvent::CameraMoveForward
-                | InputEvent::CameraMoveBackward
-                | InputEvent::CameraMoveLeft
-                | InputEvent::CameraMoveRight
-                | InputEvent::CameraMoveUp
-                | InputEvent::CameraAccelerate
-                | InputEvent::CameraDecelerate => {
-                    self.handle_camera_action(event, delta_time);
-                }
-
-                // UI actions
-                InputEvent::ToggleMenuWindow
-                | InputEvent::ToggleInventoryWindow
-                | InputEvent::ToggleEquipmentWindow
-                | InputEvent::ToggleSkillTreeWindow
-                | InputEvent::ToggleStatsWindow
-                | InputEvent::ToggleGameSettingsWindow
-                | InputEvent::ToggleInterfaceSettingsWindow
-                | InputEvent::ToggleGraphicsSettingsWindow
-                | InputEvent::ToggleAudioSettingsWindow
-                | InputEvent::ToggleFriendListWindow
-                | InputEvent::CloseTopWindow
-                | InputEvent::ToggleShowInterface
-                | InputEvent::OpenCharacterCreationWindow { .. }
-                | InputEvent::CancelCharacterCreation => {
-                    self.handle_ui_action(event, client_tick);
-                }
-                #[cfg(feature = "debug")]
-                InputEvent::ToggleMapsWindow
-                | InputEvent::ToggleClientStateInspectorWindow
-                | InputEvent::ToggleRenderOptionsWindow
-                | InputEvent::ToggleProfilerWindow
-                | InputEvent::ToggleCommandsWindow
-                | InputEvent::ToggleThemeInspectorWindow
-                | InputEvent::TogglePacketInspectorWindow
-                | InputEvent::ToggleCacheStatisticsWindow
-                | InputEvent::ToggleDebugOverlay
-                | InputEvent::ReloadLanguage
-                | InputEvent::SaveLanguage
-                | InputEvent::OpenMarkerDetails { .. }
-                | InputEvent::OpenMapDataWindow
-                | InputEvent::InspectFrame { .. } => {
-                    self.handle_ui_action(event, client_tick);
-                }
-
-                // Everything else = game action (simulation commands, login, dialog, shop, etc.)
-                _ => {
-                    self.handle_game_action(event, client_tick, event_loop);
-                }
+                InputEvent::Camera(e) => self.handle_camera_action(e, delta_time),
+                InputEvent::Ui(e) => self.handle_ui_action(e, client_tick),
+                InputEvent::Game(e) => self.handle_game_action(e, client_tick, event_loop),
             }
     }
 

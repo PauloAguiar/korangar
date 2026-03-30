@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "debug")]
 use super::ClientState;
 #[cfg(feature = "debug")]
-use crate::input::InputEvent;
+use crate::input::{InputEvent, UiEvent};
 use crate::loaders::GameFileLoader;
 
 /// Supported languages.
@@ -82,12 +82,12 @@ impl StateElement<ClientState> for LocalizationControls {
                     button! {
                         text: "Reload",
                         tooltip: "Reload the language from disk",
-                        event: InputEvent::ReloadLanguage,
+                        event: InputEvent::Ui(UiEvent::ReloadLanguage),
                     },
                     button! {
                         text: "Save",
                         tooltip: "Save the language to disk",
-                        event: InputEvent::SaveLanguage,
+                        event: InputEvent::Ui(UiEvent::SaveLanguage),
                     },
                 ),
             },
@@ -109,12 +109,12 @@ impl StateElement<ClientState> for LocalizationControls {
                         button! {
                             text: "Reload",
                             tooltip: "Reload the language from disk",
-                            event: InputEvent::ReloadLanguage,
+                            event: InputEvent::Ui(UiEvent::ReloadLanguage),
                         },
                         button! {
                             text: "Save",
                             tooltip: "Save the language to disk",
-                            event: InputEvent::SaveLanguage,
+                            event: InputEvent::Ui(UiEvent::SaveLanguage),
                         },
                     ),
                 },

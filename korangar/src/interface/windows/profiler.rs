@@ -12,7 +12,7 @@ use korangar_interface::window::{CustomWindow, Window};
 use rust_state::{Path, RustState, State};
 
 use crate::graphics::{Color, CornerDiameter, ShadowPadding};
-use crate::input::InputEvent;
+use crate::input::{InputEvent, UiEvent};
 use crate::interface::windows::WindowClass;
 use crate::state::ClientState;
 use crate::state::theme::InterfaceThemeType;
@@ -112,7 +112,7 @@ impl ClickHandler<ClientState> for DefaultClickHandler {
 
         let measurement = korangar_debug::profiling::get_frame_by_index(visible_thread, frame_index);
 
-        queue.queue(InputEvent::InspectFrame { measurement });
+        queue.queue(InputEvent::Ui(UiEvent::InspectFrame { measurement }));
     }
 }
 

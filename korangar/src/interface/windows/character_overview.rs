@@ -2,7 +2,7 @@ use korangar_interface::window::{CustomWindow, Window};
 use rust_state::Path;
 
 use crate::graphics::Color;
-use crate::input::InputEvent;
+use crate::input::{InputEvent, UiEvent};
 use crate::interface::windows::WindowClass;
 use crate::loaders::OverflowBehavior;
 use crate::state::localization::LocalizationPathExt;
@@ -94,27 +94,27 @@ where
                 },
                 button! {
                     text: client_state().localization().inventory_button_text(),
-                    event: InputEvent::ToggleInventoryWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleInventoryWindow),
                 },
                 button! {
                     text: client_state().localization().equipment_button_text(),
-                    event: InputEvent::ToggleEquipmentWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleEquipmentWindow),
                 },
                 button! {
                     text: client_state().localization().skill_tree_button_text(),
-                    event: InputEvent::ToggleSkillTreeWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleSkillTreeWindow),
                 },
                 button! {
                     text: client_state().localization().stats_button_text(),
-                    event: InputEvent::ToggleStatsWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleStatsWindow),
                 },
                 button! {
                     text: client_state().localization().friend_list_button_text(),
-                    event: InputEvent::ToggleFriendListWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleFriendListWindow),
                 },
                 button! {
                     text: client_state().localization().menu_button_text(),
-                    event: InputEvent::ToggleMenuWindow,
+                    event: InputEvent::Ui(UiEvent::ToggleMenuWindow),
                 },
             ),
         }

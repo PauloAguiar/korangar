@@ -2,7 +2,7 @@ use korangar_interface::components::text_box::DefaultHandler;
 use korangar_interface::window::{CustomWindow, Window};
 use rust_state::{Path, PathExt, State};
 
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent, UiEvent};
 use crate::interface::windows::WindowClass;
 use crate::loaders::OverflowBehavior;
 use crate::state::localization::LocalizationPathExt;
@@ -42,11 +42,11 @@ where
 
         let create_action = move |state: &State<ClientState>, queue: &mut EventQueue<ClientState>| {
             let name = state.get(&self.character_name_path).clone();
-            queue.queue(InputEvent::CreateCharacter { slot: self.slot, name });
+            queue.queue(InputEvent::Game(GameEvent::CreateCharacter { slot: self.slot, name }));
         };
 
         let cancel_action = move |_state: &State<ClientState>, queue: &mut EventQueue<ClientState>| {
-            queue.queue(InputEvent::CancelCharacterCreation);
+            queue.queue(InputEvent::Ui(UiEvent::CancelCharacterCreation));
         };
 
         window! {

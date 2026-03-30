@@ -9,7 +9,7 @@ use korangar_simulation::{InventoryItem, InventoryItemDetails};
 use rust_state::{Path, State};
 
 use crate::graphics::{Color, CornerDiameter, ShadowPadding};
-use crate::input::{InputEvent, MouseInputMode};
+use crate::input::{GameEvent, InputEvent, MouseInputMode};
 use crate::interface::resource::ItemSource;
 use crate::loaders::{FontSize, OverflowBehavior};
 use crate::renderer::LayoutExt;
@@ -68,11 +68,11 @@ where
             mode: MouseInputMode::MoveItem { source, item },
         } = mouse_mode
         {
-            queue.queue(InputEvent::MoveItem {
+            queue.queue(InputEvent::Game(GameEvent::MoveItem {
                 source: *source,
                 destination: self.source,
                 item: item.clone(),
-            });
+            }));
         }
     }
 }

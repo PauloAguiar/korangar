@@ -8,7 +8,7 @@ use korangar_simulation::EntityId;
 use rust_state::{Path, RustState, State};
 
 use super::WindowClass;
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::state::localization::LocalizationPathExt;
 use crate::state::theme::InterfaceThemeType;
 use crate::state::{ClientState, ClientStatePathExt, client_state};
@@ -92,7 +92,7 @@ impl DialogWindowState {
             button! {
                 text: client_state().localization().next_button_text(),
                 event: move |_: &State<ClientState>, queue: &mut EventQueue<ClientState>| {
-                    queue.queue(InputEvent::NextDialog { npc_id });
+                    queue.queue(InputEvent::Game(GameEvent::NextDialog { npc_id }));
                 },
             },
             true,
@@ -117,7 +117,7 @@ impl DialogWindowState {
             button! {
                 text: client_state().localization().close_button_text(),
                 event: move |_: &State<ClientState>, queue: &mut EventQueue<ClientState>| {
-                    queue.queue(InputEvent::CloseDialog { npc_id });
+                    queue.queue(InputEvent::Game(GameEvent::CloseDialog { npc_id }));
                 },
             },
             false,
@@ -141,7 +141,7 @@ impl DialogWindowState {
                 button! {
                     text: text,
                     event: move |_: &State<ClientState>, queue: &mut EventQueue<ClientState>| {
-                        queue.queue(InputEvent::ChooseDialogOption { npc_id, option: index as i8 + 1 });
+                        queue.queue(InputEvent::Game(GameEvent::ChooseDialogOption { npc_id, option: index as i8 + 1 }));
                     },
                 },
                 false,

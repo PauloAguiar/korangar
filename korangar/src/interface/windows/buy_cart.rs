@@ -12,7 +12,7 @@ use korangar_simulation::ShopItem;
 use rust_state::{ManuallyAssertExt, Path, PathExt, Selector, State, VecIndexExt};
 
 use super::WindowClass;
-use crate::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::graphics::{Color, CornerDiameter, ShadowPadding};
 use crate::loaders::{FontSize, OverflowBehavior};
 use crate::renderer::LayoutExt;
@@ -360,12 +360,12 @@ where
                                     })
                                     .collect();
 
-                                queue.queue(InputEvent::BuyItems { items });
+                                queue.queue(InputEvent::Game(GameEvent::BuyItems { items }));
                             }
                         },
                         button! {
                             text: "Cancel",
-                            event: InputEvent::CloseShop,
+                            event: InputEvent::Game(GameEvent::CloseShop),
                         },
                     ),
                 },

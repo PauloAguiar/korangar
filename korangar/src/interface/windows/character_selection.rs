@@ -5,7 +5,7 @@ use korangar_interface::layout::{Resolvers, WindowLayout, with_single_resolver};
 use korangar_interface::window::{CustomWindow, Window};
 use rust_state::{Path, State};
 
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::interface::windows::WindowClass;
 use crate::state::character_slots::{CharacterSlots, CharacterSlotsExt};
 use crate::state::localization::LocalizationPathExt;
@@ -26,7 +26,7 @@ mod character_slot_preview {
     use rust_state::{ManuallyAssertExt, Path, State};
 
     use crate::graphics::{Color, CornerDiameter, ScreenPosition, ScreenSize, ShadowPadding};
-    use crate::input::InputEvent;
+    use crate::input::{GameEvent, InputEvent, UiEvent};
     use crate::loaders::{FontSize, OverflowBehavior};
     use crate::state::ClientState;
 
@@ -81,7 +81,7 @@ mod character_slot_preview {
                             let character_information = state.try_get(&character_information_path).unwrap();
                             let character_id = character_information.character_id;
 
-                            queue.queue(InputEvent::DeleteCharacter { character_id });
+                            queue.queue(InputEvent::Game(GameEvent::DeleteCharacter { character_id }));
                             queue.queue(Event::CloseOverlay);
                         },
                     },
@@ -414,7 +414,7 @@ mod character_slot_preview {
 
     impl ClickHandler<ClientState> for SelectCharacter {
         fn handle_click(&self, _: &State<ClientState>, queue: &mut EventQueue<ClientState>) {
-            queue.queue(InputEvent::SelectCharacter { slot: self.slot });
+            queue.queue(InputEvent::Ui(UiEvent::SelectCharacter { slot: self.slot }));
         }
     }
 
@@ -424,7 +424,7 @@ mod character_slot_preview {
 
     impl ClickHandler<ClientState> for CreateCharacter {
         fn handle_click(&self, _: &State<ClientState>, queue: &mut EventQueue<ClientState>) {
-            queue.queue(InputEvent::OpenCharacterCreationWindow { slot: self.slot });
+            queue.queue(InputEvent::Ui(UiEvent::OpenCharacterCreationWindow { slot: self.slot }));
         }
     }
 
@@ -455,10 +455,10 @@ mod character_slot_preview {
             // fine to unwrap.
             let origin_slot = state.get(&self.switch_request).unwrap();
 
-            queue.queue(InputEvent::SwitchCharacterSlot {
+            queue.queue(InputEvent::Game(GameEvent::SwitchCharacterSlot {
                 origin_slot,
                 destination_slot: self.slot,
-            });
+            }));
         }
     }
 
@@ -647,7 +647,7 @@ where
                         CharacterWrapper::new(self.character_slots, self.switch_request),
                         button! {
                             text: client_state().localization().log_out_button_text(),
-                            event: InputEvent::LogOutCharacter,
+                            event: InputEvent::Game(GameEvent::LogOutCharacter),
                         },
                     ),
                 },

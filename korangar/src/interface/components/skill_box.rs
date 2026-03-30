@@ -8,7 +8,7 @@ use korangar_simulation::SkillLevel;
 use rust_state::{Path, State};
 
 use crate::graphics::{Color, CornerDiameter, ShadowPadding};
-use crate::input::{InputEvent, MouseInputMode};
+use crate::input::{GameEvent, InputEvent, MouseInputMode};
 use crate::interface::resource::SkillSource;
 use crate::loaders::{FontSize, OverflowBehavior};
 use crate::renderer::LayoutExt;
@@ -79,11 +79,11 @@ where
             mode: MouseInputMode::MoveSkill { source, skill },
         } = mouse_mode
         {
-            queue.queue(InputEvent::MoveSkill {
+            queue.queue(InputEvent::Game(GameEvent::MoveSkill {
                 source: *source,
                 destination: self.source,
                 skill: skill.clone(),
-            });
+            }));
         }
     }
 }

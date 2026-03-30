@@ -8,7 +8,7 @@ use korangar_interface::window::{CustomWindow, Window};
 use korangar_simulation::{SkillId, SkillLevel};
 use rust_state::{ManuallyAssertExt, Path, PathExt, RustState, State, VecIndexExt};
 
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::interface::windows::WindowClass;
 use crate::interface::windows::skill_tree::state::AvailablePointsDisplay;
 use crate::interface::windows::skill_tree::tabs::{DropSkillWrapper, DynamicTabs, SkillTreeTab, TabSelector};
@@ -131,7 +131,7 @@ where
                                             state.update_value(self.window_state_path.currently_skilling(), false);
                                             state.update_value_with(pending_skill_points_path, Vec::clear);
 
-                                            queue.queue(InputEvent::LevelUpSkills { skill_ids });
+                                            queue.queue(InputEvent::Game(GameEvent::LevelUpSkills { skill_ids }));
                                         },
                                     },
                                 ),

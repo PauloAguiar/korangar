@@ -47,7 +47,7 @@ where
                         });
                         button! {
                             text: label,
-                            event: crate::input::InputEvent::ActivateHotbarSlot { slot: korangar_simulation::HotbarSlot(slot as u16) },
+                            event: crate::input::InputEvent::Game(crate::input::GameEvent::ActivateHotbarSlot { slot: korangar_simulation::HotbarSlot(slot as u16) }),
                         }
                     }),
                 },

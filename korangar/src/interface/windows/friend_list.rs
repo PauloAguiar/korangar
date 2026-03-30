@@ -8,7 +8,7 @@ use korangar_interface::window::{CustomWindow, Window};
 use korangar_simulation::{Friend, FriendPathExt};
 use rust_state::{ManuallyAssertExt, Path, RustState, State, VecIndexExt};
 
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::interface::windows::WindowClass;
 use crate::state::localization::LocalizationPathExt;
 use crate::state::theme::InterfaceThemeType;
@@ -68,7 +68,7 @@ where
                                     let &Friend { account_id, character_id, .. } = state.get(&friend_path);
 
                                     queue.queue(
-                                        InputEvent::RemoveFriend { account_id, character_id }
+                                        InputEvent::Game(GameEvent::RemoveFriend { account_id, character_id })
                                     );
                                 },
                             },
@@ -138,7 +138,7 @@ where
             // TODO: Give some sort of error if the name is too short.
             if character_name.len() >= MINIMUM_NAME_LENGTH {
                 state.update_value_with(self.window_state_path.currently_adding(), |input| input.clear());
-                queue.queue(InputEvent::AddFriend { character_name });
+                queue.queue(InputEvent::Game(GameEvent::AddFriend { character_name }));
                 queue.queue(Event::Unfocus);
             }
         };

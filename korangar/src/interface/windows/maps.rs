@@ -1,7 +1,7 @@
 use korangar_interface::window::{CustomWindow, Window};
 use korangar_simulation::TilePosition;
 
-use crate::input::InputEvent;
+use crate::input::{GameEvent, InputEvent};
 use crate::interface::windows::WindowClass;
 use crate::state::ClientState;
 use crate::state::theme::InterfaceThemeType;
@@ -54,10 +54,10 @@ impl CustomWindow<ClientState> for MapsWindow {
                 button! {
                     text: warp.0,
                     tooltip: format!("Map: {}\nCoordinates: {}, {}", warp.0, warp.1.x, warp.1.y),
-                    event: InputEvent::WarpToMap {
+                    event: InputEvent::Game(GameEvent::WarpToMap {
                         map_name: format!("{}.gat", warp.0),
                         position: warp.1,
-                    },
+                    }),
                 }
             }),
         }
