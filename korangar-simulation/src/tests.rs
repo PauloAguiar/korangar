@@ -167,6 +167,7 @@ mod sim_state_tests {
 
     use crate::collision::MapCollisionData;
     use crate::network_command::{MockNetworkSender, NetworkCommand, NetworkSender};
+    use crate::shared_state::SkillTargetingRequest;
     use crate::sim_thread::{BufferedAction, SimThreadCommand};
     use crate::simulation_state::SimulationState;
     use crate::SimEvent;
@@ -1293,10 +1294,11 @@ mod sim_state_tests {
 
         // Send a Login action while in Lobby mode.
         let cmd = SimThreadCommand::Login {
-            address: "127.0.0.1:6900".parse().unwrap(),
+            address: "127.0.0.1".to_string(),
+            port: 6900,
             username: "test".to_string(),
             password: "pass".to_string(),
-            version: korangar_networking::SupportedPacketVersion::_20220406,
+            packet_version: Some(20220406),
         };
         orch.pump(vec![cmd], vec![], &mut net);
 
@@ -4347,6 +4349,592 @@ mod sim_state_tests {
 
         // Action should be translated and forwarded immediately.
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::NextDialog(id) if *id == EntityId(42))));
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Login: version validation + address forwarding (sim thread)
+    //
+    // The sim thread validates packet versions and forwards the raw
+    // address string to the network module (which handles DNS).
+    // These are end-to-end tests: command → orchestrator → network
+    // command → lobby state transition.
+    // ══════════════════════════════════════════════════════════════
+
+    fn login_command(address: &str, port: u16, packet_version: Option<u64>) -> SimThreadCommand {
+        SimThreadCommand::Login {
+            address: address.to_string(),
+            port,
+            username: "testuser".to_string(),
+            password: "testpass".to_string(),
+            packet_version,
+        }
+    }
+
+    #[test]
+    fn login_valid_version_connects_and_reaches_server_selection() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+
+        // 1. Send login command with valid version.
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut net);
+
+        // Should forward ConnectToLoginServer to network.
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. })));
+        assert!(orch.shared_lobby_state().read().unwrap().errors.is_empty());
+
+        // 2. Network responds with login success.
+        net.drain();
+        orch.pump(vec![], vec![login_connected_event()], &mut net);
+
+        // Should reach LoginServer state (server selection screen).
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+    }
+
+    #[test]
+    fn login_unsupported_version_stays_disconnected_with_error() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(99999))], vec![], &mut net);
+
+        // Should NOT send ConnectToLoginServer.
+        assert!(!net.commands.iter().any(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. })));
+        // Should push error mentioning the bad version.
+        let errors = &orch.shared_lobby_state().read().unwrap().errors;
+        assert!(!errors.is_empty());
+        assert!(errors[0].contains("99999"));
+        // Should stay disconnected.
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+    }
+
+    #[test]
+    fn login_none_version_uses_fallback_and_connects() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+
+        orch.pump(vec![login_command("127.0.0.1", 6900, None)], vec![], &mut net);
+
+        // Should send ConnectToLoginServer with fallback version.
+        let connect = net.commands.iter().find(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. }));
+        assert!(connect.is_some());
+        if let Some(NetworkCommand::ConnectToLoginServer { version, .. }) = connect {
+            assert_eq!(*version, korangar_networking::SupportedPacketVersion::_20220406);
+        }
+    }
+
+    #[test]
+    fn login_hostname_forwarded_to_network_unchanged() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+
+        orch.pump(vec![login_command("login.my-server.com", 6900, Some(20220406))], vec![], &mut net);
+
+        // Sim thread passes raw hostname through — DNS is the network module's job.
+        let connect = net.commands.iter().find(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. }));
+        assert!(connect.is_some());
+        if let Some(NetworkCommand::ConnectToLoginServer { address, port, .. }) = connect {
+            assert_eq!(address, "login.my-server.com");
+            assert_eq!(*port, 6900);
+        }
+    }
+
+    #[test]
+    fn login_connection_failure_reports_error_and_stays_disconnected() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+
+        // 1. Send valid login.
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut net);
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. })));
+
+        // 2. Network reports connection failure.
+        net.drain();
+        orch.pump(vec![], vec![NetworkEvent::LoginServerConnectionFailed {
+            reason: korangar_networking::UnifiedLoginFailedReason::ServerClosed,
+            message: "Connection refused",
+        }], &mut net);
+
+        // Should stay disconnected and report error.
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        let errors = &orch.shared_lobby_state().read().unwrap().errors;
+        assert!(!errors.is_empty());
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Hotbar activation (sim thread)
+    //
+    // Unit tests for the new hotbar activation logic on the sim
+    // thread. The sim thread owns hotbar lookup, skill type
+    // classification, and item usage. For targeting skills, it
+    // writes a SkillTargetingRequest to SimFrameOutput.
+    // ══════════════════════════════════════════════════════════════
+
+    /// Helper: set up shared state with a hotbar slot bound to a skill.
+    fn bind_skill_to_hotbar(state: &SimulationState, slot_index: usize, skill_id: u32, skill_level: u16) {
+        let mut shared = state.shared_state.write().unwrap();
+        while shared.hotbar_slots.len() <= slot_index {
+            shared.hotbar_slots.push(korangar_networking::HotkeyState::Unbound);
+        }
+        shared.hotbar_slots[slot_index] = korangar_networking::HotkeyState::Bound(ragnarok_packets::HotkeyData {
+            hotkey_type: ragnarok_packets::HotkeyType::Skill,
+            item_or_skill_id: skill_id,
+            quantity_or_skill_level: skill_level,
+        });
+    }
+
+    /// Helper: add a skill to the shared skill tree.
+    fn add_skill_to_tree(state: &SimulationState, skill_id: u32, skill_level: u16, skill_type: ragnarok_packets::SkillType) {
+        let mut shared = state.shared_state.write().unwrap();
+        shared.skill_tree.push(ragnarok_packets::SkillInformation {
+            skill_id: ragnarok_packets::SkillId(skill_id as u16),
+            skill_type,
+            skill_level: ragnarok_packets::SkillLevel(skill_level),
+            spell_point_cost: 10,
+            attack_range: ragnarok_packets::AttackRange(1),
+            skill_name: format!("Skill{}", skill_id),
+            upgradable: 0,
+        });
+    }
+
+    /// Helper: bind an item to a hotbar slot and add it to inventory.
+    fn bind_item_to_hotbar(state: &SimulationState, slot_index: usize, item_id: u32, inventory_index: u16) {
+        let mut shared = state.shared_state.write().unwrap();
+        while shared.hotbar_slots.len() <= slot_index {
+            shared.hotbar_slots.push(korangar_networking::HotkeyState::Unbound);
+        }
+        shared.hotbar_slots[slot_index] = korangar_networking::HotkeyState::Bound(ragnarok_packets::HotkeyData {
+            hotkey_type: ragnarok_packets::HotkeyType::Item,
+            item_or_skill_id: item_id,
+            quantity_or_skill_level: 1,
+        });
+        shared.inventory.push(korangar_networking::InventoryItem {
+            metadata: korangar_networking::NoMetadata,
+            index: ragnarok_packets::InventoryIndex(inventory_index),
+            item_id: ragnarok_packets::ItemId(item_id),
+            item_type: 0,
+            slot: [0; 4],
+            hire_expiration_date: 0,
+            details: korangar_networking::InventoryItemDetails::Regular {
+                amount: 5,
+                equipped_position: ragnarok_packets::EquipPosition::empty(),
+                flags: ragnarok_packets::RegularItemFlags::empty(),
+            },
+        });
+    }
+
+    // ── Hotbar: edge cases ──
+
+    #[test]
+    fn hotbar_activate_empty_slot_is_noop() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.is_empty());
+    }
+
+    #[test]
+    fn hotbar_activate_skill_not_in_tree_is_noop() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_skill_to_hotbar(&state, 0, 999, 1);
+        // Not added to skill tree.
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.is_empty());
+    }
+
+    #[test]
+    fn hotbar_activate_item_not_in_inventory_is_noop() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        {
+            let mut shared = state.shared_state.write().unwrap();
+            shared.hotbar_slots.push(korangar_networking::HotkeyState::Bound(ragnarok_packets::HotkeyData {
+                hotkey_type: ragnarok_packets::HotkeyType::Item,
+                item_or_skill_id: 501,
+                quantity_or_skill_level: 1,
+            }));
+        }
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.is_empty());
+    }
+
+    // ── Hotbar: immediate-cast skills ──
+
+    #[test]
+    fn hotbar_activate_passive_skill_is_noop() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_skill_to_hotbar(&state, 0, 100, 5);
+        add_skill_to_tree(&state, 100, 5, ragnarok_packets::SkillType::Passive);
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.is_empty());
+    }
+
+    #[test]
+    fn hotbar_activate_self_cast_skill_sends_cast_on_player() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_skill_to_hotbar(&state, 0, 100, 3);
+        add_skill_to_tree(&state, 100, 3, ragnarok_packets::SkillType::SelfCast);
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::CastSkill {
+                skill_id: ragnarok_packets::SkillId(100),
+                skill_level: ragnarok_packets::SkillLevel(3),
+                target_id: EntityId(1),
+            }
+        )));
+    }
+
+    #[test]
+    fn hotbar_activate_rolling_cutter_sends_channeling_cast() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // ROLLING_CUTTER_ID = 2036
+        bind_skill_to_hotbar(&state, 0, 2036, 1);
+        add_skill_to_tree(&state, 2036, 1, ragnarok_packets::SkillType::SelfCast);
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::CastChannelingSkill {
+                skill_id: ragnarok_packets::SkillId(2036),
+                skill_level: ragnarok_packets::SkillLevel(1),
+                target_id: EntityId(1),
+            }
+        )));
+    }
+
+    #[test]
+    fn hotbar_activate_item_sends_use_item_with_inventory_index() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_item_to_hotbar(&state, 0, 501, 5);
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::UseItem { index: ragnarok_packets::InventoryIndex(5), .. }
+        )));
+    }
+
+    // ── Hotbar: targeting skills (two-phase: request → resolve) ──
+
+    #[test]
+    fn hotbar_activate_attack_skill_requests_entity_targeting() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_skill_to_hotbar(&state, 0, 200, 5);
+        add_skill_to_tree(&state, 200, 5, ragnarok_packets::SkillType::Attack);
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        // No immediate cast — needs a target first.
+        assert!(net.commands.is_empty());
+        let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
+        assert!(matches!(
+            targeting,
+            Some(SkillTargetingRequest::Entity {
+                skill_id: ragnarok_packets::SkillId(200),
+                skill_level: ragnarok_packets::SkillLevel(5),
+                fallback_self_cast: false,
+            })
+        ));
+    }
+
+    #[test]
+    fn hotbar_activate_support_skill_requests_targeting_with_self_cast_fallback() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_skill_to_hotbar(&state, 0, 300, 2);
+        add_skill_to_tree(&state, 300, 2, ragnarok_packets::SkillType::Support);
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.is_empty());
+        let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
+        assert!(matches!(
+            targeting,
+            Some(SkillTargetingRequest::Entity {
+                skill_id: ragnarok_packets::SkillId(300),
+                skill_level: ragnarok_packets::SkillLevel(2),
+                fallback_self_cast: true,
+            })
+        ));
+    }
+
+    #[test]
+    fn hotbar_activate_ground_skill_requests_ground_targeting() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_skill_to_hotbar(&state, 0, 400, 1);
+        add_skill_to_tree(&state, 400, 1, ragnarok_packets::SkillType::Ground);
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.is_empty());
+        let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
+        assert!(matches!(
+            targeting,
+            Some(SkillTargetingRequest::Ground {
+                skill_id: ragnarok_packets::SkillId(400),
+                skill_level: ragnarok_packets::SkillLevel(1),
+            })
+        ));
+    }
+
+    #[test]
+    fn hotbar_activate_trap_skill_requests_ground_targeting() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_skill_to_hotbar(&state, 0, 500, 3);
+        add_skill_to_tree(&state, 500, 3, ragnarok_packets::SkillType::Trap);
+
+        let result = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.is_empty());
+        let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
+        assert!(matches!(
+            targeting,
+            Some(SkillTargetingRequest::Ground {
+                skill_id: ragnarok_packets::SkillId(500),
+                skill_level: ragnarok_packets::SkillLevel(3),
+            })
+        ));
+    }
+
+    // ── Skill target resolution (second phase of targeting) ──
+
+    #[test]
+    fn resolve_entity_target_sends_cast_skill() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Pending attack skill targeting.
+        state.frame_output.lock().unwrap().pending_skill_targeting = Some(SkillTargetingRequest::Entity {
+            skill_id: ragnarok_packets::SkillId(200),
+            skill_level: ragnarok_packets::SkillLevel(5),
+            fallback_self_cast: false,
+        });
+
+        // User clicks on entity 42.
+        let result = state.tick(
+            vec![SimThreadCommand::ResolveSkillTarget {
+                target_entity: Some(EntityId(42)),
+                target_position: None,
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::CastSkill {
+                skill_id: ragnarok_packets::SkillId(200),
+                skill_level: ragnarok_packets::SkillLevel(5),
+                target_id: EntityId(42),
+            }
+        )));
+    }
+
+    #[test]
+    fn resolve_ground_target_sends_ground_cast() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        state.frame_output.lock().unwrap().pending_skill_targeting = Some(SkillTargetingRequest::Ground {
+            skill_id: ragnarok_packets::SkillId(400),
+            skill_level: ragnarok_packets::SkillLevel(1),
+        });
+
+        let result = state.tick(
+            vec![SimThreadCommand::ResolveSkillTarget {
+                target_entity: None,
+                target_position: Some(TilePosition { x: 3, y: 2 }),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::CastGroundSkill {
+                skill_id: ragnarok_packets::SkillId(400),
+                skill_level: ragnarok_packets::SkillLevel(1),
+                target_position: TilePosition { x: 3, y: 2 },
+            }
+        )));
+    }
+
+    #[test]
+    fn resolve_support_no_entity_falls_back_to_self_cast() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        state.frame_output.lock().unwrap().pending_skill_targeting = Some(SkillTargetingRequest::Entity {
+            skill_id: ragnarok_packets::SkillId(300),
+            skill_level: ragnarok_packets::SkillLevel(2),
+            fallback_self_cast: true,
+        });
+
+        // User clicks ground (no entity) — should fall back to self.
+        let result = state.tick(
+            vec![SimThreadCommand::ResolveSkillTarget {
+                target_entity: None,
+                target_position: Some(TilePosition { x: 3, y: 2 }),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::CastSkill {
+                skill_id: ragnarok_packets::SkillId(300),
+                skill_level: ragnarok_packets::SkillLevel(2),
+                target_id: EntityId(1),
+            }
+        )));
+    }
+
+    // ── End-to-end: hotbar activation full round-trip ──
+
+    #[test]
+    fn hotbar_attack_skill_full_roundtrip_activate_then_resolve() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Set up: attack skill in hotbar slot 0.
+        bind_skill_to_hotbar(&state, 0, 200, 5);
+        add_skill_to_tree(&state, 200, 5, ragnarok_packets::SkillType::Attack);
+
+        // Phase 1: Activate — should request targeting, no cast yet.
+        let result1 = state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+        assert!(net.commands.is_empty());
+        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_some());
+
+        // Phase 2: Resolve — user clicks enemy entity 42.
+        let result2 = state.tick(
+            vec![SimThreadCommand::ResolveSkillTarget {
+                target_entity: Some(EntityId(42)),
+                target_position: None,
+            }],
+            vec![],
+            &mut net,
+        );
+
+        // Cast should fire with the selected target.
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::CastSkill {
+                skill_id: ragnarok_packets::SkillId(200),
+                skill_level: ragnarok_packets::SkillLevel(5),
+                target_id: EntityId(42),
+            }
+        )));
+        // Targeting request should be consumed.
+        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
     }
 
     // ══════════════════════════════════════════════════════════════

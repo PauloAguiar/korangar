@@ -120,6 +120,24 @@ pub struct SharedStatusEffect {
     pub started: Instant,
 }
 
+// ── Skill targeting ─────────────────────────────────────
+
+/// A pending skill targeting request from the sim thread.
+/// The main thread shows a targeting cursor and sends
+/// `ResolveSkillTarget` back when the user clicks.
+#[derive(Debug, Clone)]
+pub enum SkillTargetingRequest {
+    Entity {
+        skill_id: ragnarok_packets::SkillId,
+        skill_level: ragnarok_packets::SkillLevel,
+        fallback_self_cast: bool,
+    },
+    Ground {
+        skill_id: ragnarok_packets::SkillId,
+        skill_level: ragnarok_packets::SkillLevel,
+    },
+}
+
 // ── Ground items ────────────────────────────────────────
 
 /// A ground item visible on the map.
@@ -263,6 +281,9 @@ pub struct SimFrameOutput {
     pub pending_friend_request: Option<Friend>,
     /// Timer sync data from the server.
     pub client_tick_sync: Option<(ClientTick, Instant)>,
+    /// Pending skill targeting request. Set when the player activates
+    /// a targeting skill; consumed by the main thread to show cursor.
+    pub pending_skill_targeting: Option<SkillTargetingRequest>,
 }
 
 pub type SimFrameOutputHandle = Arc<Mutex<SimFrameOutput>>;
