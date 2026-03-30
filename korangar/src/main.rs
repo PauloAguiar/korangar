@@ -67,8 +67,8 @@ use korangar_simulation::{
 #[cfg(feature = "debug")]
 use networking::PacketHistory;
 use korangar_simulation::{
-    BuyShopItemsResult, ClientTick, HotbarSlot, SellItemsResult,
-    SkillId, SkillLevel, SkillType, TilePosition, UnitId,
+    ClientTick, HotbarSlot,
+    SkillId, SkillLevel, TilePosition, UnitId,
 };
 use renderer::InterfaceRenderer;
 use rust_state::{ManuallyAssertExt, State};
@@ -310,6 +310,7 @@ struct SharedStateSnapshot {
     player_resurrected: bool,
     pending_friend_request: Option<korangar_simulation::Friend>,
     pending_skill_targeting: Option<korangar_simulation::SkillTargetingRequest>,
+    interface_effects: Vec<korangar_simulation::SimInterfaceEffect>,
 }
 
 struct Client {
@@ -1973,7 +1974,7 @@ impl Client {
         drop(sim_state);
 
         // Drain one-shot frame output from the separate Mutex.
-        let frame = self.sim_thread.take_frame_output();
+        let mut frame = self.sim_thread.take_frame_output();
 
         SharedStateSnapshot {
             ready,
@@ -2007,6 +2008,7 @@ impl Client {
             player_resurrected: frame.player_resurrected,
             pending_friend_request: frame.pending_friend_request,
             pending_skill_targeting: frame.pending_skill_targeting,
+            interface_effects: std::mem::take(&mut frame.interface_effects),
         }
     }
 
@@ -2146,50 +2148,26 @@ impl Client {
                 if !dialog.choices.is_empty() {
                     dw.add_choice_buttons(dialog.choices);
                 }
-                self.interface_effects.push(InterfaceEffect::OpenDialogWindow);
+                // OpenDialogWindow is emitted by sim thread via SimInterfaceEffect.
             }
             self.generations.dialog = snapshot.dialog_generation;
         }
 
         // Shop -- apply from shared state when generation changes.
+        // Shop -- only load metadata for display. Window effects and CloseShop
+        // are handled by the sim thread via SimInterfaceEffect.
         if let Some(shop) = snapshot.shop {
             use korangar_simulation::shared_state::SharedShopState;
             match shop {
-                SharedShopState::Closed => {}
-                SharedShopState::AskBuyOrSell { shop_id } => {
-                    self.interface_effects.push(InterfaceEffect::OpenBuyOrSellWindow(shop_id));
-                }
                 SharedShopState::Buying { items } => {
-                    // Close the dialog. Some NPCs don't use the BuyOrSellPacket.
                     self.client_state.follow_mut(client_state().dialog_window()).end();
-                    self.interface.close_window_with_class(WindowClass::Dialog);
-
                     self.client_state.follow_mut(client_state()).shop_items = items
                         .into_iter()
                         .map(|item| self.async_loader.request_shop_item_metadata_load(item))
                         .collect();
-
-                    self.interface_effects.push(InterfaceEffect::OpenBuyWindow);
-                    self.interface_effects.push(InterfaceEffect::OpenBuyCartWindow);
                 }
-                SharedShopState::BuyResult(result) => match result {
-                    BuyShopItemsResult::Success => {
-                        self.send_command(korangar_simulation::SimThreadCommand::CloseShop);
-                        self.client_state.follow_mut(client_state()).clear_buy_cart();
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Buy));
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyCart));
-                    }
-                    BuyShopItemsResult::Error => {
-                        self.client_state
-                            .follow_mut(client_state())
-                            .add_chat_message("Failed to buy items".to_owned(), MessageColor::Error);
-                    }
-                },
                 SharedShopState::Selling { items } => {
-                    // Close the dialog. Some NPCs don't use the BuyOrSellPacket.
                     self.client_state.follow_mut(client_state().dialog_window()).end();
-                    self.interface.close_window_with_class(WindowClass::Dialog);
-
                     let inventory_items = self.client_state.follow(client_state().inventory().items());
                     let sell_items = items
                         .into_iter()
@@ -2214,25 +2192,13 @@ impl Client {
                             }
                         })
                         .collect();
-
                     self.client_state.follow_mut(client_state()).sell_items = sell_items;
-
-                    self.interface_effects.push(InterfaceEffect::OpenSellWindow);
-                    self.interface_effects.push(InterfaceEffect::OpenSellCartWindow);
                 }
-                SharedShopState::SellResult(result) => match result {
-                    SellItemsResult::Success => {
-                        self.send_command(korangar_simulation::SimThreadCommand::CloseShop);
-                        self.client_state.follow_mut(client_state()).clear_sell_cart();
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Sell));
-                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
-                    }
-                    SellItemsResult::Error => {
-                        self.client_state
-                            .follow_mut(client_state())
-                            .add_chat_message("Failed to sell items".to_owned(), MessageColor::Error);
-                    }
-                },
+                SharedShopState::Closed => {
+                    self.client_state.follow_mut(client_state()).clear_buy_cart();
+                    self.client_state.follow_mut(client_state()).clear_sell_cart();
+                }
+                _ => {}
             }
             self.generations.shop = snapshot.shop_generation;
         }
@@ -2328,6 +2294,28 @@ impl Client {
                     BufferedAction::SkillTargetGround { skill_id, skill_level }
                 }
             });
+        }
+
+        // Convert sim interface effects to main thread InterfaceEffects.
+        for effect in snapshot.interface_effects {
+            use korangar_simulation::{SimInterfaceEffect, SimWindowClass};
+            let mapped = match effect {
+                SimInterfaceEffect::OpenDialogWindow => InterfaceEffect::OpenDialogWindow,
+                SimInterfaceEffect::OpenBuyOrSellWindow(shop_id) => InterfaceEffect::OpenBuyOrSellWindow(shop_id),
+                SimInterfaceEffect::OpenBuyWindow => InterfaceEffect::OpenBuyWindow,
+                SimInterfaceEffect::OpenBuyCartWindow => InterfaceEffect::OpenBuyCartWindow,
+                SimInterfaceEffect::OpenSellWindow => InterfaceEffect::OpenSellWindow,
+                SimInterfaceEffect::OpenSellCartWindow => InterfaceEffect::OpenSellCartWindow,
+                SimInterfaceEffect::CloseWindowClass(class) => InterfaceEffect::CloseWindowClass(match class {
+                    SimWindowClass::Buy => WindowClass::Buy,
+                    SimWindowClass::BuyCart => WindowClass::BuyCart,
+                    SimWindowClass::Dialog => WindowClass::Dialog,
+                    SimWindowClass::Sell => WindowClass::Sell,
+                    SimWindowClass::SellCart => WindowClass::SellCart,
+                }),
+                SimInterfaceEffect::ShowError(msg) => InterfaceEffect::ShowError(msg),
+            };
+            self.interface_effects.push(mapped);
         }
 
         if snapshot.return_to_lobby {
