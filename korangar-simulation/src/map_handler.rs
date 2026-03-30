@@ -327,6 +327,8 @@ impl SimulationState {
                 state.dialog.has_close_button = false;
                 state.dialog.choices.clear();
                 state.dialog_generation += 1;
+                self.frame_output.lock().unwrap().interface_effects
+                    .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
                 return;
             }
             NetworkEvent::AddNextButton { npc_id } => {
@@ -334,6 +336,8 @@ impl SimulationState {
                 state.dialog.npc_id = Some(npc_id);
                 state.dialog.has_next_button = true;
                 state.dialog_generation += 1;
+                self.frame_output.lock().unwrap().interface_effects
+                    .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
                 return;
             }
             NetworkEvent::AddCloseButton { npc_id } => {
@@ -341,6 +345,8 @@ impl SimulationState {
                 state.dialog.npc_id = Some(npc_id);
                 state.dialog.has_close_button = true;
                 state.dialog_generation += 1;
+                self.frame_output.lock().unwrap().interface_effects
+                    .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
                 return;
             }
             NetworkEvent::AddChoiceButtons { choices, npc_id } => {
@@ -348,36 +354,86 @@ impl SimulationState {
                 state.dialog.npc_id = Some(npc_id);
                 state.dialog.choices = choices;
                 state.dialog_generation += 1;
+                self.frame_output.lock().unwrap().interface_effects
+                    .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
                 return;
             }
             NetworkEvent::OpenShop { items } => {
                 let mut state = self.shared_state.write().unwrap();
                 state.shop = crate::shared_state::SharedShopState::Buying { items };
                 state.shop_generation += 1;
+                let mut frame = self.frame_output.lock().unwrap();
+                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                    crate::shared_state::SimWindowClass::Dialog,
+                ));
+                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::OpenBuyWindow);
+                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::OpenBuyCartWindow);
                 return;
             }
             NetworkEvent::AskBuyOrSell { shop_id } => {
                 let mut state = self.shared_state.write().unwrap();
                 state.shop = crate::shared_state::SharedShopState::AskBuyOrSell { shop_id };
                 state.shop_generation += 1;
+                self.frame_output.lock().unwrap().interface_effects
+                    .push(crate::shared_state::SimInterfaceEffect::OpenBuyOrSellWindow(shop_id));
                 return;
             }
             NetworkEvent::BuyingCompleted { result } => {
-                let mut state = self.shared_state.write().unwrap();
-                state.shop = crate::shared_state::SharedShopState::BuyResult(result);
-                state.shop_generation += 1;
+                use ragnarok_packets::BuyShopItemsResult;
+                match result {
+                    BuyShopItemsResult::Success => {
+                        let mut state = self.shared_state.write().unwrap();
+                        state.shop = crate::shared_state::SharedShopState::Closed;
+                        state.shop_generation += 1;
+                        net.send(NetworkCommand::CloseShop);
+                        let mut frame = self.frame_output.lock().unwrap();
+                        frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                            crate::shared_state::SimWindowClass::Buy,
+                        ));
+                        frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                            crate::shared_state::SimWindowClass::BuyCart,
+                        ));
+                    }
+                    BuyShopItemsResult::Error => {
+                        self.frame_output.lock().unwrap().interface_effects
+                            .push(crate::shared_state::SimInterfaceEffect::ShowError("Failed to buy items".to_owned()));
+                    }
+                }
                 return;
             }
             NetworkEvent::SellItemList { items } => {
                 let mut state = self.shared_state.write().unwrap();
                 state.shop = crate::shared_state::SharedShopState::Selling { items };
                 state.shop_generation += 1;
+                let mut frame = self.frame_output.lock().unwrap();
+                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                    crate::shared_state::SimWindowClass::Dialog,
+                ));
+                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::OpenSellWindow);
+                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::OpenSellCartWindow);
                 return;
             }
             NetworkEvent::SellingCompleted { result } => {
-                let mut state = self.shared_state.write().unwrap();
-                state.shop = crate::shared_state::SharedShopState::SellResult(result);
-                state.shop_generation += 1;
+                use ragnarok_packets::SellItemsResult;
+                match result {
+                    SellItemsResult::Success => {
+                        let mut state = self.shared_state.write().unwrap();
+                        state.shop = crate::shared_state::SharedShopState::Closed;
+                        state.shop_generation += 1;
+                        net.send(NetworkCommand::CloseShop);
+                        let mut frame = self.frame_output.lock().unwrap();
+                        frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                            crate::shared_state::SimWindowClass::Sell,
+                        ));
+                        frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                            crate::shared_state::SimWindowClass::SellCart,
+                        ));
+                    }
+                    SellItemsResult::Error => {
+                        self.frame_output.lock().unwrap().interface_effects
+                            .push(crate::shared_state::SimInterfaceEffect::ShowError("Failed to sell items".to_owned()));
+                    }
+                }
                 return;
             }
             NetworkEvent::SetHotkeyData { tab, rotate: _, hotkeys } => {
