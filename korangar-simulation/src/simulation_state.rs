@@ -179,10 +179,138 @@ impl SimulationState {
                         }
                     }
                 }
+                SimThreadCommand::ActivateHotbarSlot { slot } => {
+                    self.process_hotbar_activation(slot, net);
+                }
+                SimThreadCommand::ResolveSkillTarget { target_entity, target_position } => {
+                    self.process_skill_target_resolution(target_entity, target_position, net);
+                }
                 SimThreadCommand::Shutdown => {}
                 // Network-bound user action commands are handled by the
                 // orchestrator before reaching here; ignore if any slip through.
                 _ => {}
+            }
+        }
+    }
+
+    /// ROLLING_CUTTER_ID is a special self-cast skill that uses channeling.
+    const ROLLING_CUTTER_ID: ragnarok_packets::SkillId = ragnarok_packets::SkillId(2036);
+
+    /// Process hotbar slot activation. Looks up the slot content from shared
+    /// state, determines the action (cast skill, request targeting, or use item),
+    /// and either sends a network command or writes a targeting request.
+    fn process_hotbar_activation(
+        &mut self,
+        slot: ragnarok_packets::HotbarSlot,
+        net: &mut impl crate::network_command::NetworkSender,
+    ) {
+        let shared = self.shared_state.read().unwrap();
+        let hotkey = shared.hotbar_slots.get(slot.0 as usize);
+
+        let Some(korangar_networking::HotkeyState::Bound(hotkey_data)) = hotkey else {
+            return;
+        };
+
+        match hotkey_data.hotkey_type {
+            ragnarok_packets::HotkeyType::Skill => {
+                let skill_id = ragnarok_packets::SkillId(hotkey_data.item_or_skill_id as u16);
+                let skill_level = ragnarok_packets::SkillLevel(hotkey_data.quantity_or_skill_level);
+
+                // Look up the skill in the skill tree to get its type.
+                let Some(skill_info) = shared.skill_tree.iter().find(|s| s.skill_id == skill_id) else {
+                    return; // Skill not learned.
+                };
+
+                let player_entity_id = self.player.as_ref().map(|p| p.entity_id).unwrap_or(EntityId(0));
+
+                match skill_info.skill_type {
+                    ragnarok_packets::SkillType::Passive => {
+                        // Passive skills can't be activated.
+                    }
+                    ragnarok_packets::SkillType::SelfCast => {
+                        drop(shared);
+                        if skill_id == Self::ROLLING_CUTTER_ID {
+                            net.send(NetworkCommand::CastChannelingSkill {
+                                skill_id,
+                                skill_level,
+                                target_id: player_entity_id,
+                            });
+                        } else {
+                            net.send(NetworkCommand::CastSkill {
+                                skill_id,
+                                skill_level,
+                                target_id: player_entity_id,
+                            });
+                        }
+                    }
+                    ragnarok_packets::SkillType::Attack => {
+                        drop(shared);
+                        self.frame_output.lock().unwrap().pending_skill_targeting =
+                            Some(crate::shared_state::SkillTargetingRequest::Entity {
+                                skill_id,
+                                skill_level,
+                                fallback_self_cast: false,
+                            });
+                    }
+                    ragnarok_packets::SkillType::Support => {
+                        drop(shared);
+                        self.frame_output.lock().unwrap().pending_skill_targeting =
+                            Some(crate::shared_state::SkillTargetingRequest::Entity {
+                                skill_id,
+                                skill_level,
+                                fallback_self_cast: true,
+                            });
+                    }
+                    ragnarok_packets::SkillType::Ground | ragnarok_packets::SkillType::Trap => {
+                        drop(shared);
+                        self.frame_output.lock().unwrap().pending_skill_targeting =
+                            Some(crate::shared_state::SkillTargetingRequest::Ground {
+                                skill_id,
+                                skill_level,
+                            });
+                    }
+                }
+            }
+            ragnarok_packets::HotkeyType::Item => {
+                let item_id = ragnarok_packets::ItemId(hotkey_data.item_or_skill_id);
+                // Look up the item in inventory to get its index.
+                let Some(item) = shared.inventory.iter().find(|i| i.item_id == item_id) else {
+                    return; // Item not in inventory.
+                };
+                let index = item.index;
+                let account_id = ragnarok_packets::AccountId(
+                    self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0),
+                );
+                drop(shared);
+                net.send(NetworkCommand::UseItem { index, account_id });
+            }
+        }
+    }
+
+    /// Resolve a pending skill target. Called when the user clicks during
+    /// skill targeting mode.
+    fn process_skill_target_resolution(
+        &mut self,
+        target_entity: Option<EntityId>,
+        target_position: Option<TilePosition>,
+        net: &mut impl crate::network_command::NetworkSender,
+    ) {
+        let targeting = self.frame_output.lock().unwrap().pending_skill_targeting.take();
+        let Some(request) = targeting else { return };
+
+        match request {
+            crate::shared_state::SkillTargetingRequest::Entity { skill_id, skill_level, fallback_self_cast } => {
+                if let Some(entity_id) = target_entity {
+                    net.send(NetworkCommand::CastSkill { skill_id, skill_level, target_id: entity_id });
+                } else if fallback_self_cast {
+                    let player_id = self.player.as_ref().map(|p| p.entity_id).unwrap_or(EntityId(0));
+                    net.send(NetworkCommand::CastSkill { skill_id, skill_level, target_id: player_id });
+                }
+            }
+            crate::shared_state::SkillTargetingRequest::Ground { skill_id, skill_level } => {
+                if let Some(position) = target_position {
+                    net.send(NetworkCommand::CastGroundSkill { skill_id, skill_level, target_position: position });
+                }
             }
         }
     }
