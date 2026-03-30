@@ -4439,25 +4439,48 @@ mod sim_state_tests {
     }
 
     #[test]
-    fn login_connection_failure_reports_error_and_stays_disconnected() {
+    fn login_failure_does_not_bump_generation_and_allows_retry() {
         let mut net = new_mock_net();
         let mut orch = new_orch();
+
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
 
         // 1. Send valid login.
         orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut net);
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. })));
 
-        // 2. Network reports connection failure.
+        // 2. Network reports connection failure (wrong password, server closed, etc).
         net.drain();
         orch.pump(vec![], vec![NetworkEvent::LoginServerConnectionFailed {
             reason: korangar_networking::UnifiedLoginFailedReason::ServerClosed,
             message: "Connection refused",
         }], &mut net);
 
-        // Should stay disconnected and report error.
+        // Should stay disconnected.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
-        let errors = &orch.shared_lobby_state().read().unwrap().errors;
-        assert!(!errors.is_empty());
+        // Error should be reported.
+        assert!(!orch.shared_lobby_state().read().unwrap().errors.is_empty());
+        // lobby_generation must NOT bump — we're already Disconnected and the
+        // login window is already showing. Bumping would cause the main thread
+        // to close_all_windows + reopen, hiding the error popup.
+        let gen_after_fail = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        assert_eq!(gen_after_fail, gen_before, "lobby_generation must not bump on login failure");
+        // Must send DisconnectFromLoginServer so the networking module
+        // cleans up the old connection and accepts a new one on retry.
+        assert!(
+            net.commands.iter().any(|c| matches!(c, NetworkCommand::DisconnectFromLoginServer)),
+            "must disconnect from login server after failure so retry works"
+        );
+
+        // 3. Retry login — should work (not stuck).
+        net.drain();
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut net);
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. })));
+
+        // 4. This time login succeeds.
+        net.drain();
+        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
     }
 
     // ══════════════════════════════════════════════════════════════

@@ -35,6 +35,9 @@ pub(crate) fn process_lobby_events(
             NetworkEvent::LoginServerConnectionFailed { message, .. } => {
                 *lobby_state = LobbyState::Disconnected;
                 lobby_shared.errors.push(message.to_owned());
+                // Disconnect so the networking module cleans up the old
+                // connection and will accept a new connect_to_login_server.
+                net.send(crate::network_command::NetworkCommand::DisconnectFromLoginServer);
             }
             NetworkEvent::LoginServerDisconnected { reason } => {
                 if reason != korangar_networking::DisconnectReason::ClosedByClient {
