@@ -45,7 +45,7 @@ pub struct CharacterServerLoginData {
 
 pub(crate) enum ServerConnectCommand {
     Login {
-        address: SocketAddr,
+        address: String,
         action_receiver: UnboundedReceiver<Vec<u8>>,
         event_sender: UnboundedSender<NetworkEvent>,
         packet_version: SupportedPacketVersion,

@@ -99,9 +99,26 @@ impl SimOrchestrator {
                 // Process commands -- User actions must be executed in all modes.
                 for cmd in commands {
                     match cmd {
-                        SimThreadCommand::Login { ref version, .. } => {
-                            self.login_packet_version = *version;
-                            crate::sim_thread::dispatch_to_network(net, cmd);
+                        SimThreadCommand::Login { address, port, username, password, packet_version } => {
+                            // Validate packet version on the sim thread.
+                            let version = match packet_version {
+                                None => korangar_networking::SupportedPacketVersion::_20220406,
+                                Some(20220406) => korangar_networking::SupportedPacketVersion::_20220406,
+                                Some(unsupported) => {
+                                    lobby_shared.errors.push(format!(
+                                        "Selected server has an unsupported packet version: {unsupported}"
+                                    ));
+                                    continue;
+                                }
+                            };
+                            self.login_packet_version = version;
+                            net.send(crate::network_command::NetworkCommand::ConnectToLoginServer {
+                                address,
+                                port,
+                                username,
+                                password,
+                                version,
+                            });
                         }
                         SimThreadCommand::SelectServer { server } => {
                             // Build the full network command from orchestrator state.

@@ -54,10 +54,13 @@ pub enum SimThreadCommand {
 
     // ── Connection ─────────────────────────────
     Login {
-        address: std::net::SocketAddr,
+        address: String,
+        port: u16,
         username: String,
         password: String,
-        version: korangar_networking::SupportedPacketVersion,
+        /// Raw packet version from client_info (None = use fallback).
+        /// Validated by the orchestrator.
+        packet_version: Option<u64>,
     },
     SelectServer {
         server: ragnarok_packets::CharacterServerInformation,
@@ -131,6 +134,13 @@ pub enum SimThreadCommand {
     RequestStatUp(ragnarok_packets::StatUpType),
 
     // ── Hotbar ─────────────────────────────────
+    ActivateHotbarSlot {
+        slot: ragnarok_packets::HotbarSlot,
+    },
+    ResolveSkillTarget {
+        target_entity: Option<EntityId>,
+        target_position: Option<ragnarok_packets::TilePosition>,
+    },
     SetHotkeyData {
         tab: ragnarok_packets::HotbarTab,
         slot: ragnarok_packets::HotbarSlot,
@@ -181,6 +191,8 @@ impl SimThreadCommand {
                 | SimThreadCommand::PlayerMoveRequest { .. }
                 | SimThreadCommand::PlayerInteractRequest { .. }
                 | SimThreadCommand::PickUpItemRequest { .. }
+                | SimThreadCommand::ActivateHotbarSlot { .. }
+                | SimThreadCommand::ResolveSkillTarget { .. }
                 | SimThreadCommand::Shutdown
         )
     }
@@ -343,12 +355,17 @@ fn sim_thread_main<Callback: PacketCallback + Send>(
 pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::NetworkSender, cmd: SimThreadCommand) {
     let command = match cmd {
         // ── Connection ─────────────────────────────
-        SimThreadCommand::Login { address, username, password, version } => {
-            NetworkCommand::ConnectToLoginServer { address, username, password, version }
+        // Login is handled by the orchestrator (needs version validation).
+        SimThreadCommand::Login { .. } => {
+            unreachable!("Login must be handled by the orchestrator, not dispatch_to_network")
         }
         // SelectServer is handled by the orchestrator (needs login_data + packet_version from state).
         SimThreadCommand::SelectServer { .. } => {
             unreachable!("SelectServer must be handled by the orchestrator, not dispatch_to_network")
+        }
+        // ActivateHotbarSlot and ResolveSkillTarget are sim commands, not network-dispatched.
+        SimThreadCommand::ActivateHotbarSlot { .. } | SimThreadCommand::ResolveSkillTarget { .. } => {
+            unreachable!("Hotbar commands must be handled by SimulationState, not dispatch_to_network")
         }
         SimThreadCommand::DisconnectFromLogin => NetworkCommand::DisconnectFromLoginServer,
         SimThreadCommand::DisconnectFromCharacter => NetworkCommand::DisconnectFromCharacterServer,
@@ -600,11 +617,12 @@ pub(crate) fn dispatch_network_command<Callback: PacketCallback + Send>(
         // -- Connection --
         NetworkCommand::ConnectToLoginServer {
             address,
+            port,
             username,
             password,
             version,
         } => {
-            net.connect_to_login_server(version, address, &username, &password);
+            net.connect_to_login_server(version, address, port, &username, &password);
         }
         NetworkCommand::DisconnectFromLoginServer => {
             net.disconnect_from_login_server();

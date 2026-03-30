@@ -45,7 +45,6 @@ mod world;
 
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::net::ToSocketAddrs;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -138,7 +137,6 @@ const INITIAL_SCREEN_SIZE: ScreenSize = ScreenSize {
 };
 
 const INITIAL_SCALING_FACTOR: Scaling = Scaling::new(1.0);
-const FALLBACK_PACKET_VERSION: SupportedPacketVersion = SupportedPacketVersion::_20220406;
 
 static ICON_DATA: &[u8] = include_bytes!("../archive/data/icon.png");
 
@@ -3303,32 +3301,18 @@ impl Client {
                     .iter()
                     .find(|service| service.service_id() == service_id)
                     .unwrap();
-                let address = format!("{}:{}", service.address, service.port);
-                let socket_address = address
-                    .to_socket_addrs()
-                    .expect("Failed to resolve IP")
-                    .next()
-                    .expect("ill formatted service IP");
 
-                let packet_version = match service.packet_version {
-                    Some(packet_version) => match packet_version {
-                        PacketVersion::_20220406 => SupportedPacketVersion::_20220406,
-                        PacketVersion::Unsupported(packet_version) => {
-                            self.interface_effects.push(InterfaceEffect::ShowError(format!(
-                                "Selected server has an unsupported package version: {packet_version}"
-                            )));
-                            return;
-                        }
-                    },
-                    None => FALLBACK_PACKET_VERSION,
-                };
-
+                let packet_version = service.packet_version.as_ref().map(|pv| match pv {
+                    PacketVersion::_20220406 => 20220406u64,
+                    PacketVersion::Unsupported(v) => *v,
+                });
 
                 self.send_command(korangar_simulation::SimThreadCommand::Login {
-                    address: socket_address,
+                    address: service.address.clone(),
+                    port: service.port,
                     username,
                     password,
-                    version: packet_version,
+                    packet_version,
                 });
             }
             InputEvent::SelectServer {

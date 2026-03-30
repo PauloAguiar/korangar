@@ -102,7 +102,8 @@ pub enum NetworkCommand {
 
     // -- Connection --
     ConnectToLoginServer {
-        address: std::net::SocketAddr,
+        address: String,
+        port: u16,
         username: String,
         password: String,
         version: SupportedPacketVersion,

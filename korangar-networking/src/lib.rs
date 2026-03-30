@@ -279,7 +279,7 @@ where
 
     #[allow(clippy::too_many_arguments)]
     async fn handle_server_connection<PingPacket>(
-        address: SocketAddr,
+        address: impl tokio::net::ToSocketAddrs,
         mut action_receiver: UnboundedReceiver<Vec<u8>>,
         event_sender: UnboundedSender<NetworkEvent>,
         mut packet_handler: PacketHandler<NetworkEventList, Callback>,
@@ -399,7 +399,8 @@ where
     pub fn connect_to_login_server(
         &mut self,
         packet_version: SupportedPacketVersion,
-        address: SocketAddr,
+        address: String,
+        port: u16,
         username: impl Into<String>,
         password: impl Into<String>,
     ) {
@@ -410,9 +411,10 @@ where
         let (action_sender, action_receiver) = tokio::sync::mpsc::unbounded_channel();
         let (event_sender, event_receiver) = tokio::sync::mpsc::unbounded_channel();
 
+        let address_with_port = format!("{address}:{port}");
         self.command_sender
             .send(ServerConnectCommand::Login {
-                address,
+                address: address_with_port,
                 action_receiver,
                 event_sender,
                 packet_version,
