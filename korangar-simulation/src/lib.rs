@@ -19,7 +19,7 @@ pub use entity_state::{DisappearanceState, EntityType, SimEntityState};
 pub use game_timer::GameTimer;
 pub use network_command::NetworkSender;
 pub use orchestrator::{LobbyState, SimMode, SimOrchestrator};
-pub use shared_state::{MapTransitionData, PendingMapChange, SharedDialogState, SharedGameStateHandle, SharedGroundItem, SharedLobbyStateHandle, SharedShopState, SimFrameOutput, SimFrameOutputHandle, SkillTargetingRequest, StatCosts, new_shared_game_state, new_shared_lobby_state, new_sim_frame_output};
+pub use shared_state::{MapTransitionData, PendingMapChange, SharedDialogState, SharedGameStateHandle, SharedGroundItem, SharedLobbyStateHandle, SharedShopState, SimFrameOutput, SimFrameOutputHandle, SimInterfaceEffect, SimWindowClass, SkillTargetingRequest, StatCosts, new_shared_game_state, new_shared_lobby_state, new_sim_frame_output};
 pub use sim_thread::{BufferedAction, SimThreadCommand, SimThreadHandle};
 pub use sim_event::SimEvent;
 

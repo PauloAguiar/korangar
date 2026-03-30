@@ -167,7 +167,7 @@ mod sim_state_tests {
 
     use crate::collision::MapCollisionData;
     use crate::network_command::{MockNetworkSender, NetworkCommand, NetworkSender};
-    use crate::shared_state::SkillTargetingRequest;
+    use crate::shared_state::{SimInterfaceEffect, SimWindowClass, SkillTargetingRequest};
     use crate::sim_thread::{BufferedAction, SimThreadCommand};
     use crate::simulation_state::SimulationState;
     use crate::SimEvent;
@@ -5610,5 +5610,258 @@ mod sim_state_tests {
                 item_position: TilePosition { x: 2, y: 2 },
             }
         )));
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Phase 2: Shop/dialog → sim thread produces interface effects
+    //
+    // The sim thread emits SimInterfaceEffect variants so the main
+    // thread doesn't need to interpret SharedShopState/SharedDialogState
+    // to decide which windows to open/close.
+    // ══════════════════════════════════════════════════════════════
+
+    // ── Shop: BuyResult/SellResult → sim sends CloseShop + effects ──
+
+    #[test]
+    fn shop_buy_success_sends_close_and_emits_window_effects() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(vec![], vec![NetworkEvent::BuyingCompleted {
+            result: ragnarok_packets::BuyShopItemsResult::Success,
+        }], &mut net);
+
+        // Sim thread sends CloseShop to server.
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CloseShop)));
+        // Sim thread emits interface effects to close buy windows.
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::Buy)
+        )));
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::BuyCart)
+        )));
+        drop(frame);
+        // Shop state reset to Closed.
+        let shared = state.shared_state.read().unwrap();
+        assert!(matches!(shared.shop, crate::shared_state::SharedShopState::Closed));
+    }
+
+    #[test]
+    fn shop_buy_error_emits_error_message() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(vec![], vec![NetworkEvent::BuyingCompleted {
+            result: ragnarok_packets::BuyShopItemsResult::Error,
+        }], &mut net);
+
+        // No CloseShop — shop stays open on error.
+        assert!(!net.commands.iter().any(|c| matches!(c, NetworkCommand::CloseShop)));
+        // Error communicated via interface effect.
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::ShowError(_)
+        )));
+    }
+
+    #[test]
+    fn shop_sell_success_sends_close_and_emits_window_effects() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(vec![], vec![NetworkEvent::SellingCompleted {
+            result: ragnarok_packets::SellItemsResult::Success,
+        }], &mut net);
+
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CloseShop)));
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::Sell)
+        )));
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::SellCart)
+        )));
+        drop(frame);
+        // Shop state reset to Closed.
+        let shared = state.shared_state.read().unwrap();
+        assert!(matches!(shared.shop, crate::shared_state::SharedShopState::Closed));
+    }
+
+    #[test]
+    fn shop_sell_error_emits_error_message() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(vec![], vec![NetworkEvent::SellingCompleted {
+            result: ragnarok_packets::SellItemsResult::Error,
+        }], &mut net);
+
+        assert!(!net.commands.iter().any(|c| matches!(c, NetworkCommand::CloseShop)));
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::ShowError(_)
+        )));
+    }
+
+    // ── Shop: AskBuyOrSell → sim emits open effect ──
+
+    #[test]
+    fn shop_ask_buy_or_sell_emits_open_window() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(vec![], vec![NetworkEvent::AskBuyOrSell {
+            shop_id: ragnarok_packets::ShopId(42),
+        }], &mut net);
+
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::OpenBuyOrSellWindow(ragnarok_packets::ShopId(42))
+        )));
+    }
+
+    // ── Shop: Buying/Selling → sim emits close dialog + open shop windows ──
+
+    #[test]
+    fn shop_buying_emits_close_dialog_and_open_buy_windows() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(vec![], vec![NetworkEvent::OpenShop {
+            items: vec![],
+        }], &mut net);
+
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::Dialog)
+        )));
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::OpenBuyWindow
+        )));
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::OpenBuyCartWindow
+        )));
+        // Items still go through shared state for main thread metadata loading.
+        let shared = state.shared_state.read().unwrap();
+        assert!(matches!(shared.shop, crate::shared_state::SharedShopState::Buying { .. }));
+    }
+
+    #[test]
+    fn shop_selling_emits_close_dialog_and_open_sell_windows() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(vec![], vec![NetworkEvent::SellItemList {
+            items: vec![],
+        }], &mut net);
+
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::Dialog)
+        )));
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::OpenSellWindow
+        )));
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::OpenSellCartWindow
+        )));
+    }
+
+    // ── Dialog: sim emits open effect on each update ──
+
+    #[test]
+    fn dialog_open_emits_interface_effect() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![NetworkEvent::OpenDialog {
+            text: "Hello!".to_string(),
+            npc_id: EntityId(42),
+        }], &mut net);
+
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::OpenDialogWindow
+        )));
+    }
+
+    #[test]
+    fn dialog_add_next_button_emits_interface_effect() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![NetworkEvent::AddNextButton {
+            npc_id: EntityId(42),
+        }], &mut net);
+
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::OpenDialogWindow
+        )));
+    }
+
+    #[test]
+    fn dialog_add_close_button_emits_interface_effect() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![NetworkEvent::AddCloseButton {
+            npc_id: EntityId(42),
+        }], &mut net);
+
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::OpenDialogWindow
+        )));
+    }
+
+    #[test]
+    fn dialog_add_choice_buttons_emits_interface_effect() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![NetworkEvent::AddChoiceButtons {
+            choices: vec!["Yes".to_string(), "No".to_string()],
+            npc_id: EntityId(42),
+        }], &mut net);
+
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.iter().any(|e| matches!(
+            e, SimInterfaceEffect::OpenDialogWindow
+        )));
+    }
+
+    // ── Shop: Closed is a no-op ──
+
+    #[test]
+    fn shop_closed_produces_no_effects() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Set shop to Closed explicitly.
+        {
+            let mut shared = state.shared_state.write().unwrap();
+            shared.shop = crate::shared_state::SharedShopState::Closed;
+        }
+
+        // Tick with no events — no effects should be produced.
+        state.tick(vec![], vec![], &mut net);
+
+        let frame = state.frame_output.lock().unwrap();
+        assert!(frame.interface_effects.is_empty());
+        assert!(net.commands.is_empty());
     }
 }

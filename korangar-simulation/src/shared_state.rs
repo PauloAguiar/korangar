@@ -138,6 +138,33 @@ pub enum SkillTargetingRequest {
     },
 }
 
+// ── Sim interface effects ───────────────────────────────
+
+/// Interface effects produced by the sim thread for the main thread.
+/// The main thread converts these into its own InterfaceEffect enum
+/// (which has GPU-dependent types the sim thread can't reference).
+#[derive(Debug, Clone)]
+pub enum SimInterfaceEffect {
+    OpenDialogWindow,
+    OpenBuyOrSellWindow(ragnarok_packets::ShopId),
+    OpenBuyWindow,
+    OpenBuyCartWindow,
+    OpenSellWindow,
+    OpenSellCartWindow,
+    CloseWindowClass(SimWindowClass),
+    ShowError(String),
+}
+
+/// Subset of window classes the sim thread can reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SimWindowClass {
+    Buy,
+    BuyCart,
+    Dialog,
+    Sell,
+    SellCart,
+}
+
 // ── Ground items ────────────────────────────────────────
 
 /// A ground item visible on the map.
@@ -281,6 +308,8 @@ pub struct SimFrameOutput {
     pub pending_friend_request: Option<Friend>,
     /// Timer sync data from the server.
     pub client_tick_sync: Option<(ClientTick, Instant)>,
+    /// Interface effects for the main thread (window open/close, errors).
+    pub interface_effects: Vec<SimInterfaceEffect>,
     /// Pending skill targeting request. Set when the player activates
     /// a targeting skill; consumed by the main thread to show cursor.
     pub pending_skill_targeting: Option<SkillTargetingRequest>,
