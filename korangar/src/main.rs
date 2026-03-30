@@ -3487,6 +3487,8 @@ impl Client {
                     PickerTarget::Tile { x, y } => Some(TilePosition { x, y }),
                     _ => None,
                 };
+                // Clear buffered action immediately — sim thread handles resolution.
+                self.client_state.follow_mut(client_state()).buffered_action = None;
                 self.send_command(korangar_simulation::SimThreadCommand::ResolveSkillTarget {
                     target_entity,
                     target_position,

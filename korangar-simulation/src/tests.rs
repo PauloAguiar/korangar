@@ -4825,7 +4825,7 @@ mod sim_state_tests {
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
 
         // Pending attack skill targeting.
-        state.frame_output.lock().unwrap().pending_skill_targeting = Some(SkillTargetingRequest::Entity {
+        state.pending_skill_targeting = Some(SkillTargetingRequest::Entity {
             skill_id: ragnarok_packets::SkillId(200),
             skill_level: ragnarok_packets::SkillLevel(5),
             fallback_self_cast: false,
@@ -4849,6 +4849,8 @@ mod sim_state_tests {
                 target_id: EntityId(42),
             }
         )));
+        // frame_output must also be cleared.
+        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
     }
 
     #[test]
@@ -4858,7 +4860,7 @@ mod sim_state_tests {
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
 
-        state.frame_output.lock().unwrap().pending_skill_targeting = Some(SkillTargetingRequest::Ground {
+        state.pending_skill_targeting = Some(SkillTargetingRequest::Ground {
             skill_id: ragnarok_packets::SkillId(400),
             skill_level: ragnarok_packets::SkillLevel(1),
         });
@@ -4880,6 +4882,7 @@ mod sim_state_tests {
                 target_position: TilePosition { x: 3, y: 2 },
             }
         )));
+        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
     }
 
     #[test]
@@ -4889,7 +4892,7 @@ mod sim_state_tests {
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
 
-        state.frame_output.lock().unwrap().pending_skill_targeting = Some(SkillTargetingRequest::Entity {
+        state.pending_skill_targeting = Some(SkillTargetingRequest::Entity {
             skill_id: ragnarok_packets::SkillId(300),
             skill_level: ragnarok_packets::SkillLevel(2),
             fallback_self_cast: true,
@@ -4913,6 +4916,7 @@ mod sim_state_tests {
                 target_id: EntityId(1),
             }
         )));
+        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
     }
 
     // ── End-to-end: hotbar activation full round-trip ──
@@ -4935,7 +4939,7 @@ mod sim_state_tests {
             &mut net,
         );
         assert!(net.commands.is_empty());
-        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_some());
+        assert!(state.pending_skill_targeting.is_some());
 
         // Phase 2: Resolve — user clicks enemy entity 42.
         let result2 = state.tick(
@@ -4956,7 +4960,198 @@ mod sim_state_tests {
                 target_id: EntityId(42),
             }
         )));
-        // Targeting request should be consumed.
+        // Targeting request should be consumed on both sim state and frame output.
+        assert!(state.pending_skill_targeting.is_none());
+        assert!(
+            state.frame_output.lock().unwrap().pending_skill_targeting.is_none(),
+            "frame_output.pending_skill_targeting must be cleared so main thread stops showing targeting cursor"
+        );
+    }
+
+    // ── Resolve: edge cases ──
+
+    #[test]
+    fn resolve_support_on_entity_sends_cast_on_target() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        state.pending_skill_targeting = Some(SkillTargetingRequest::Entity {
+            skill_id: ragnarok_packets::SkillId(300),
+            skill_level: ragnarok_packets::SkillLevel(2),
+            fallback_self_cast: true,
+        });
+
+        // Click on another entity — should cast on them, not self.
+        let _result = state.tick(
+            vec![SimThreadCommand::ResolveSkillTarget {
+                target_entity: Some(EntityId(99)),
+                target_position: None,
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::CastSkill {
+                skill_id: ragnarok_packets::SkillId(300),
+                skill_level: ragnarok_packets::SkillLevel(2),
+                target_id: EntityId(99),
+            }
+        )));
+        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
+    }
+
+    #[test]
+    fn resolve_attack_on_ground_does_nothing() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        state.pending_skill_targeting = Some(SkillTargetingRequest::Entity {
+            skill_id: ragnarok_packets::SkillId(200),
+            skill_level: ragnarok_packets::SkillLevel(5),
+            fallback_self_cast: false,
+        });
+
+        // Click ground with attack skill (no fallback) — no valid target.
+        let _result = state.tick(
+            vec![SimThreadCommand::ResolveSkillTarget {
+                target_entity: None,
+                target_position: Some(TilePosition { x: 3, y: 2 }),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        // No command sent — attack needs an entity target.
+        assert!(net.commands.is_empty());
+        // Targeting consumed anyway.
+        assert!(state.pending_skill_targeting.is_none());
+        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
+    }
+
+    // ── Full round-trips for all targeting modes ──
+
+    #[test]
+    fn hotbar_support_skill_full_roundtrip_click_entity() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_skill_to_hotbar(&state, 0, 300, 2);
+        add_skill_to_tree(&state, 300, 2, ragnarok_packets::SkillType::Support);
+
+        // Phase 1: Activate.
+        state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+        assert!(state.pending_skill_targeting.is_some());
+        assert!(net.commands.is_empty());
+
+        // Phase 2: Click on ally entity 50.
+        state.tick(
+            vec![SimThreadCommand::ResolveSkillTarget {
+                target_entity: Some(EntityId(50)),
+                target_position: None,
+            }],
+            vec![],
+            &mut net,
+        );
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::CastSkill {
+                skill_id: ragnarok_packets::SkillId(300),
+                skill_level: ragnarok_packets::SkillLevel(2),
+                target_id: EntityId(50),
+            }
+        )));
+        assert!(state.pending_skill_targeting.is_none());
+        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
+    }
+
+    #[test]
+    fn hotbar_support_skill_full_roundtrip_fallback_self_cast() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_skill_to_hotbar(&state, 0, 300, 2);
+        add_skill_to_tree(&state, 300, 2, ragnarok_packets::SkillType::Support);
+
+        // Phase 1: Activate.
+        state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+        assert!(state.pending_skill_targeting.is_some());
+
+        // Phase 2: Click ground — falls back to self.
+        state.tick(
+            vec![SimThreadCommand::ResolveSkillTarget {
+                target_entity: None,
+                target_position: Some(TilePosition { x: 2, y: 2 }),
+            }],
+            vec![],
+            &mut net,
+        );
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::CastSkill {
+                skill_id: ragnarok_packets::SkillId(300),
+                skill_level: ragnarok_packets::SkillLevel(2),
+                target_id: EntityId(1),
+            }
+        )));
+        assert!(state.pending_skill_targeting.is_none());
+        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
+    }
+
+    #[test]
+    fn hotbar_ground_skill_full_roundtrip() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        bind_skill_to_hotbar(&state, 0, 400, 1);
+        add_skill_to_tree(&state, 400, 1, ragnarok_packets::SkillType::Ground);
+
+        // Phase 1: Activate.
+        state.tick(
+            vec![SimThreadCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+        assert!(state.pending_skill_targeting.is_some());
+        assert!(net.commands.is_empty());
+
+        // Phase 2: Click ground.
+        state.tick(
+            vec![SimThreadCommand::ResolveSkillTarget {
+                target_entity: None,
+                target_position: Some(TilePosition { x: 4, y: 3 }),
+            }],
+            vec![],
+            &mut net,
+        );
+        assert!(net.commands.iter().any(|c| matches!(
+            c,
+            NetworkCommand::CastGroundSkill {
+                skill_id: ragnarok_packets::SkillId(400),
+                skill_level: ragnarok_packets::SkillLevel(1),
+                target_position: TilePosition { x: 4, y: 3 },
+            }
+        )));
+        assert!(state.pending_skill_targeting.is_none());
         assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
     }
 

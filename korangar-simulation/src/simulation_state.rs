@@ -45,6 +45,9 @@ pub struct SimulationState {
     pub(crate) path_finder: PathFinder,
     pub(crate) ground_items: Vec<crate::shared_state::SharedGroundItem>,
     pub(crate) game_timer: GameTimer,
+    /// Pending skill targeting request. Kept on the sim thread so
+    /// ResolveSkillTarget can read it (frame_output is drained by main thread).
+    pub(crate) pending_skill_targeting: Option<crate::shared_state::SkillTargetingRequest>,
     /// Set when LoggedOut is received. The orchestrator uses this to
     /// transition to Lobby and reconnect to character server.
     pub(crate) logged_out: bool,
@@ -67,6 +70,7 @@ impl SimulationState {
             path_finder: PathFinder::default(),
             ground_items: Vec::new(),
             game_timer: GameTimer::new(),
+            pending_skill_targeting: None,
             logged_out: false,
             shared_state,
             frame_output,
@@ -245,29 +249,27 @@ impl SimulationState {
                     }
                     ragnarok_packets::SkillType::Attack => {
                         drop(shared);
-                        self.frame_output.lock().unwrap().pending_skill_targeting =
-                            Some(crate::shared_state::SkillTargetingRequest::Entity {
-                                skill_id,
-                                skill_level,
-                                fallback_self_cast: false,
-                            });
+                        let request = crate::shared_state::SkillTargetingRequest::Entity {
+                            skill_id, skill_level, fallback_self_cast: false,
+                        };
+                        self.pending_skill_targeting = Some(request.clone());
+                        self.frame_output.lock().unwrap().pending_skill_targeting = Some(request);
                     }
                     ragnarok_packets::SkillType::Support => {
                         drop(shared);
-                        self.frame_output.lock().unwrap().pending_skill_targeting =
-                            Some(crate::shared_state::SkillTargetingRequest::Entity {
-                                skill_id,
-                                skill_level,
-                                fallback_self_cast: true,
-                            });
+                        let request = crate::shared_state::SkillTargetingRequest::Entity {
+                            skill_id, skill_level, fallback_self_cast: true,
+                        };
+                        self.pending_skill_targeting = Some(request.clone());
+                        self.frame_output.lock().unwrap().pending_skill_targeting = Some(request);
                     }
                     ragnarok_packets::SkillType::Ground | ragnarok_packets::SkillType::Trap => {
                         drop(shared);
-                        self.frame_output.lock().unwrap().pending_skill_targeting =
-                            Some(crate::shared_state::SkillTargetingRequest::Ground {
-                                skill_id,
-                                skill_level,
-                            });
+                        let request = crate::shared_state::SkillTargetingRequest::Ground {
+                            skill_id, skill_level,
+                        };
+                        self.pending_skill_targeting = Some(request.clone());
+                        self.frame_output.lock().unwrap().pending_skill_targeting = Some(request);
                     }
                 }
             }
@@ -295,8 +297,9 @@ impl SimulationState {
         target_position: Option<TilePosition>,
         net: &mut impl crate::network_command::NetworkSender,
     ) {
-        let targeting = self.frame_output.lock().unwrap().pending_skill_targeting.take();
-        let Some(request) = targeting else { return };
+        let Some(request) = self.pending_skill_targeting.take() else { return };
+        // Clear frame_output so the main thread stops showing the targeting cursor.
+        self.frame_output.lock().unwrap().pending_skill_targeting = None;
 
         match request {
             crate::shared_state::SkillTargetingRequest::Entity { skill_id, skill_level, fallback_self_cast } => {
