@@ -452,7 +452,7 @@ impl Client {
         time_phase!("load graphics settings", {
             let picker_value = Arc::new(AtomicU64::new(0));
             let directional_shadow_partitions = Arc::new(Mutex::new([DirectionalShadowPartition::default(); PARTITION_COUNT]));
-            let input_system = InputSystem::new(picker_value.clone());
+            let input_system = InputSystem::new();
             let graphics_settings = GraphicsSettings::new();
         });
 
@@ -933,8 +933,8 @@ impl Client {
         #[cfg(feature = "debug")]
         timer_measurement.stop();
 
-        // TODO: Rename
-        let input_report = self.input_system.update_delta(client_tick);
+        let mut input_report = self.input_system.update_delta(client_tick);
+        input_report.mouse_target = PickerTarget::from(self.graphics_engine.get_picker_value());
 
         let mut snapshot = self.consume_shared_state();
 

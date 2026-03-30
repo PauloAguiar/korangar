@@ -764,6 +764,11 @@ impl GraphicsEngine {
         self.surface.as_ref().unwrap().window_size()
     }
 
+    /// Read the current picker value from the GPU readback buffer.
+    pub fn get_picker_value(&self) -> u64 {
+        self.picker_value.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     #[cfg_attr(feature = "debug", korangar_debug::profile)]
     pub fn wait_for_next_frame(&mut self) -> SurfaceTexture {
         // Before we wait for the next frame, we verify that the surface is still valid.

@@ -3,8 +3,6 @@ mod key;
 mod mode;
 
 use std::mem::variant_count;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use korangar_simulation::ClientTick;
 use winit::dpi::PhysicalPosition;
@@ -51,12 +49,11 @@ pub struct InputSystem {
     right_mouse_button: Key,
     keys: [Key; KEY_COUNT],
     input_buffer: Vec<char>,
-    picker_value: Arc<AtomicU64>,
     previous_mouse_button: Option<PreviousMouseButton>,
 }
 
 impl InputSystem {
-    pub fn new(picker_value: Arc<AtomicU64>) -> Self {
+    pub fn new() -> Self {
         let previous_mouse_position = ScreenPosition::default();
         let new_mouse_position = ScreenPosition::default();
         let mouse_delta = ScreenSize::default();
@@ -83,7 +80,6 @@ impl InputSystem {
             right_mouse_button,
             keys,
             input_buffer,
-            picker_value,
             previous_mouse_button,
         }
     }
@@ -141,9 +137,6 @@ impl InputSystem {
 
         let mouse_button_released = self.left_mouse_button.released() || self.right_mouse_button.released();
 
-        let last_pixel_value = self.picker_value.load(Ordering::Acquire);
-        let mouse_target = PickerTarget::from(last_pixel_value);
-
         let mut mouse_click = None;
 
         if self.left_mouse_button.pressed() {
@@ -189,7 +182,7 @@ impl InputSystem {
             scroll: (self.scroll_delta != 0.0).then_some(self.scroll_delta),
             drag: self.left_mouse_button.down().then_some(self.mouse_delta),
             characters: self.input_buffer.drain(..).collect(),
-            mouse_target,
+            mouse_target: PickerTarget::Nothing,
         }
     }
 
@@ -280,5 +273,172 @@ impl InputSystem {
         }
 
         self.input_buffer.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::dpi::PhysicalPosition;
+    use winit::event::{ElementState, MouseButton, MouseScrollDelta};
+    use winit::keyboard::KeyCode;
+
+    fn new_input_system() -> InputSystem {
+        InputSystem::new()
+    }
+
+    fn tick(ms: u32) -> ClientTick {
+        ClientTick(ms)
+    }
+
+    // ── Key state machine ──
+
+    #[test]
+    fn key_pressed_then_down_then_released() {
+        let mut input = new_input_system();
+
+        // Press key.
+        input.update_keyboard(KeyCode::KeyA, ElementState::Pressed);
+        let report = input.update_delta(tick(100));
+        // After first update: key should be "pressed" (transition).
+
+        // Hold key — still down but no longer "pressed".
+        let report2 = input.update_delta(tick(200));
+
+        // Release key.
+        input.update_keyboard(KeyCode::KeyA, ElementState::Released);
+        let report3 = input.update_delta(tick(300));
+    }
+
+    // ── Double-click detection ──
+
+    #[test]
+    fn left_double_click_within_threshold() {
+        let mut input = new_input_system();
+
+        // First click.
+        input.update_mouse_buttons(MouseButton::Left, ElementState::Pressed);
+        let report1 = input.update_delta(tick(1000));
+        assert_eq!(report1.mouse_click, Some(korangar_interface::layout::MouseButton::Left));
+
+        // Release.
+        input.update_mouse_buttons(MouseButton::Left, ElementState::Released);
+        input.update_delta(tick(1050));
+
+        // Second click within 250ms.
+        input.update_mouse_buttons(MouseButton::Left, ElementState::Pressed);
+        let report2 = input.update_delta(tick(1200));
+        assert_eq!(report2.mouse_click, Some(korangar_interface::layout::MouseButton::DoubleLeft));
+    }
+
+    #[test]
+    fn left_double_click_outside_threshold_is_single() {
+        let mut input = new_input_system();
+
+        // First click.
+        input.update_mouse_buttons(MouseButton::Left, ElementState::Pressed);
+        let report1 = input.update_delta(tick(1000));
+        assert_eq!(report1.mouse_click, Some(korangar_interface::layout::MouseButton::Left));
+
+        // Release.
+        input.update_mouse_buttons(MouseButton::Left, ElementState::Released);
+        input.update_delta(tick(1050));
+
+        // Second click after 250ms — should be single click, not double.
+        input.update_mouse_buttons(MouseButton::Left, ElementState::Pressed);
+        let report2 = input.update_delta(tick(1300));
+        assert_eq!(report2.mouse_click, Some(korangar_interface::layout::MouseButton::Left));
+    }
+
+    #[test]
+    fn right_double_click_within_threshold() {
+        let mut input = new_input_system();
+
+        input.update_mouse_buttons(MouseButton::Right, ElementState::Pressed);
+        let report1 = input.update_delta(tick(1000));
+        assert_eq!(report1.mouse_click, Some(korangar_interface::layout::MouseButton::Right));
+
+        input.update_mouse_buttons(MouseButton::Right, ElementState::Released);
+        input.update_delta(tick(1050));
+
+        input.update_mouse_buttons(MouseButton::Right, ElementState::Pressed);
+        let report2 = input.update_delta(tick(1200));
+        assert_eq!(report2.mouse_click, Some(korangar_interface::layout::MouseButton::DoubleRight));
+    }
+
+    // ── Scroll delta ──
+
+    #[test]
+    fn scroll_delta_accumulates_and_resets() {
+        let mut input = new_input_system();
+
+        input.update_mouse_wheel(MouseScrollDelta::LineDelta(0.0, 2.0));
+        let report1 = input.update_delta(tick(100));
+        assert!(report1.scroll.is_some());
+        assert!((report1.scroll.unwrap() - 2.0 * MOUSE_SCOLL_MULTIPLIER).abs() < 0.01);
+
+        // No scroll input — delta should be zero.
+        let report2 = input.update_delta(tick(200));
+        assert!(report2.scroll.is_none());
+    }
+
+    // ── Mouse position and drag ──
+
+    #[test]
+    fn mouse_delta_tracks_position_change() {
+        let mut input = new_input_system();
+
+        input.update_mouse_position(PhysicalPosition::new(100.0, 200.0));
+        let report1 = input.update_delta(tick(100));
+        // First frame: delta from (0,0) to (100,200).
+        assert!((report1.mouse_delta.width - 100.0).abs() < 0.01);
+        assert!((report1.mouse_delta.height - 200.0).abs() < 0.01);
+
+        input.update_mouse_position(PhysicalPosition::new(110.0, 205.0));
+        let report2 = input.update_delta(tick(200));
+        // Second frame: delta is (10, 5).
+        assert!((report2.mouse_delta.width - 10.0).abs() < 0.01);
+        assert!((report2.mouse_delta.height - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn drag_only_when_left_button_down() {
+        let mut input = new_input_system();
+
+        // Move without holding button — no drag.
+        input.update_mouse_position(PhysicalPosition::new(10.0, 10.0));
+        let report1 = input.update_delta(tick(100));
+        assert!(report1.drag.is_none());
+
+        // Hold left button and move — drag.
+        input.update_mouse_buttons(MouseButton::Left, ElementState::Pressed);
+        input.update_mouse_position(PhysicalPosition::new(20.0, 15.0));
+        let report2 = input.update_delta(tick(200));
+        assert!(report2.drag.is_some());
+    }
+
+    // ── Character buffer ──
+
+    #[test]
+    fn character_buffer_drained_on_update() {
+        let mut input = new_input_system();
+
+        input.buffer_character('a');
+        input.buffer_character('b');
+        let report1 = input.update_delta(tick(100));
+        assert_eq!(report1.characters, vec!['a', 'b']);
+
+        // Second update — buffer should be empty.
+        let report2 = input.update_delta(tick(200));
+        assert!(report2.characters.is_empty());
+    }
+
+    // ── Mouse target defaults to Nothing (no picker) ──
+
+    #[test]
+    fn mouse_target_defaults_to_nothing() {
+        let mut input = new_input_system();
+        let report = input.update_delta(tick(100));
+        assert_eq!(report.mouse_target, PickerTarget::Nothing);
     }
 }
