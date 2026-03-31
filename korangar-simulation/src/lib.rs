@@ -15,7 +15,7 @@ pub mod sim_event;
 
 // Explicit re-exports: only types used by the korangar crate.
 pub use collision::MapCollisionData;
-pub use entity_state::{DisappearanceState, EntityType, SimEntityState};
+pub use entity_state::{DisappearanceState, EntityType, MovementInterpolation, SimEntityState, SimMovement, SimStep};
 pub use game_timer::GameTimer;
 pub use network_command::NetworkSender;
 pub use orchestrator::{LobbyState, SimMode, SimOrchestrator};

@@ -1,4 +1,4 @@
-use cgmath::{EuclideanSpace, Point3, Vector2, VectorSpace};
+use cgmath::{Point3, Vector2};
 use ragnarok_packets::{ClientTick, Direction, EntityId, JobId, Sex, TilePosition};
 
 use crate::pathing::{PathFinder, Traversable};
@@ -35,6 +35,17 @@ const DIAGONAL_MULTIPLIER: f32 = std::f32::consts::SQRT_2;
 /// The simulation thread advances these states each tick. The main thread
 /// reads them from SharedGameState to render, lazily loading GPU resources
 /// on first encounter.
+/// Pre-computed interpolation data for the current movement step.
+/// The render thread uses this to interpolate position every frame
+/// without needing the full path or collision data.
+#[derive(Debug, Clone)]
+pub struct MovementInterpolation {
+    pub from_position: Point3<f32>,
+    pub to_position: Point3<f32>,
+    pub from_tick: u32,
+    pub to_tick: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct SimEntityState {
     pub entity_id: EntityId,
@@ -45,6 +56,8 @@ pub struct SimEntityState {
     pub movement: Option<SimMovement>,
     /// True if the entity has no active movement.
     pub idle: bool,
+    /// Pre-computed interpolation for render-side per-frame smoothing.
+    pub movement_interpolation: Option<MovementInterpolation>,
     /// Movement speed. Needed for path step timing.
     pub movement_speed: usize,
     /// Appearance data (needed for model/texture loading).
@@ -101,8 +114,11 @@ impl SimEntityState {
     /// The `get_world_position` closure converts tile positions to 3D world
     /// coordinates using MapCollisionData (no GPU dependency).
     ///
-    /// This replicates `Common::update_movement_with` from the korangar crate.
-    /// Returns true if the entity just stopped moving this tick.
+    /// Advance movement state by one tick. Detects completion, updates
+    /// tile position/direction, and computes MovementInterpolation for
+    /// the render thread. No world position interpolation — the render
+    /// thread does that per-frame using MovementInterpolation.
+    /// Returns true if the entity just stopped moving.
     pub fn update(&mut self, get_world_position: &impl Fn(TilePosition) -> Point3<f32>, client_tick: ClientTick) -> bool {
         let mut just_stopped = false;
 
@@ -110,12 +126,12 @@ impl SimEntityState {
             let last_step = movement.steps().last().unwrap();
 
             if client_tick.0 > last_step.arrival_timestamp {
-                // Movement complete - snap to final position.
+                // Movement complete — snap to final position.
                 self.position = get_world_position(last_step.arrival_position);
                 self.tile_position = last_step.arrival_position;
                 self.idle = true;
+                self.movement_interpolation = None;
                 just_stopped = true;
-                // movement is already taken (None)
             } else {
                 // Find current step pair.
                 let mut last_step_index = 0;
@@ -128,7 +144,7 @@ impl SimEntityState {
 
                 self.tile_position = to_step.arrival_position;
 
-                // Update direction based on movement direction.
+                // Direction from current step pair.
                 let from_pos = Vector2::new(from_step.arrival_position.x as isize, from_step.arrival_position.y as isize);
                 let to_pos = Vector2::new(to_step.arrival_position.x as isize, to_step.arrival_position.y as isize);
                 let diff = from_pos - to_pos;
@@ -137,18 +153,16 @@ impl SimEntityState {
                     self.direction = dir;
                 }
 
+                // Pre-compute interpolation endpoints for the render thread.
                 let from_world = get_world_position(from_step.arrival_position);
                 let to_world = get_world_position(to_step.arrival_position);
+                self.movement_interpolation = Some(MovementInterpolation {
+                    from_position: from_world,
+                    to_position: to_world,
+                    from_tick: from_step.arrival_timestamp,
+                    to_tick: to_step.arrival_timestamp,
+                });
 
-                let clamped_tick = u32::max(from_step.arrival_timestamp, client_tick.0);
-                let total = to_step.arrival_timestamp - from_step.arrival_timestamp;
-                let offset = clamped_tick - from_step.arrival_timestamp;
-
-                let t = (1.0 / total as f32) * offset as f32;
-                let position = from_world.to_vec().lerp(to_world.to_vec(), t);
-                self.position = Point3::from_vec(position);
-
-                // Put movement back.
                 self.movement = Some(movement);
             }
         }
@@ -227,6 +241,7 @@ mod tests {
             direction: Direction::South,
             movement: None,
             idle: true,
+            movement_interpolation: None,
             movement_speed: 150,
             job_id: JobId(0),
             head: 0,
@@ -251,6 +266,7 @@ mod tests {
                     SimStep { arrival_position: TilePosition { x: 1, y: 0 }, arrival_timestamp: 300 },
             ])),
             idle: false,
+            movement_interpolation: None,
             movement_speed: 150,
             direction: Direction::South,
             job_id: JobId(0),
@@ -263,8 +279,14 @@ mod tests {
 
         // Halfway through step (tick 200 = halfway between 100 and 300)
         entity.update(&mock_get_pos, ClientTick(200));
-        assert!((entity.position.x - 5.0).abs() < 0.01); // midpoint between 2.5 and 7.5
         assert!(entity.movement.is_some());
+        assert_eq!(entity.tile_position, TilePosition { x: 1, y: 0 });
+        // MovementInterpolation should have the step endpoints for render.
+        let interp = entity.movement_interpolation.as_ref().unwrap();
+        assert!((interp.from_position.x - 2.5).abs() < 0.01); // tile (0,0) world pos
+        assert!((interp.to_position.x - 7.5).abs() < 0.01);   // tile (1,0) world pos
+        assert_eq!(interp.from_tick, 100);
+        assert_eq!(interp.to_tick, 300);
     }
 
     #[test]
@@ -278,6 +300,7 @@ mod tests {
                     SimStep { arrival_position: TilePosition { x: 1, y: 0 }, arrival_timestamp: 300 },
             ])),
             idle: false,
+            movement_interpolation: None,
             movement_speed: 150,
             direction: Direction::South,
             job_id: JobId(0),
@@ -309,6 +332,7 @@ mod tests {
                     SimStep { arrival_position: TilePosition { x: 2, y: 0 }, arrival_timestamp: 500 },
             ])),
             idle: false,
+            movement_interpolation: None,
             movement_speed: 150,
             direction: Direction::South,
             job_id: JobId(0),
@@ -322,7 +346,12 @@ mod tests {
         // Past first step, during second step
         entity.update(&mock_get_pos, ClientTick(400));
         assert!(entity.movement.is_some());
-        // Should be interpolating between tile 1 and tile 2
-        assert!((entity.position.x - 10.0).abs() < 0.01); // midpoint between 7.5 and 12.5
+        assert_eq!(entity.tile_position, TilePosition { x: 2, y: 0 });
+        // Interpolation should be for step 1→2 (tile 1→tile 2).
+        let interp = entity.movement_interpolation.as_ref().unwrap();
+        assert!((interp.from_position.x - 7.5).abs() < 0.01);  // tile (1,0)
+        assert!((interp.to_position.x - 12.5).abs() < 0.01);   // tile (2,0)
+        assert_eq!(interp.from_tick, 300);
+        assert_eq!(interp.to_tick, 500);
     }
 }

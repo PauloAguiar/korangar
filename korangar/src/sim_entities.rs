@@ -154,9 +154,9 @@ impl Client {
             false => &self.start_camera,
         };
 
-        // Phase 1: Animation and fade updates (main thread only).
-        // Movement interpolation is handled by the simulation thread.
-        // Positions have already been applied from sim_output above.
+        // Phase 1: Movement interpolation + animation and fade updates.
+        // Movement is interpolated per-frame from pre-computed sim data
+        // for smooth animation at any render rate.
         {
             let client = self.client_state.follow_mut(client_state());
 

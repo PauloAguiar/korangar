@@ -163,6 +163,7 @@ impl SimOrchestrator {
                             direction: ragnarok_packets::Direction::South,
                             movement: None,
                             idle: true,
+                            movement_interpolation: None,
                             movement_speed: char_info.movement_speed as usize,
                             job_id: char_info.job_id,
                             head: char_info.head as u16,

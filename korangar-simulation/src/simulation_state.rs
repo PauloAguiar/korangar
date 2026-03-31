@@ -391,6 +391,7 @@ impl SimulationState {
             direction: e.direction,
             idle: e.movement.is_none(),
             movement: None,
+            movement_interpolation: e.movement_interpolation.clone(),
             movement_speed: e.movement_speed,
             job_id: e.job_id,
             head: e.head,

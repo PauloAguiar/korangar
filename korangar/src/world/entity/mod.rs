@@ -1,7 +1,7 @@
 use std::string::String;
 use std::sync::Arc;
 
-use cgmath::{EuclideanSpace, InnerSpace, Point3};
+use cgmath::{EuclideanSpace, Point3};
 #[cfg(feature = "debug")]
 use cgmath::Vector2;
 use korangar_audio::{AudioEngine, SoundEffectKey};
@@ -136,6 +136,11 @@ pub struct Common {
     pub scale: f32,
     #[hidden_element]
     details: ResourceState<String>,
+    /// Pre-computed interpolation data from the sim thread for the current
+    /// movement step. The render thread lerps between from/to positions
+    /// every frame for smooth movement at any frame rate.
+    #[hidden_element]
+    movement_interpolation: Option<korangar_simulation::MovementInterpolation>,
     #[hidden_element]
     animation_state: AnimationState,
     #[hidden_element]
@@ -375,6 +380,7 @@ impl Common {
             maximum_health_points,
             animation_data: None,
             details,
+            movement_interpolation: None,
             animation_state,
             sound_state: SoundState::default(),
             fade_state: FadeState::new(FADE_IN_DURATION_MS, client_tick),
@@ -410,10 +416,42 @@ impl Common {
         self.fade_state.is_fading()
     }
 
-    /// Update animation state, fade state, and attack/pickup completion.
-    /// This is the part of update_simulation that stays on the main thread
-    /// when the sim thread handles movement interpolation.
-    pub fn update_animation_and_fade(&mut self, client_tick: ClientTick) {
+    /// Update movement interpolation, animation state, and fade state.
+    /// Called every render frame for smooth movement at any frame rate.
+    pub fn update_animation_and_fade(
+        &mut self,
+        client_tick: ClientTick,
+    ) {
+        // Per-frame movement interpolation using pre-computed data from sim.
+        if let Some(ref interp) = self.movement_interpolation {
+            if client_tick.0 >= interp.to_tick {
+                // Movement step complete — snap to final position.
+                // Don't transition to idle here — apply_sim_result will
+                // either provide the next step or set idle when movement
+                // truly ends.
+                self.world_position = interp.to_position;
+                self.movement_interpolation = None;
+            } else {
+                // Lerp between from and to positions.
+                let total = interp.to_tick.saturating_sub(interp.from_tick);
+                let elapsed = client_tick.0.saturating_sub(interp.from_tick);
+                let t = if total > 0 { (elapsed as f32 / total as f32).clamp(0.0, 1.0) } else { 1.0 };
+                self.world_position = Point3::from_vec(
+                    interp.from_position.to_vec() * (1.0 - t) + interp.to_position.to_vec() * t,
+                );
+
+                // Derive direction from movement vector.
+                let diff = interp.to_position - interp.from_position;
+                // Map world-space XZ delta to tile-space direction (RO uses
+                // inverted axes for direction calculation).
+                let dx = if diff.x.abs() > 0.01 { -diff.x.signum() as isize } else { 0 };
+                let dz = if diff.z.abs() > 0.01 { -diff.z.signum() as isize } else { 0 };
+                if let Ok(dir) = [dx, dz].try_into() {
+                    self.direction = dir;
+                }
+            }
+        }
+
         self.animation_state.update(client_tick);
 
         if self.fade_state.is_fading() && self.fade_state.is_done_fading_in(client_tick) {
@@ -985,7 +1023,10 @@ impl Entity {
     // main thread calls update_animation_and_fade + update_interface separately.
 
     /// Update animation/fade only (movement handled by sim thread).
-    pub fn update_animation_and_fade(&mut self, client_tick: ClientTick) {
+    pub fn update_animation_and_fade(
+        &mut self,
+        client_tick: ClientTick,
+    ) {
         self.get_common_mut().update_animation_and_fade(client_tick);
     }
 
@@ -1007,6 +1048,7 @@ impl Entity {
             direction: common.direction,
             movement: None,
             idle: true,
+            movement_interpolation: None,
             movement_speed: common.movement_speed,
             job_id: common.job_id,
             head: 0,
@@ -1020,39 +1062,33 @@ impl Entity {
     /// Apply simulation results from the sim thread back to this entity.
     /// The sim thread is authoritative for position and movement state.
     /// Animation transitions are driven by the sim output's `idle` flag.
-    pub fn apply_sim_result(&mut self, output: &korangar_simulation::SimEntityState, client_tick: ClientTick, delta_time: f64) {
+    pub fn apply_sim_result(
+        &mut self,
+        output: &korangar_simulation::SimEntityState,
+        client_tick: ClientTick,
+        _delta_time: f64,
+    ) {
         let common = self.get_common_mut();
-        let was_walking = common.animation_state.is_walking();
 
-        // Frame-rate-independent position smoothing. Uses exponential decay
-        // so the entity converges toward the sim position at the same real-time
-        // rate regardless of frame rate or sim tick rate.
-        //   t = 1 - e^(-speed * dt)
-        // Speed 20 gives ~16ms half-life: snappy but smooth.
-        let distance_sq = (common.world_position - output.position).magnitude2();
-        if distance_sq > 400.0 {
-            // Snap: teleport or warp (distance > 20 world units).
-            common.world_position = output.position;
-        } else if distance_sq > 0.001 {
-            // Smooth: exponential decay toward sim position.
-            let t = (1.0 - (-20.0 * delta_time as f32).exp()).clamp(0.0, 1.0);
-            common.world_position = Point3::from_vec(
-                common.world_position.to_vec() * (1.0 - t) + output.position.to_vec() * t,
-            );
-        }
-        common.tile_position = output.tile_position;
-        common.direction = output.direction;
+        // Update the stored interpolation data from the sim snapshot.
+        // The render entity lerps between from/to positions every frame
+        // in update_animation_and_fade() for smooth animation.
+        common.movement_interpolation = output.movement_interpolation.clone();
         common.movement_speed = output.movement_speed;
 
-        // Animation transitions based on sim state AND position convergence.
-        let still_converging = distance_sq > 0.5;
+        // For idle entities (no movement), use the sim position directly.
+        if common.movement_interpolation.is_none() {
+            common.world_position = output.position;
+            common.tile_position = output.tile_position;
+            common.direction = output.direction;
+        }
 
-        if !was_walking && !output.idle {
-            // Idle→walking: start immediately.
+        // Animation transitions — only on actual state changes.
+        // Don't restart walk() if already walking (that resets the animation).
+        let is_moving = common.movement_interpolation.is_some();
+        if is_moving && !common.animation_state.is_walking() {
             common.animation_state.walk(common.entity_type, common.movement_speed, client_tick);
-        } else if was_walking && output.idle && !still_converging {
-            // Walking→idle: only when rendering position has converged.
-            // The position smoothing provides natural deceleration.
+        } else if !is_moving && common.animation_state.is_walking() {
             common.animation_state.idle(common.entity_type, client_tick);
         }
     }
