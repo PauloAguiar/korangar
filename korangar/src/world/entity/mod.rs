@@ -873,6 +873,13 @@ impl Entity {
         self.get_common().job_id
     }
 
+    pub fn get_head(&self) -> u16 {
+        match self {
+            Entity::Player(player) => player.hair_id as u16,
+            Entity::Npc(_) => 0,
+        }
+    }
+
     pub fn get_entity_type(&self) -> EntityType {
         self.get_common().entity_type
     }

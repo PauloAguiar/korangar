@@ -434,8 +434,6 @@ struct Client {
     pub(crate) sim_thread: korangar_simulation::SimThreadHandle,
     /// Last-seen generation counters for shared state polling.
     pub(crate) generations: SharedStateGenerations,
-    /// Tracks previous (job_id, head) per entity for reactive change detection.
-    pub(crate) entity_appearance: HashMap<korangar_simulation::EntityId, (korangar_simulation::JobId, u16)>,
     pub(crate) client_state: State<ClientState>,
     /// Side effects from gameplay event processing, consumed after each event.
     pub(crate) interface_effects: Vec<crate::interface::effect::InterfaceEffect>,
@@ -879,7 +877,6 @@ impl Client {
             #[cfg(feature = "debug")]
             sim_thread: korangar_simulation::SimThreadHandle::spawn(60, packet_history_callback, shared_game_state, shared_lobby_state),
             generations: SharedStateGenerations::new(),
-            entity_appearance: HashMap::new(),
             map: Some(map),
             #[cfg(feature = "debug")]
             current_map_name: DEFAULT_MAP.to_owned(),

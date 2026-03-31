@@ -24,43 +24,39 @@ impl Client {
                 let existing = client.entities.iter_mut().find(|e| e.get_entity_id() == sim_entity.entity_id);
 
                 if let Some(entity) = existing {
+                    // Detect appearance changes BEFORE applying new state.
+                    let prev_job = entity.get_job_id();
+                    let prev_head = entity.get_head();
+
                     // Update existing entity.
                     entity.apply_sim_result(sim_entity, client_tick, delta_time);
 
-                    // Detect job_id / head changes for model/animation reload.
-                    let prev = self.entity_appearance.get(&sim_entity.entity_id).copied();
-                    let current = (sim_entity.job_id, sim_entity.head);
-                    if let Some((prev_job, prev_head)) = prev {
-                        if prev_job != sim_entity.job_id {
-                            // Job changed: reload animation.
-                            entity.set_job(&self.library, sim_entity.job_id);
+                    // Reload sprites if job or head changed.
+                    if prev_job != sim_entity.job_id {
+                        entity.set_job(&self.library, sim_entity.job_id);
 
-                            if let Some(animation_data) = self.async_loader.request_animation_data_load(
-                                entity.get_entity_id(),
-                                entity.get_entity_type(),
-                                entity.get_entity_part_files(&self.library),
-                            ) {
-                                entity.set_animation_data(animation_data);
-                            }
+                        if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                            entity.get_entity_id(),
+                            entity.get_entity_type(),
+                            entity.get_entity_part_files(&self.library),
+                        ) {
+                            entity.set_animation_data(animation_data);
+                        }
 
-                            // If this is the player, defer skill tree reload.
-                            if player_entity_id == Some(sim_entity.entity_id) {
-                                player_job_changed = Some(sim_entity.job_id);
-                            }
-                        } else if prev_head != sim_entity.head {
-                            // Head changed: reload animation.
-                            entity.set_hair(sim_entity.head as usize);
+                        if player_entity_id == Some(sim_entity.entity_id) {
+                            player_job_changed = Some(sim_entity.job_id);
+                        }
+                    } else if prev_head != sim_entity.head {
+                        entity.set_hair(sim_entity.head as usize);
 
-                            if let Some(animation_data) = self.async_loader.request_animation_data_load(
-                                entity.get_entity_id(),
-                                entity.get_entity_type(),
-                                entity.get_entity_part_files(&self.library),
-                            ) {
-                                entity.set_animation_data(animation_data);
-                            }
+                        if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                            entity.get_entity_id(),
+                            entity.get_entity_type(),
+                            entity.get_entity_part_files(&self.library),
+                        ) {
+                            entity.set_animation_data(animation_data);
                         }
                     }
-                    self.entity_appearance.insert(sim_entity.entity_id, current);
 
                     // Update details if changed.
                     if let Some(name) = &sim_entity.details {
@@ -115,9 +111,6 @@ impl Client {
                             }
 
                             client.replace_or_add_entity(npc, client_tick);
-
-                            // Store initial appearance for change detection.
-                            self.entity_appearance.insert(sim_entity.entity_id, (sim_entity.job_id, sim_entity.head));
                         }
                     }
                 }

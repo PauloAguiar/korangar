@@ -120,7 +120,6 @@ impl Client {
         let lobby_gen = self.generations.lobby;
         self.generations.reset();
         self.generations.lobby = lobby_gen;
-        self.entity_appearance.clear();
 
         // Put the dialog system in a well-defined state.
         self.client_state.follow_mut(client_state().dialog_window()).end();
@@ -154,7 +153,6 @@ impl Client {
         self.audio_engine.play_background_music_track(None);
 
         self.client_state.follow_mut(client_state()).clear_on_disconnect();
-        self.entity_appearance.clear();
 
         self.async_loader
             .request_map_load(DEFAULT_MAP.to_string(), Some(TilePosition::new(0, 0)));

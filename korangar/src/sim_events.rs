@@ -18,7 +18,6 @@ impl Client {
                             client.handle_entity_disappear(entity_id, korangar_simulation::DisappearanceReason::OutOfSight, client_tick);
                         }
                     }
-                    self.entity_appearance.remove(&entity_id);
                 }
                 SimEvent::EntityPickingUpItem { entity_id, item_position } => {
                     let client = self.client_state.follow_mut(client_state());
