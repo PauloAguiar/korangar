@@ -5260,6 +5260,41 @@ mod sim_state_tests {
         ));
     }
 
+    #[test]
+    fn map_update_stat_health_points_updates_player_entity() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+        assert_eq!(state.player.as_ref().unwrap().health_points, 100);
+
+        // Server sends HealthPoints stat update.
+        state.tick(vec![], vec![NetworkEvent::UpdateStat {
+            stat_type: ragnarok_packets::StatType::HealthPoints(75),
+        }], &mut net);
+
+        // Player entity HP should be updated for rendering.
+        assert_eq!(state.player.as_ref().unwrap().health_points, 75);
+    }
+
+    #[test]
+    fn map_update_stat_max_health_points_updates_player_entity() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+        assert_eq!(state.player.as_ref().unwrap().maximum_health_points, 100);
+
+        // Server sends MaximumHealthPoints stat update.
+        state.tick(vec![], vec![NetworkEvent::UpdateStat {
+            stat_type: ragnarok_packets::StatType::MaximumHealthPoints(200),
+        }], &mut net);
+
+        assert_eq!(state.player.as_ref().unwrap().maximum_health_points, 200);
+    }
+
     // ══════════════════════════════════════════════════════════════
     // Generation counters: entity_states, stat_costs
     // ══════════════════════════════════════════════════════════════

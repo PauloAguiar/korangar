@@ -210,11 +210,20 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::UpdateStat { stat_type } => {
-                // If the stat is MovementSpeed, also update the player entity's speed
-                // so the sim thread uses the correct value for pathfinding timing.
-                if let ragnarok_packets::StatType::MovementSpeed(speed) = stat_type {
-                    if let Some(player) = self.player.as_mut() {
-                        player.movement_speed = *speed as usize;
+                // Sync stat updates to the player entity so the snapshot
+                // reflects current values for rendering (HP bar, speed, etc.).
+                if let Some(player) = self.player.as_mut() {
+                    match stat_type {
+                        ragnarok_packets::StatType::MovementSpeed(speed) => {
+                            player.movement_speed = *speed as usize;
+                        }
+                        ragnarok_packets::StatType::HealthPoints(hp) => {
+                            player.health_points = *hp as i64;
+                        }
+                        ragnarok_packets::StatType::MaximumHealthPoints(max_hp) => {
+                            player.maximum_health_points = *max_hp as i64;
+                        }
+                        _ => {}
                     }
                 }
                 let mut state = self.shared_state.write().unwrap();
