@@ -11,13 +11,9 @@ impl Client {
         client_tick: ClientTick,
         delta_time: f64,
     ) {
-        // Collect job changes that need skill tree reload (deferred to avoid borrow conflict).
-        let mut player_job_changed: Option<korangar_simulation::JobId> = None;
-
         if let Some(sim_entity_states) = sim_entity_states {
         if sim_ready && !sim_entity_states.is_empty() {
             let client = self.client_state.follow_mut(client_state());
-            let player_entity_id = client.entities.first().map(|e| e.get_entity_id());
 
             for sim_entity in sim_entity_states {
                 // Check if we already have a rendering entity for this ID.
@@ -43,9 +39,6 @@ impl Client {
                             entity.set_animation_data(animation_data);
                         }
 
-                        if player_entity_id == Some(sim_entity.entity_id) {
-                            player_job_changed = Some(sim_entity.job_id);
-                        }
                     } else if prev_head != sim_entity.head {
                         entity.set_hair(sim_entity.head as usize);
 
@@ -121,16 +114,6 @@ impl Client {
         // Update entity_states generation counter after processing.
         if sim_entity_states.is_some() {
             self.generations.entity_states = sim_entity_states_generation;
-        }
-
-        // Deferred skill tree reload after entity sync (avoids borrow conflict).
-        if let Some(job_id) = player_job_changed {
-            let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
-            *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
-            self.client_state.follow_mut(client_state()).skill_tree.set_layout(layout);
-            self.client_state
-                .follow_mut(client_state().skill_tree_window().chosen_skill_level())
-                .clear();
         }
     }
 
