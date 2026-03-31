@@ -177,6 +177,44 @@ impl Client {
                 SimEvent::RemoveSkillUnit { entity_id } => {
                     self.effect_holder.remove_unit(entity_id);
                 }
+                SimEvent::EntityJobChanged { entity_id, job_id } => {
+                    let client = self.client_state.follow_mut(client_state());
+                    if let Some(entity) = client.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
+                        entity.set_job(&self.library, job_id);
+
+                        if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                            entity.get_entity_id(),
+                            entity.get_entity_type(),
+                            entity.get_entity_part_files(&self.library),
+                        ) {
+                            entity.set_animation_data(animation_data);
+                        }
+                    }
+
+                    // Reload skill tree layout if this is the player.
+                    if self.client_state.try_follow(this_entity()).map(|e| e.get_entity_id()) == Some(entity_id) {
+                        let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
+                        *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
+                        self.client_state.follow_mut(client_state()).skill_tree.set_layout(layout);
+                        self.client_state
+                            .follow_mut(client_state().skill_tree_window().chosen_skill_level())
+                            .clear();
+                    }
+                }
+                SimEvent::EntityHairChanged { entity_id, hair_id } => {
+                    let client = self.client_state.follow_mut(client_state());
+                    if let Some(entity) = client.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
+                        entity.set_hair(hair_id as usize);
+
+                        if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                            entity.get_entity_id(),
+                            entity.get_entity_type(),
+                            entity.get_entity_part_files(&self.library),
+                        ) {
+                            entity.set_animation_data(animation_data);
+                        }
+                    }
+                }
             }
     }
 

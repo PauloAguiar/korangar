@@ -18,6 +18,14 @@ pub enum SimEvent {
         entity_id: EntityId,
         item_position: TilePosition,
     },
+    EntityJobChanged {
+        entity_id: EntityId,
+        job_id: ragnarok_packets::JobId,
+    },
+    EntityHairChanged {
+        entity_id: EntityId,
+        hair_id: u16,
+    },
 
     // ── Damage / heal particles ──────────────────────────────
     DamageEffect {

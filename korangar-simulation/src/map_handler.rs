@@ -558,18 +558,19 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::ChangeJob { account_id, job_id } => {
-                // Update sim entity's job_id. The main thread detects the
-                // change reactively and reloads the model/skill tree layout.
-                if let Some(entity) = self.find_entity_mut(EntityId(account_id.0)) {
+                let entity_id = EntityId(account_id.0);
+                if let Some(entity) = self.find_entity_mut(entity_id) {
                     entity.job_id = job_id;
                 }
+                sim_events.push(SimEvent::EntityJobChanged { entity_id, job_id });
                 return;
             }
             NetworkEvent::ChangeHair { account_id, hair_id } => {
-                // Update sim entity's head. Main thread detects change and reloads model.
-                if let Some(entity) = self.find_entity_mut(EntityId(account_id.0)) {
+                let entity_id = EntityId(account_id.0);
+                if let Some(entity) = self.find_entity_mut(entity_id) {
                     entity.head = hair_id as u16;
                 }
+                sim_events.push(SimEvent::EntityHairChanged { entity_id, hair_id: hair_id as u16 });
                 return;
             }
             NetworkEvent::ResurrectPlayer { entity_id: _ } => {

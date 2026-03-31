@@ -3352,8 +3352,11 @@ mod sim_state_tests {
         assert!(ent.is_some());
         assert_eq!(ent.unwrap().job_id, JobId(2));
 
-        // ChangeJob is now reactive (no SimEvent), main thread detects via entity_states.
-        assert!(result.sim_events.is_empty());
+        // ChangeJob emits a SimEvent so the main thread can reload sprites.
+        assert!(result.sim_events.iter().any(|e| matches!(
+            e,
+            SimEvent::EntityJobChanged { entity_id: EntityId(42), job_id: JobId(2) }
+        )));
     }
 
     // ── ChangeHair updates entity head (reactive, no SimEvent) ──
@@ -3382,8 +3385,11 @@ mod sim_state_tests {
         assert!(ent.is_some());
         assert_eq!(ent.unwrap().head, 5);
 
-        // ChangeHair is now reactive (no SimEvent), main thread detects via entity_states.
-        assert!(result.sim_events.is_empty());
+        // ChangeHair emits a SimEvent so the main thread can reload sprites.
+        assert!(result.sim_events.iter().any(|e| matches!(
+            e,
+            SimEvent::EntityHairChanged { entity_id: EntityId(42), hair_id: 5 }
+        )));
     }
 
     // NOTE: Disappearing entity tests moved to remove_entity_emits_disappearing_event_died

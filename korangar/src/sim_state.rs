@@ -123,7 +123,6 @@ impl Client {
         }
 
         // Apply persistent state from SharedGameState. Only apply when changed.
-        let mut skill_tree_changed = false;
         {
             let client = self.client_state.follow_mut(client_state());
 
@@ -160,26 +159,12 @@ impl Client {
                     skills.into_iter().map(LearnedSkill::new).collect(),
                 );
                 self.generations.skill_tree = snapshot.skill_tree_generation;
-                skill_tree_changed = true;
             }
 
             // Friend list -- only re-apply when generation changed.
             if let Some(friends) = snapshot.friend_list {
                 client.set_friend_list(friends);
                 self.generations.friend_list = snapshot.friend_list_generation;
-            }
-        }
-
-        // Reload skill tree layout when skills change (e.g. job change).
-        // Done outside the client borrow above to avoid borrow conflicts.
-        if skill_tree_changed {
-            if let Some(job_id) = self.client_state.try_follow(this_entity()).map(Entity::get_job_id) {
-                let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
-                *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
-                self.client_state.follow_mut(client_state()).skill_tree.set_layout(layout);
-                self.client_state
-                    .follow_mut(client_state().skill_tree_window().chosen_skill_level())
-                    .clear();
             }
         }
 
