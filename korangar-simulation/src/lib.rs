@@ -8,6 +8,7 @@ pub mod orchestrator;
 pub mod pathing;
 pub mod shared_state;
 pub mod sim_event;
+pub mod tracked;
 pub mod sim_thread;
 pub mod simulation_state;
 #[cfg(test)]
