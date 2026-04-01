@@ -189,6 +189,12 @@ impl SimulationState {
                 SimThreadCommand::ResolveSkillTarget { target_entity, target_position } => {
                     self.process_skill_target_resolution(target_entity, target_position, net);
                 }
+                SimThreadCommand::UseItem(index) => {
+                    let account_id = ragnarok_packets::AccountId(
+                        self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0),
+                    );
+                    net.send(NetworkCommand::UseItem { index, account_id });
+                }
                 SimThreadCommand::Shutdown => {}
                 // Network-bound user action commands are handled by the
                 // orchestrator before reaching here; ignore if any slip through.

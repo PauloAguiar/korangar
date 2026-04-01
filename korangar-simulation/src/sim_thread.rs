@@ -193,6 +193,7 @@ impl SimThreadCommand {
                 | SimThreadCommand::PickUpItemRequest { .. }
                 | SimThreadCommand::ActivateHotbarSlot { .. }
                 | SimThreadCommand::ResolveSkillTarget { .. }
+                | SimThreadCommand::UseItem(_)
                 | SimThreadCommand::Shutdown
         )
     }
@@ -405,9 +406,9 @@ pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::Network
             NetworkCommand::RequestItemEquip { item_index: index, equip_position: position }
         }
         SimThreadCommand::UnequipItem(index) => NetworkCommand::RequestItemUnequip(index),
-        // UseItem is handled by the orchestrator (needs account_id from state).
+        // UseItem is handled by SimulationState (needs account_id from player entity).
         SimThreadCommand::UseItem(_) => {
-            unreachable!("UseItem must be handled by the orchestrator, not dispatch_to_network")
+            unreachable!("UseItem must be handled by SimulationState, not dispatch_to_network")
         }
 
         // ── Skills ─────────────────────────────────

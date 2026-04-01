@@ -193,13 +193,6 @@ impl SimOrchestrator {
                 for cmd in commands {
                     if cmd.is_sim_command() {
                         sim_commands.push(cmd);
-                    } else if let SimThreadCommand::UseItem(index) = cmd {
-                        if let Some(conn) = &self.saved_connection {
-                            net.send(crate::network_command::NetworkCommand::UseItem {
-                                index,
-                                account_id: conn.login_data.account_id,
-                            });
-                        }
                     } else {
                         crate::sim_thread::dispatch_to_network(net, cmd);
                     }
