@@ -204,9 +204,9 @@ mod sim_state_tests {
         let result = state.tick(vec![], vec![NetworkEvent::AddEntity { entity_data }], &mut net);
 
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].entity_id, EntityId(42));
-        assert_eq!(state.entities[0].tile_position, TilePosition { x: 2, y: 3 });
-        assert!(state.entities[0].idle);
+        assert_eq!(state.entities.get(&EntityId(42)).unwrap().entity_id, EntityId(42));
+        assert_eq!(state.entities.get(&EntityId(42)).unwrap().tile_position, TilePosition { x: 2, y: 3 });
+        assert!(state.entities.get(&EntityId(42)).unwrap().idle);
 
         // Entity data is carried in SimEntityState, no notification needed.
         assert!(!result.return_to_lobby);
@@ -241,7 +241,7 @@ mod sim_state_tests {
             sex: Sex::Male,
         };
         state.tick(vec![], vec![NetworkEvent::AddEntity { entity_data }], &mut net);
-        assert!(state.entities[0].idle);
+        assert!(state.entities.get(&EntityId(42)).unwrap().idle);
 
         // Now move it.
         state.tick(
@@ -263,8 +263,8 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(!state.entities[0].idle);
-        assert!(state.entities[0].movement.is_some());
+        assert!(!state.entities.get(&EntityId(42)).unwrap().idle);
+        assert!(state.entities.get(&EntityId(42)).unwrap().movement.is_some());
     }
 
     #[test]
@@ -311,13 +311,13 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert!(!state.entities[0].idle);
+        assert!(!state.entities.get(&EntityId(42)).unwrap().idle);
 
         // Advance time past movement completion.
         state.set_tick(ragnarok_packets::ClientTick(10000));
         let _result = state.tick(vec![], vec![], &mut net);
-        assert!(state.entities[0].idle);
-        assert_eq!(state.entities[0].tile_position, TilePosition { x: 3, y: 1 });
+        assert!(state.entities.get(&EntityId(42)).unwrap().idle);
+        assert_eq!(state.entities.get(&EntityId(42)).unwrap().tile_position, TilePosition { x: 3, y: 1 });
     }
 
     #[test]
@@ -471,7 +471,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert!(!state.entities[0].idle);
+        assert!(!state.entities.get(&EntityId(42)).unwrap().idle);
 
         // Damage stops movement.
         state.tick(
@@ -485,8 +485,8 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert!(state.entities[0].idle);
-        assert!(state.entities[0].movement.is_none());
+        assert!(state.entities.get(&EntityId(42)).unwrap().idle);
+        assert!(state.entities.get(&EntityId(42)).unwrap().movement.is_none());
     }
 
     #[test]
@@ -597,7 +597,7 @@ mod sim_state_tests {
 
         // Add entity (stationary).
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        assert!(state.entities[0].idle);
+        assert!(state.entities.get(&EntityId(42)).unwrap().idle);
 
         // Re-announce with destination (MovingEntityAppearPacket).
         let entity_data = EntityData {
@@ -623,8 +623,8 @@ mod sim_state_tests {
         state.tick(vec![], vec![NetworkEvent::AddEntity { entity_data }], &mut net);
 
         // Entity should now be moving.
-        assert!(!state.entities[0].idle);
-        assert!(state.entities[0].movement.is_some());
+        assert!(!state.entities.get(&EntityId(42)).unwrap().idle);
+        assert!(state.entities.get(&EntityId(42)).unwrap().movement.is_some());
     }
 
     #[test]
@@ -643,7 +643,7 @@ mod sim_state_tests {
         state.tick(vec![], vec![player_move_event(0, 0, 2, 0, 1000)], &mut net);
 
         assert!(!state.player.as_ref().unwrap().idle); // Player is moving.
-        assert!(state.entities[0].idle); // NPC is not affected.
+        assert!(state.entities.get(&EntityId(42)).unwrap().idle); // NPC is not affected.
     }
 
     #[test]
@@ -1682,15 +1682,15 @@ mod sim_state_tests {
         // Entity is created immediately with placeholder world position.
         state.tick(vec![], vec![add_entity_event(EntityId(1), 2, 3, 150)], &mut net);
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].tile_position, TilePosition { x: 2, y: 3 });
+        assert_eq!(state.entities.get(&EntityId(1)).unwrap().tile_position, TilePosition { x: 2, y: 3 });
         // World position is placeholder (0,0,0) without collision data.
-        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(1)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // When collision data arrives, positions are corrected.
         state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         // World position now computed from collision data.
-        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_ne!(state.entities.get(&EntityId(1)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
 
     // ── Shared state tests ────────────────────────────────────
@@ -2480,7 +2480,7 @@ mod sim_state_tests {
 
         // Add entity first.
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        assert!(state.entities[0].details.is_none());
+        assert!(state.entities.get(&EntityId(42)).unwrap().details.is_none());
 
         let result = state.tick(
             vec![],
@@ -2491,7 +2491,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert_eq!(state.entities[0].details.as_deref(), Some("TestNPC"));
+        assert_eq!(state.entities.get(&EntityId(42)).unwrap().details.as_deref(), Some("TestNPC"));
         // Not forwarded.
         assert!(result.sim_events.is_empty());
     }
@@ -2517,8 +2517,8 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert_eq!(state.entities[0].health_points, 80);
-        assert_eq!(state.entities[0].maximum_health_points, 200);
+        assert_eq!(state.entities.get(&EntityId(42)).unwrap().health_points, 80);
+        assert_eq!(state.entities.get(&EntityId(42)).unwrap().maximum_health_points, 200);
     }
 
     // ── EntityPickUpItem emits SimEvent ──
@@ -2585,14 +2585,14 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert!(!state.entities[0].idle);
-        assert!(state.entities[0].movement.is_some());
+        assert!(!state.entities.get(&EntityId(42)).unwrap().idle);
+        assert!(state.entities.get(&EntityId(42)).unwrap().movement.is_some());
 
         // PlayerStandUp stops movement.
         state.tick(vec![], vec![NetworkEvent::PlayerStandUp { entity_id: EntityId(42) }], &mut net);
 
-        assert!(state.entities[0].idle);
-        assert!(state.entities[0].movement.is_none());
+        assert!(state.entities.get(&EntityId(42)).unwrap().idle);
+        assert!(state.entities.get(&EntityId(42)).unwrap().movement.is_none());
     }
 
     // ── PlayerStandUp on non-existent entity is a no-op ──
@@ -2855,8 +2855,8 @@ mod sim_state_tests {
         let _result = state.tick(vec![], vec![NetworkEvent::AddEntity { entity_data }], &mut net);
 
         assert_eq!(state.entities.len(), 1);
-        assert!(!state.entities[0].idle);
-        assert!(state.entities[0].movement.is_some());
+        assert!(!state.entities.get(&EntityId(42)).unwrap().idle);
+        assert!(state.entities.get(&EntityId(42)).unwrap().movement.is_some());
     }
 
     // ── Unknown event in entity section is forwarded ──
@@ -3819,7 +3819,7 @@ mod sim_state_tests {
             entity_data.job_id = JobId(1);
         }
         state.tick(vec![], vec![evt], &mut net);
-        assert_eq!(state.entities[0].job_id, JobId(1));
+        assert_eq!(state.entities.get(&EntityId(42)).unwrap().job_id, JobId(1));
 
         // Send ChangeJob for AccountId(42) → JobId(2).
         let result = state.tick(
@@ -3856,7 +3856,7 @@ mod sim_state_tests {
 
         // Add entity with head=1 (default from add_entity_event).
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        assert_eq!(state.entities[0].head, 1);
+        assert_eq!(state.entities.get(&EntityId(42)).unwrap().head, 1);
 
         // Send ChangeHair for AccountId(42) -> hair_id 5.
         let result = state.tick(
@@ -4004,7 +4004,7 @@ mod sim_state_tests {
         // AddEntity does NOT produce a SimEvent -- it only updates entity_states.
         // Without collision data, entity is created with placeholder position.
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&ragnarok_packets::EntityId(50)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
 
     // ── Map load boundary tests ──────────────────────────────────
@@ -4019,12 +4019,12 @@ mod sim_state_tests {
         // Without collision data, entity is created with placeholder position.
         state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(1)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // Set collision data → position corrected.
         state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].entity_id, EntityId(1));
+        assert_eq!(state.entities.get(&EntityId(1)).unwrap().entity_id, EntityId(1));
     }
 
     #[test]
@@ -4039,15 +4039,15 @@ mod sim_state_tests {
             &mut net,
         );
         assert_eq!(state.entities.len(), 2);
-        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
-        assert_eq!(state.entities[1].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(20)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // Provide collision data → positions corrected.
         state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 2);
         // Positions should now be computed from collision data (not zero).
-        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
-        assert_ne!(state.entities[1].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_ne!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_ne!(state.entities.get(&EntityId(20)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
 
     #[test]
@@ -4150,7 +4150,7 @@ mod sim_state_tests {
             &mut net,
         );
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].entity_id, EntityId(100));
+        assert_eq!(state.entities.get(&EntityId(100)).unwrap().entity_id, EntityId(100));
 
         // Player is created by the orchestrator during lobby→map transition,
         // always as the first entity (index 0). Here we simulate that by
@@ -4171,10 +4171,10 @@ mod sim_state_tests {
             health_points: 100,
             maximum_health_points: 100,
         };
-        state.entities.insert(0, player);
+        state.entities.insert(player.entity_id, player);
         assert_eq!(state.entities.len(), 2);
-        assert_eq!(state.entities[0].entity_id, EntityId(1)); // Player at index 0.
-        assert_eq!(state.entities[1].entity_id, EntityId(100)); // NPC after.
+        assert_eq!(state.entities.get(&EntityId(1)).unwrap().entity_id, EntityId(1)); // Player entity.
+        assert_eq!(state.entities.get(&EntityId(100)).unwrap().entity_id, EntityId(100)); // NPC entity.
     }
 
     #[test]
@@ -4220,13 +4220,13 @@ mod sim_state_tests {
         );
         // Entity created with placeholder position (no collision data).
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].entity_id, EntityId(50));
-        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(50)).unwrap().entity_id, EntityId(50));
+        assert_eq!(state.entities.get(&EntityId(50)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // New collision data arrives → position corrected.
         state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
-        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_ne!(state.entities.get(&EntityId(50)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -4521,14 +4521,14 @@ mod sim_state_tests {
         // 2. Entity arrives during map load → created with placeholder position.
         state.tick(vec![], vec![add_entity_event(EntityId(10), 2, 2, 150)], &mut net);
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // 3. MapLoaded arrives → positions corrected, ready set, server notified.
         net.drain();
         state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].entity_id, EntityId(10));
-        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(10)).unwrap().entity_id, EntityId(10));
+        assert_ne!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
         assert!(state.ready);
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
     }
@@ -4567,13 +4567,13 @@ mod sim_state_tests {
         // New entity on new map → created with placeholder position.
         state.tick(vec![], vec![add_entity_event(EntityId(99), 3, 3, 200)], &mut net);
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(99)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // New collision data → position corrected.
         state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
-        assert_eq!(state.entities[0].entity_id, EntityId(99));
-        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(99)).unwrap().entity_id, EntityId(99));
+        assert_ne!(state.entities.get(&EntityId(99)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -6740,7 +6740,7 @@ mod sim_state_tests {
 
         // Add entity with placeholder position (no collision data yet).
         state.tick(vec![], vec![add_entity_event(EntityId(10), 2, 2, 150)], &mut net);
-        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // MapLoaded corrects positions from collision data.
         state.tick(
@@ -6751,7 +6751,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_ne!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
 
     #[test]
@@ -6792,7 +6792,7 @@ mod sim_state_tests {
 
         // 2. Entity arrives during load (placeholder position).
         state.tick(vec![], vec![add_entity_event(EntityId(10), 2, 2, 150)], &mut net);
-        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // 3. MapLoaded arrives — corrects positions and sets ready.
         net.drain();
@@ -6802,7 +6802,7 @@ mod sim_state_tests {
 
         assert!(state.ready);
         assert!(state.collision_data.is_some());
-        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_ne!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
     }
 
@@ -6824,7 +6824,7 @@ mod sim_state_tests {
         // Entity should have correct position (collision data available).
         assert!(state.ready);
         assert_eq!(state.entities.len(), 1);
-        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert_ne!(state.entities.get(&EntityId(42)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
 
     #[test]
