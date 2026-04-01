@@ -96,33 +96,27 @@ impl SimulationState {
 
         for command in commands {
             match command {
-                SimThreadCommand::SetCollisionData(data) => {
+                SimThreadCommand::MapLoaded { collision_data } => {
                     // Correct world positions for any entities that were added
                     // before collision data was available (they have placeholder
-                    // positions). The server shouldn't send entities before
-                    // MapLoaded, but this handles edge cases gracefully.
+                    // positions).
                     if let Some(player) = &mut self.player {
-                        if let Some(pos) = data.get_world_position(player.tile_position) {
+                        if let Some(pos) = collision_data.get_world_position(player.tile_position) {
                             player.position = pos;
                         }
                     }
                     for entity in &mut self.entities {
-                        if let Some(pos) = data.get_world_position(entity.tile_position) {
+                        if let Some(pos) = collision_data.get_world_position(entity.tile_position) {
                             entity.position = pos;
                         }
                     }
-                    self.collision_data = Some(data);
+                    self.collision_data = Some(collision_data);
+                    self.ready = true;
+                    net.send(crate::network_command::NetworkCommand::MapLoaded);
+                    net.send(crate::network_command::NetworkCommand::RequestClientTick);
                 }
                 SimThreadCommand::Tick(tick) => {
                     self.current_tick = tick;
-                }
-                SimThreadCommand::MapReady => {
-                    self.ready = true;
-                    // Tell the server we're ready. Both collision data (sim) and
-                    // rendering data (UI) are produced by the same loader, so
-                    // MapReady means everything is available.
-                    net.send(crate::network_command::NetworkCommand::MapLoaded);
-                    net.send(crate::network_command::NetworkCommand::RequestClientTick);
                 }
                 SimThreadCommand::PlayerInteractRequest { entity_id, auto_attack } => {
                     // Find the entity and determine action from its type.
