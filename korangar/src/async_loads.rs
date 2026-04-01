@@ -51,9 +51,7 @@ impl Client {
                         true => {
                             // Load of main menu map
                             let cd = Arc::new(map.extract_collision_data());
-                            self.sim_thread
-                                .send(korangar_simulation::SimThreadCommand::SetCollisionData(cd.clone()));
-                            self.map_collision_data = Some(cd);
+                            self.map_collision_data = Some(cd.clone());
                             let map = self.map.insert(map);
 
                             map.set_ambient_sound_sources(&self.audio_engine);
@@ -63,35 +61,27 @@ impl Client {
 
                             self.start_camera.set_focus_point(START_CAMERA_FOCUS_POINT);
                             self.directional_shadow_camera.set_level_bound(map.get_level_bound());
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::MapReady);
+                            self.sim_thread
+                                .send(korangar_simulation::SimThreadCommand::MapLoaded { collision_data: cd });
                         }
                         false => {
                             // Normal map switch
                             let cd = Arc::new(map.extract_collision_data());
-                            self.sim_thread
-                                .send(korangar_simulation::SimThreadCommand::SetCollisionData(cd.clone()));
-                            self.map_collision_data = Some(cd);
+                            self.map_collision_data = Some(cd.clone());
                             let map = self.map.insert(map);
 
                             map.set_ambient_sound_sources(&self.audio_engine);
                             self.audio_engine.play_background_music_track(map.background_music_track_name());
 
                             if let Some(position) = position {
-                                // `manually_asserted` is safe because we are in the branch where `this_player`
-                                // is not `None`.
                                 let player = self.client_state.follow_mut(this_entity().manually_asserted());
-
                                 player.set_position(map, position, client_tick);
                                 self.player_camera.set_focus_point(player.get_position());
                             }
 
                             self.directional_shadow_camera.set_level_bound(map.get_level_bound());
-                            // Signal the sim thread that map data is current.
-                            // This is sent AFTER SetCollisionData and SetPlayerEntity,
-                            // so the sim thread processes them first (commands are sequential).
-                            // The sim thread sends MapLoaded + RequestClientTick to the
-                            // server automatically when it processes MapReady.
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::MapReady);
+                            self.sim_thread
+                                .send(korangar_simulation::SimThreadCommand::MapLoaded { collision_data: cd });
                         }
                     }
                 }
