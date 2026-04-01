@@ -17,7 +17,7 @@ impl SimulationState {
                 return Some(player);
             }
         }
-        self.entities.iter_mut().find(|e| e.entity_id == id)
+        self.entities.get_mut(&id)
     }
 
     /// Reset all map-specific state. Called on logout, disconnect, and map
@@ -574,7 +574,7 @@ impl SimulationState {
                 } else {
                     crate::entity_state::DisappearanceState::Vanished
                 };
-                self.entities.retain(|e| e.entity_id != entity_id);
+                self.entities.remove(&entity_id);
                 sim_events.push(SimEvent::EntityDisappearing {
                     entity_id,
                     reason: disappearance,
@@ -737,7 +737,7 @@ impl SimulationState {
                     let tile_pos = entity_data.position.tile_position();
 
                     // Existing NPC/monster: update movement if re-announced.
-                    if let Some(existing) = self.entities.iter_mut().find(|e| e.entity_id == entity_data.entity_id) {
+                    if let Some(existing) = self.entities.get_mut(&entity_data.entity_id) {
                         if let Some(dest) = &entity_data.destination {
                             existing.move_from_to(
                                 cd.as_ref(),
@@ -775,7 +775,7 @@ impl SimulationState {
                                 self.current_tick,
                             );
                         }
-                        self.entities.push(new_entity);
+                        self.entities.insert(new_entity.entity_id, new_entity);
                     }
                 }
                 NetworkEvent::EntityMove {
@@ -789,7 +789,7 @@ impl SimulationState {
                         .player
                         .as_mut()
                         .filter(|p| p.entity_id == entity_id)
-                        .or_else(|| self.entities.iter_mut().find(|e| e.entity_id == entity_id));
+                        .or_else(|| self.entities.get_mut(&entity_id));
                     if let Some(entity) = entity {
                         entity.move_from_to(
                             cd.as_ref(),
@@ -852,8 +852,8 @@ impl SimulationState {
                     // Create entity with tile position but placeholder world position.
                     // Position will be corrected when collision data arrives.
                     let tile_pos = entity_data.position.tile_position();
-                    if self.entities.iter().all(|e| e.entity_id != entity_data.entity_id) {
-                        self.entities.push(SimEntityState {
+                    if !self.entities.contains_key(&entity_data.entity_id) {
+                        self.entities.insert(entity_data.entity_id, SimEntityState {
                             entity_id: entity_data.entity_id,
                             position: Point3::new(0.0, 0.0, 0.0),
                             tile_position: tile_pos,
