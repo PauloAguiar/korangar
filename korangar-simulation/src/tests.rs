@@ -6732,4 +6732,251 @@ mod sim_state_tests {
         assert!(frame.interface_effects.is_empty());
         assert!(net.commands.is_empty());
     }
+
+    // ══════════════════════════════════════════════════════════════
+    // MapLoaded command (combines SetCollisionData + MapReady)
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn map_loaded_sets_collision_data_and_ready() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        assert!(!state.ready);
+        assert!(state.collision_data.is_none());
+
+        state.tick(
+            vec![SimThreadCommand::MapLoaded {
+                collision_data: test_collision_5x5(),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        // Both collision data and ready flag set in one command.
+        assert!(state.collision_data.is_some());
+        assert!(state.ready);
+        // Sends MapLoaded and RequestClientTick to server.
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
+    }
+
+    #[test]
+    fn map_loaded_corrects_entity_positions() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+
+        // Add entity with placeholder position (no collision data yet).
+        state.tick(vec![], vec![add_entity_event(EntityId(10), 2, 2, 150)], &mut net);
+        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+
+        // MapLoaded corrects positions from collision data.
+        state.tick(
+            vec![SimThreadCommand::MapLoaded {
+                collision_data: test_collision_5x5(),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn map_loaded_corrects_player_position() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.player = Some(make_player(EntityId(1), 2, 2, 150));
+        assert_eq!(state.player.as_ref().unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
+
+        state.tick(
+            vec![SimThreadCommand::MapLoaded {
+                collision_data: test_collision_5x5(),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert_ne!(state.player.as_ref().unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
+    }
+
+    // ── MapLoaded: full sequences ──
+
+    #[test]
+    fn map_loaded_full_sequence_change_map_then_load() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+        state.player = Some(make_player(EntityId(1), 3, 3, 150));
+
+        // 1. ChangeMap clears state.
+        state.tick(vec![], vec![NetworkEvent::ChangeMap {
+            map_name: "new_map".to_string(),
+            position: TilePosition { x: 50, y: 50 },
+        }], &mut net);
+        assert!(!state.ready);
+        assert!(state.collision_data.is_none());
+
+        // 2. Entity arrives during load (placeholder position).
+        state.tick(vec![], vec![add_entity_event(EntityId(10), 2, 2, 150)], &mut net);
+        assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+
+        // 3. MapLoaded arrives — corrects positions and sets ready.
+        net.drain();
+        state.tick(vec![SimThreadCommand::MapLoaded {
+            collision_data: test_collision_5x5(),
+        }], vec![], &mut net);
+
+        assert!(state.ready);
+        assert!(state.collision_data.is_some());
+        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
+    }
+
+    #[test]
+    fn map_loaded_with_events_on_same_tick() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+
+        // MapLoaded command AND entity events on the same tick.
+        state.tick(
+            vec![SimThreadCommand::MapLoaded {
+                collision_data: test_collision_5x5(),
+            }],
+            vec![add_entity_event(EntityId(42), 1, 1, 150)],
+            &mut net,
+        );
+
+        // Command processed first, then events.
+        // Entity should have correct position (collision data available).
+        assert!(state.ready);
+        assert_eq!(state.entities.len(), 1);
+        assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn map_loaded_then_logout_clears_ready() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Load the map.
+        state.tick(vec![SimThreadCommand::MapLoaded {
+            collision_data: test_collision_5x5(),
+        }], vec![], &mut net);
+        assert!(state.ready);
+
+        // Logout clears everything.
+        net.drain();
+        state.tick(vec![], vec![NetworkEvent::LoggedOut], &mut net);
+        assert!(!state.ready);
+        assert!(state.collision_data.is_none());
+        assert!(state.player.is_none());
+    }
+
+    #[test]
+    fn map_loaded_then_change_map_clears_ready_but_keeps_player() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Load the map.
+        state.tick(vec![SimThreadCommand::MapLoaded {
+            collision_data: test_collision_5x5(),
+        }], vec![], &mut net);
+        assert!(state.ready);
+
+        // ChangeMap clears ready + collision but keeps player.
+        state.tick(vec![], vec![NetworkEvent::ChangeMap {
+            map_name: "other_map".to_string(),
+            position: TilePosition { x: 10, y: 10 },
+        }], &mut net);
+        assert!(!state.ready);
+        assert!(state.collision_data.is_none());
+        assert!(state.player.is_some()); // Player persists across map changes.
+
+        // Second MapLoaded restores ready.
+        net.drain();
+        state.tick(vec![SimThreadCommand::MapLoaded {
+            collision_data: test_collision_5x5(),
+        }], vec![], &mut net);
+        assert!(state.ready);
+        assert!(state.collision_data.is_some());
+    }
+
+    #[test]
+    fn map_loaded_full_lifecycle_lobby_to_gameplay() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+
+        // 1. Full lobby sequence → enter map mode.
+        enter_map(&mut orch, &mut net);
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+
+        // 2. Sim thread receives ChangeMap from map server.
+        net.drain();
+        orch.pump(vec![], vec![NetworkEvent::ChangeMap {
+            map_name: "prontera".to_string(),
+            position: TilePosition { x: 150, y: 150 },
+        }], &mut net);
+
+        // 3. Main thread loads map data, sends MapLoaded.
+        net.drain();
+        orch.pump(vec![SimThreadCommand::MapLoaded {
+            collision_data: test_collision_5x5(),
+        }], vec![], &mut net);
+
+        // Game is now fully loaded — ready flag set, network notified.
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        let shared = orch.shared_game_state().read().unwrap();
+        assert!(shared.ready);
+    }
+
+    #[test]
+    fn map_loaded_after_disconnect_does_not_crash() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+
+        // Load map.
+        state.tick(vec![SimThreadCommand::MapLoaded {
+            collision_data: test_collision_5x5(),
+        }], vec![], &mut net);
+        assert!(state.ready);
+
+        // Server disconnects.
+        state.tick(vec![], vec![NetworkEvent::MapServerDisconnected {
+            reason: korangar_networking::DisconnectReason::ConnectionError,
+        }], &mut net);
+        assert!(!state.ready);
+
+        // Sending MapLoaded again after disconnect (stale load completing)
+        // should not crash — just sets up fresh state.
+        net.drain();
+        state.tick(vec![SimThreadCommand::MapLoaded {
+            collision_data: test_collision_5x5(),
+        }], vec![], &mut net);
+        assert!(state.ready);
+    }
+
+    #[test]
+    fn map_loaded_twice_is_idempotent() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+
+        // First MapLoaded.
+        state.tick(vec![SimThreadCommand::MapLoaded {
+            collision_data: test_collision_5x5(),
+        }], vec![], &mut net);
+        assert!(state.ready);
+
+        // Second MapLoaded (e.g. from a race condition) — should not break.
+        net.drain();
+        state.tick(vec![SimThreadCommand::MapLoaded {
+            collision_data: test_collision_5x5(),
+        }], vec![], &mut net);
+        assert!(state.ready);
+        // Still sends MapLoaded to server (server handles duplicates).
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+    }
 }
