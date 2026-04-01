@@ -44,7 +44,7 @@ pub struct SimulationState {
     pub(crate) buffered_action: Option<BufferedAction>,
     pub(crate) auto_attack: bool,
     pub(crate) path_finder: PathFinder,
-    pub(crate) ground_items: Vec<crate::shared_state::SharedGroundItem>,
+    pub(crate) ground_items: HashMap<EntityId, crate::shared_state::SharedGroundItem>,
     pub(crate) game_timer: GameTimer,
     /// Pending skill targeting request. Kept on the sim thread so
     /// ResolveSkillTarget can read it (frame_output is drained by main thread).
@@ -72,7 +72,7 @@ impl SimulationState {
             buffered_action: None,
             auto_attack: false,
             path_finder: PathFinder::default(),
-            ground_items: Vec::new(),
+            ground_items: HashMap::new(),
             game_timer: GameTimer::new(),
             pending_skill_targeting: None,
             logged_out: false,
@@ -160,7 +160,7 @@ impl SimulationState {
                     }));
                 }
                 SimThreadCommand::PickUpItemRequest { entity_id } => {
-                    let item_pos = self.ground_items.iter().find(|i| i.entity_id == entity_id).map(|i| i.position);
+                    let item_pos = self.ground_items.get(&entity_id).map(|i| i.position);
                     if let (Some(cd), Some(player), Some(item_pos)) = (self.collision_data.as_ref(), self.player.as_ref(), item_pos) {
                         let player_pos = player.tile_position;
                         let pickup_range = ragnarok_packets::AttackRange(1);
@@ -399,7 +399,7 @@ impl SimulationState {
                             }
                         }
                         BufferedAction::PickUpItem { entity_id } => {
-                            if self.ground_items.iter().any(|i| i.entity_id == entity_id) {
+                            if self.ground_items.contains_key(&entity_id) {
                                 net.send(NetworkCommand::PickUpItem(entity_id));
                             }
                         }
