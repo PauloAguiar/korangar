@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use korangar_networking::NetworkEvent;
@@ -36,7 +37,7 @@ pub struct SimTickResult {
 pub struct SimulationState {
     /// The player entity, separate from NPCs/monsters to avoid index confusion.
     pub(crate) player: Option<SimEntityState>,
-    pub(crate) entities: Vec<SimEntityState>,
+    pub(crate) entities: HashMap<EntityId, SimEntityState>,
     pub(crate) collision_data: Option<Arc<MapCollisionData>>,
     pub(crate) current_tick: ClientTick,
     pub(crate) ready: bool,
@@ -64,7 +65,7 @@ impl SimulationState {
     pub fn new(shared_state: SharedGameStateHandle, frame_output: SimFrameOutputHandle) -> Self {
         Self {
             player: None,
-            entities: Vec::new(),
+            entities: HashMap::new(),
             collision_data: None,
             current_tick: ClientTick(0),
             ready: false,
@@ -105,7 +106,7 @@ impl SimulationState {
                             player.position = pos;
                         }
                     }
-                    for entity in &mut self.entities {
+                    for entity in self.entities.values_mut() {
                         if let Some(pos) = collision_data.get_world_position(entity.tile_position) {
                             entity.position = pos;
                         }
@@ -122,7 +123,7 @@ impl SimulationState {
                 }
                 SimThreadCommand::PlayerInteractRequest { entity_id, auto_attack } => {
                     // Find the entity and determine action from its type.
-                    if let Some(entity) = self.entities.iter().find(|e| e.entity_id == entity_id) {
+                    if let Some(entity) = self.entities.get(&entity_id) {
                         use crate::entity_state::EntityType;
                         match EntityType::from(entity.job_id) {
                             EntityType::Npc => {
@@ -382,7 +383,7 @@ impl SimulationState {
                 }
             }
 
-            for entity in self.entities.iter_mut() {
+            for entity in self.entities.values_mut() {
                 entity.update(&get_pos, self.current_tick);
             }
 
@@ -424,7 +425,7 @@ impl SimulationState {
             maximum_health_points: e.maximum_health_points,
         };
 
-        self.player.iter().chain(self.entities.iter()).map(snapshot).collect()
+        self.player.iter().chain(self.entities.values()).map(snapshot).collect()
     }
 
     /// Convenience: run a full tick (commands + events + update).
