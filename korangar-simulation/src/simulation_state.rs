@@ -112,8 +112,10 @@ impl SimulationState {
                     }
                     self.collision_data = Some(collision_data);
                     self.ready = true;
+                    // Tell the server we're ready for map data.
+                    // RequestClientTick is sent earlier (on CharacterSelected)
+                    // so clock sync starts before the map finishes loading.
                     net.send(crate::network_command::NetworkCommand::MapLoaded);
-                    net.send(crate::network_command::NetworkCommand::RequestClientTick);
                 }
                 SimThreadCommand::Tick(tick) => {
                     self.current_tick = tick;
