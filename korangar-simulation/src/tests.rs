@@ -1093,7 +1093,7 @@ mod sim_state_tests {
         // Verify shared state has entities and is ready.
         {
             let shared = orch.shared_game_state().read().unwrap();
-            assert!(!shared.entity_states.is_empty());
+            assert!(!shared.entity_states.get().is_empty());
             assert!(shared.ready);
         }
 
@@ -1102,7 +1102,7 @@ mod sim_state_tests {
 
         {
             let shared = orch.shared_game_state().read().unwrap();
-            assert!(shared.entity_states.is_empty(), "entity_states should be empty after logout");
+            assert!(shared.entity_states.get().is_empty(), "entity_states should be empty after logout");
             assert!(!shared.ready, "ready should be false after logout");
         }
     }
@@ -1132,7 +1132,7 @@ mod sim_state_tests {
         {
             let shared = orch.shared_game_state().read().unwrap();
             assert!(
-                shared.entity_states.is_empty(),
+                shared.entity_states.get().is_empty(),
                 "entity_states should be empty after disconnect"
             );
             assert!(!shared.ready, "ready should be false after disconnect");
@@ -1246,11 +1246,11 @@ mod sim_state_tests {
         let mut net = new_mock_net();
         let mut orch = new_orch();
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         // Login → should increment lobby_generation.
         orch.pump(vec![], vec![login_connected_event()], &mut net);
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
     }
 
@@ -1261,18 +1261,18 @@ mod sim_state_tests {
 
         // Login → increments lobby_generation.
         orch.pump(vec![], vec![login_connected_event()], &mut net);
-        let gen_after_login = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after_login = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after_login > 0);
 
         // CharacterServerConnected → does NOT increment lobby_generation (waits for
         // CharacterList).
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        let gen_after_char_server = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after_char_server = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert_eq!(gen_after_char_server, gen_after_login);
 
         // CharacterList → NOW increments lobby_generation.
         orch.pump(vec![], vec![character_list_event()], &mut net);
-        let gen_after_char_list = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after_char_list = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after_char_list > gen_after_char_server);
     }
 
@@ -1288,7 +1288,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
         // Record generation before action and clear net commands.
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
         net.drain();
 
         // User clicks Back → ClosedByClient.
@@ -1304,7 +1304,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
         // Should increment lobby_generation (not set return_to_lobby).
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
 
         // Should send DisconnectFromLoginServer.
@@ -1322,7 +1322,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![character_list_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
         net.drain();
 
         // Unexpected disconnect (connection error).
@@ -1337,7 +1337,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
         // Should increment lobby_generation.
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
 
         // Should NOT send DisconnectFromLoginServer (only ClosedByClient does that).
@@ -1357,14 +1357,14 @@ mod sim_state_tests {
         // Verify we start with 1 character.
         {
             let shared = orch.shared_lobby_state().read().unwrap();
-            if let LobbyState::CharacterServer { characters, .. } = &shared.lobby {
+            if let LobbyState::CharacterServer { characters, .. } = shared.lobby.get() {
                 assert_eq!(characters.len(), 1);
             } else {
                 panic!("expected CharacterServer state");
             }
         }
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         // Create a new character.
         let new_char = test_character_info(2, "NewChar", 1);
@@ -1379,7 +1379,7 @@ mod sim_state_tests {
         // Should now have 2 characters in shared lobby state.
         {
             let shared = orch.shared_lobby_state().read().unwrap();
-            if let LobbyState::CharacterServer { characters, .. } = &shared.lobby {
+            if let LobbyState::CharacterServer { characters, .. } = shared.lobby.get() {
                 assert_eq!(characters.len(), 2);
                 assert_eq!(characters[1].character_id, ragnarok_packets::CharacterId(2));
             } else {
@@ -1388,7 +1388,7 @@ mod sim_state_tests {
         }
 
         // Should increment lobby_generation.
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
     }
 
@@ -1402,11 +1402,11 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         orch.pump(vec![], vec![NetworkEvent::CharacterDeleted], &mut net);
 
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
     }
 
@@ -1420,11 +1420,11 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitched], &mut net);
 
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
     }
 
@@ -1437,7 +1437,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         orch.pump(
             vec![],
@@ -1451,7 +1451,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         // No generation change.
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert_eq!(gen_after, gen_before);
     }
 
@@ -1601,7 +1601,7 @@ mod sim_state_tests {
         // Before CharacterList, shared state should have empty characters.
         {
             let shared = orch.shared_lobby_state().read().unwrap();
-            if let LobbyState::CharacterServer { characters, .. } = &shared.lobby {
+            if let LobbyState::CharacterServer { characters, .. } = shared.lobby.get() {
                 assert!(characters.is_empty());
             } else {
                 panic!("expected CharacterServer state");
@@ -1614,7 +1614,7 @@ mod sim_state_tests {
         // Shared state should now have the character.
         {
             let shared = orch.shared_lobby_state().read().unwrap();
-            if let LobbyState::CharacterServer { characters, .. } = &shared.lobby {
+            if let LobbyState::CharacterServer { characters, .. } = shared.lobby.get() {
                 assert_eq!(characters.len(), 1);
                 assert_eq!(characters[0].name, "TestChar");
             } else {
@@ -1655,14 +1655,14 @@ mod sim_state_tests {
         if let LobbyState::LoginServer {
             login_data,
             character_servers,
-        } = &shared.lobby
+        } = shared.lobby.get()
         {
             assert_eq!(login_data.account_id, ragnarok_packets::AccountId(42));
             assert_eq!(login_data.login_id1, 111);
             assert_eq!(character_servers.len(), 1);
             assert_eq!(character_servers[0].server_name, "MyServer");
         } else {
-            panic!("expected LoginServer state, got {:?}", match &shared.lobby {
+            panic!("expected LoginServer state, got {:?}", match shared.lobby.get() {
                 LobbyState::Disconnected => "Disconnected",
                 LobbyState::LoginServer { .. } => "LoginServer",
                 LobbyState::CharacterServer { .. } => "CharacterServer",
@@ -1721,8 +1721,8 @@ mod sim_state_tests {
         state.tick(vec![], vec![NetworkEvent::SetInventory { items: items.clone() }], &mut net);
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.inventory.len(), 1);
-        assert_eq!(shared.inventory[0].item_id, ItemId(501));
+        assert_eq!(shared.inventory.get().len(), 1);
+        assert_eq!(shared.inventory.get()[0].item_id, ItemId(501));
     }
 
     #[test]
@@ -1768,8 +1768,8 @@ mod sim_state_tests {
 
         {
             let shared = state.shared_state.read().unwrap();
-            assert_eq!(shared.inventory.len(), 1);
-            if let InventoryItemDetails::Regular { amount, .. } = &shared.inventory[0].details {
+            assert_eq!(shared.inventory.get().len(), 1);
+            if let InventoryItemDetails::Regular { amount, .. } = &shared.inventory.get()[0].details {
                 assert_eq!(*amount, 8); // 5 + 3
             } else {
                 panic!("expected Regular item");
@@ -1789,8 +1789,8 @@ mod sim_state_tests {
 
         {
             let shared = state.shared_state.read().unwrap();
-            assert_eq!(shared.inventory.len(), 1);
-            if let InventoryItemDetails::Regular { amount, .. } = &shared.inventory[0].details {
+            assert_eq!(shared.inventory.get().len(), 1);
+            if let InventoryItemDetails::Regular { amount, .. } = &shared.inventory.get()[0].details {
                 assert_eq!(*amount, 2); // 8 - 6
             } else {
                 panic!("expected Regular item");
@@ -1809,7 +1809,7 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        assert!(shared.inventory.is_empty());
+        assert!(shared.inventory.get().is_empty());
     }
 
     // ── Test helpers ──────────────────────────────────────────
@@ -1882,7 +1882,7 @@ mod sim_state_tests {
         // Start in Disconnected (default).
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         // CharacterServerConnected arrives with no prior login and no saved_connection.
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
@@ -1894,7 +1894,7 @@ mod sim_state_tests {
         assert!(net.commands.is_empty());
 
         // No generation change.
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert_eq!(gen_after, gen_before);
     }
 
@@ -1975,7 +1975,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut net);
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitchFailed], &mut net);
 
@@ -1983,7 +1983,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
         // Should increment lobby_generation.
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
     }
 
@@ -2020,7 +2020,7 @@ mod sim_state_tests {
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut net);
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
         net.drain();
 
         orch.pump(
@@ -2036,7 +2036,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         // No generation change.
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert_eq!(gen_after, gen_before);
 
         // No commands.
@@ -2051,7 +2051,7 @@ mod sim_state_tests {
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut net);
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
         net.drain();
 
         // Send an event that only makes sense in map mode.
@@ -2068,7 +2068,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         // No generation change.
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert_eq!(gen_after, gen_before);
 
         // No commands.
@@ -2084,7 +2084,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         orch.pump(
             vec![],
@@ -2098,7 +2098,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         // No generation change.
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert_eq!(gen_after, gen_before);
     }
 
@@ -2113,7 +2113,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         orch.pump(vec![], vec![character_list_event()], &mut net);
 
@@ -2121,7 +2121,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         // lobby_generation IS still incremented (unconditional).
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
     }
 
@@ -2136,7 +2136,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut net);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         let new_char = test_character_info(5, "Ghost", 0);
         orch.pump(
@@ -2151,7 +2151,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         // lobby_generation IS still incremented (unconditional).
-        let gen_after = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
     }
 
@@ -2167,7 +2167,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![character_list_event()], &mut net);
         {
             let shared = orch.shared_lobby_state().read().unwrap();
-            if let LobbyState::CharacterServer { characters, .. } = &shared.lobby {
+            if let LobbyState::CharacterServer { characters, .. } = shared.lobby.get() {
                 assert_eq!(characters.len(), 1);
             } else {
                 panic!("expected CharacterServer state");
@@ -2178,7 +2178,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![NetworkEvent::CharacterList { characters: vec![] }], &mut net);
         {
             let shared = orch.shared_lobby_state().read().unwrap();
-            if let LobbyState::CharacterServer { characters, .. } = &shared.lobby {
+            if let LobbyState::CharacterServer { characters, .. } = shared.lobby.get() {
                 assert_eq!(characters.len(), 0, "second CharacterList should replace, not append");
             } else {
                 panic!("expected CharacterServer state");
@@ -2922,8 +2922,8 @@ mod sim_state_tests {
         let result = state.tick(vec![], vec![NetworkEvent::SetFriendList { friend_list: friends }], &mut net);
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.friend_list.len(), 1);
-        assert_eq!(shared.friend_list[0].name, "Buddy");
+        assert_eq!(shared.friend_list.get().len(), 1);
+        assert_eq!(shared.friend_list.get()[0].name, "Buddy");
 
         // No longer forwarded — stored in shared state only.
         assert!(result.sim_events.is_empty());
@@ -2952,8 +2952,8 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.friend_list.len(), 1);
-        assert_eq!(shared.friend_list[0].name, "NewFriend");
+        assert_eq!(shared.friend_list.get().len(), 1);
+        assert_eq!(shared.friend_list.get()[0].name, "NewFriend");
     }
 
     // ── FriendRemoved removes from shared state ──
@@ -2997,8 +2997,8 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.friend_list.len(), 1);
-        assert_eq!(shared.friend_list[0].name, "B");
+        assert_eq!(shared.friend_list.get().len(), 1);
+        assert_eq!(shared.friend_list.get()[0].name, "B");
     }
 
     // ── UpdateEquippedPosition updates equippable items ──
@@ -3049,7 +3049,7 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        if let InventoryItemDetails::Equippable { equipped_position, .. } = &shared.inventory[0].details {
+        if let InventoryItemDetails::Equippable { equipped_position, .. } = &shared.inventory.get()[0].details {
             assert_eq!(*equipped_position, EquipPosition::HEAD_TOP);
         } else {
             panic!("expected Equippable item");
@@ -3087,13 +3087,13 @@ mod sim_state_tests {
         let result = state.tick(vec![], vec![NetworkEvent::IventoryItemAdded { item: new_item }], &mut net);
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.inventory.len(), 1);
-        assert_eq!(shared.inventory[0].index, InventoryIndex(10));
-        assert_eq!(shared.inventory[0].item_id, ItemId(502));
+        assert_eq!(shared.inventory.get().len(), 1);
+        assert_eq!(shared.inventory.get()[0].index, InventoryIndex(10));
+        assert_eq!(shared.inventory.get()[0].item_id, ItemId(502));
 
         // Inventory is now updated via shared state, no SimEvent emitted.
         assert!(result.sim_events.is_empty());
-        assert!(shared.inventory_generation > 0);
+        assert!(shared.inventory.generation() > 0);
     }
 
     // ── InventoryItemRemoved for equippable item removes entirely ──
@@ -3131,7 +3131,7 @@ mod sim_state_tests {
             },
         }];
         state.tick(vec![], vec![NetworkEvent::SetInventory { items }], &mut net);
-        assert_eq!(state.shared_state.read().unwrap().inventory.len(), 1);
+        assert_eq!(state.shared_state.read().unwrap().inventory.get().len(), 1);
 
         // Remove the equippable item (amount field doesn't matter for equippable).
         state.tick(
@@ -3145,7 +3145,7 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        assert!(shared.inventory.is_empty());
+        assert!(shared.inventory.get().is_empty());
     }
 
     // ── InventoryItemRemoved for non-existent index is a no-op ──
@@ -3171,10 +3171,10 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        assert!(shared.inventory.is_empty());
+        assert!(shared.inventory.get().is_empty());
         // Inventory is now updated via shared state, no SimEvent emitted.
         assert!(result.sim_events.is_empty());
-        assert!(shared.inventory_generation > 0);
+        assert!(shared.inventory.generation() > 0);
     }
 
     // ── UpdateClientTick syncs game timer and writes to shared state ──
@@ -3238,7 +3238,7 @@ mod sim_state_tests {
 
         // Inventory is now in shared state, no SimEvent emitted.
         assert!(result.sim_events.is_empty());
-        assert!(state.shared_state.read().unwrap().inventory_generation > 0);
+        assert!(state.shared_state.read().unwrap().inventory.generation() > 0);
     }
 
     // ── AddGroundItem stored in sim + shared state ──
@@ -3433,7 +3433,7 @@ mod sim_state_tests {
 
         // Updated via shared state, no SimEvent emitted.
         assert!(result.sim_events.is_empty());
-        assert!(state.shared_state.read().unwrap().inventory_generation > 0);
+        assert!(state.shared_state.read().unwrap().inventory.generation() > 0);
     }
 
     // ── UpdateEquippedPosition on non-existent item bumps generation ──
@@ -3446,7 +3446,7 @@ mod sim_state_tests {
 
         // Empty inventory.
         state.tick(vec![], vec![NetworkEvent::SetInventory { items: vec![] }], &mut net);
-        let gen_before = state.shared_state.read().unwrap().inventory_generation;
+        let gen_before = state.shared_state.read().unwrap().inventory.generation();
 
         // Update non-existent item -- should not crash.
         let result = state.tick(
@@ -3459,7 +3459,7 @@ mod sim_state_tests {
         );
 
         assert!(result.sim_events.is_empty());
-        assert!(state.shared_state.read().unwrap().inventory_generation > gen_before);
+        assert!(state.shared_state.read().unwrap().inventory.generation() > gen_before);
     }
 
     // ── UpdateEquippedPosition on regular (non-equippable) item is a no-op ──
@@ -3501,7 +3501,7 @@ mod sim_state_tests {
 
         // Regular item should be unchanged.
         let shared = state.shared_state.read().unwrap();
-        if let InventoryItemDetails::Regular { equipped_position, .. } = &shared.inventory[0].details {
+        if let InventoryItemDetails::Regular { equipped_position, .. } = &shared.inventory.get()[0].details {
             assert_eq!(*equipped_position, EquipPosition::empty());
         } else {
             panic!("expected Regular item");
@@ -3574,7 +3574,7 @@ mod sim_state_tests {
 
         // Should still be 1 item (found by index, but no amount merge for equippable).
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.inventory.len(), 1);
+        assert_eq!(shared.inventory.get().len(), 1);
     }
 
     // ── LoggedOut clears entities added during loading ──
@@ -3634,12 +3634,12 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.stat_costs.as_ref().unwrap().strength, 2);
-        assert_eq!(shared.stat_costs.as_ref().unwrap().agility, 3);
-        assert_eq!(shared.stat_costs.as_ref().unwrap().vitality, 4);
-        assert_eq!(shared.stat_costs.as_ref().unwrap().intelligence, 5);
-        assert_eq!(shared.stat_costs.as_ref().unwrap().dexterity, 6);
-        assert_eq!(shared.stat_costs.as_ref().unwrap().luck, 7);
+        assert_eq!(shared.stat_costs.get().as_ref().unwrap().strength, 2);
+        assert_eq!(shared.stat_costs.get().as_ref().unwrap().agility, 3);
+        assert_eq!(shared.stat_costs.get().as_ref().unwrap().vitality, 4);
+        assert_eq!(shared.stat_costs.get().as_ref().unwrap().intelligence, 5);
+        assert_eq!(shared.stat_costs.get().as_ref().unwrap().dexterity, 6);
+        assert_eq!(shared.stat_costs.get().as_ref().unwrap().luck, 7);
 
         // Not forwarded.
         assert!(result.sim_events.is_empty());
@@ -3660,7 +3660,7 @@ mod sim_state_tests {
         let result = state.tick(vec![], vec![NetworkEvent::UpdateStat { stat_type: stat }], &mut net);
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.player_stats.len(), 1);
+        assert_eq!(shared.player_stats.get().len(), 1);
 
         // Not forwarded.
         assert!(result.sim_events.is_empty());
@@ -3687,9 +3687,9 @@ mod sim_state_tests {
         let result = state.tick(vec![], vec![NetworkEvent::SkillTree { skill_information: skills }], &mut net);
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.skill_tree.len(), 1);
-        assert_eq!(shared.skill_tree[0].skill_id, ragnarok_packets::SkillId(1));
-        assert_eq!(shared.skill_tree[0].skill_name, "TestSkill");
+        assert_eq!(shared.skill_tree.get().len(), 1);
+        assert_eq!(shared.skill_tree.get()[0].skill_id, ragnarok_packets::SkillId(1));
+        assert_eq!(shared.skill_tree.get()[0].skill_name, "TestSkill");
 
         // Not forwarded.
         assert!(result.sim_events.is_empty());
@@ -3735,14 +3735,14 @@ mod sim_state_tests {
 
         let shared = state.shared_state.read().unwrap();
         // The skill_tree should still have exactly 1 skill, updated in place.
-        assert_eq!(shared.skill_tree.len(), 1);
-        assert_eq!(shared.skill_tree[0].skill_id, ragnarok_packets::SkillId(42));
-        assert_eq!(shared.skill_tree[0].skill_level, ragnarok_packets::SkillLevel(5));
-        assert_eq!(shared.skill_tree[0].spell_point_cost, 15);
-        assert_eq!(shared.skill_tree[0].attack_range, ragnarok_packets::AttackRange(3));
-        assert_eq!(shared.skill_tree[0].upgradable, 1);
+        assert_eq!(shared.skill_tree.get().len(), 1);
+        assert_eq!(shared.skill_tree.get()[0].skill_id, ragnarok_packets::SkillId(42));
+        assert_eq!(shared.skill_tree.get()[0].skill_level, ragnarok_packets::SkillLevel(5));
+        assert_eq!(shared.skill_tree.get()[0].spell_point_cost, 15);
+        assert_eq!(shared.skill_tree.get()[0].attack_range, ragnarok_packets::AttackRange(3));
+        assert_eq!(shared.skill_tree.get()[0].upgradable, 1);
         // Generation should have been bumped.
-        assert!(shared.skill_tree_generation >= 2);
+        assert!(shared.skill_tree.generation() >= 2);
 
         // Not forwarded.
         assert!(result.sim_events.is_empty());
@@ -3795,9 +3795,9 @@ mod sim_state_tests {
 
         let shared = state.shared_state.read().unwrap();
         // Only the kept skill should remain.
-        assert_eq!(shared.skill_tree.len(), 1);
-        assert_eq!(shared.skill_tree[0].skill_id, ragnarok_packets::SkillId(100));
-        assert_eq!(shared.skill_tree[0].skill_name, "SkillToKeep");
+        assert_eq!(shared.skill_tree.get().len(), 1);
+        assert_eq!(shared.skill_tree.get()[0].skill_id, ragnarok_packets::SkillId(100));
+        assert_eq!(shared.skill_tree.get()[0].skill_name, "SkillToKeep");
 
         // Not forwarded.
         assert!(result.sim_events.is_empty());
@@ -3933,7 +3933,7 @@ mod sim_state_tests {
 
         // SetInventory should update shared state even without collision data.
         state.tick(vec![], vec![NetworkEvent::SetInventory { items: vec![] }], &mut net);
-        assert!(state.shared_state.read().unwrap().inventory_generation > 0);
+        assert!(state.shared_state.read().unwrap().inventory.generation() > 0);
 
         // SetHotkeyData should update shared state even without collision data.
         state.tick(
@@ -3945,7 +3945,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert!(state.shared_state.read().unwrap().hotbar_generation > 0);
+        assert!(state.shared_state.read().unwrap().hotbar_slots.generation() > 0);
 
         // Dialog events should update shared state even without collision data.
         state.tick(
@@ -3956,7 +3956,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert!(state.shared_state.read().unwrap().dialog_generation > 0);
+        assert!(state.shared_state.read().unwrap().dialog.generation() > 0);
 
         // Shop events should update shared state even without collision data.
         state.tick(
@@ -3966,7 +3966,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert!(state.shared_state.read().unwrap().shop_generation > 0);
+        assert!(state.shared_state.read().unwrap().shop.generation() > 0);
 
         // HealEffect should produce SimEvent even without collision data.
         let result = state.tick(
@@ -4258,7 +4258,7 @@ mod sim_state_tests {
         // Read once.
         {
             let shared = state.shared_state.read().unwrap();
-            assert_eq!(shared.stat_costs.as_ref().unwrap().strength, 2);
+            assert_eq!(shared.stat_costs.get().as_ref().unwrap().strength, 2);
         }
 
         // Tick again with no events.
@@ -4266,9 +4266,9 @@ mod sim_state_tests {
 
         // Data must still be there (not drained).
         let shared = state.shared_state.read().unwrap();
-        assert!(shared.stat_costs.is_some());
-        assert_eq!(shared.stat_costs.as_ref().unwrap().strength, 2);
-        assert_eq!(shared.stat_costs.as_ref().unwrap().luck, 7);
+        assert!(shared.stat_costs.get().is_some());
+        assert_eq!(shared.stat_costs.get().as_ref().unwrap().strength, 2);
+        assert_eq!(shared.stat_costs.get().as_ref().unwrap().luck, 7);
     }
 
     /// player_stats must persist across ticks: the main thread reads them
@@ -4297,7 +4297,7 @@ mod sim_state_tests {
         // Read once.
         {
             let shared = state.shared_state.read().unwrap();
-            assert_eq!(shared.player_stats.len(), 2);
+            assert_eq!(shared.player_stats.get().len(), 2);
         }
 
         // Tick again with no events.
@@ -4305,7 +4305,7 @@ mod sim_state_tests {
 
         // Stats still present.
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.player_stats.len(), 2);
+        assert_eq!(shared.player_stats.get().len(), 2);
     }
 
     /// UpdateStat replaces by discriminant: sending Strength twice should
@@ -4335,8 +4335,8 @@ mod sim_state_tests {
 
         let shared = state.shared_state.read().unwrap();
         // Should still be 1, not 2 (replaced, not appended).
-        assert_eq!(shared.player_stats.len(), 1);
-        assert!(matches!(shared.player_stats[0], StatType::Strength(15, 8)));
+        assert_eq!(shared.player_stats.get().len(), 1);
+        assert!(matches!(shared.player_stats.get()[0], StatType::Strength(15, 8)));
     }
 
     /// chat_messages must persist across ticks: the main thread appends
@@ -4380,7 +4380,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        let gen_before = state.shared_state.read().unwrap().skill_tree_generation;
+        let gen_before = state.shared_state.read().unwrap().skill_tree.generation();
 
         // SkillTree → bump.
         state.tick(
@@ -4398,7 +4398,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        let gen_after_set = state.shared_state.read().unwrap().skill_tree_generation;
+        let gen_after_set = state.shared_state.read().unwrap().skill_tree.generation();
         assert!(gen_after_set > gen_before);
 
         // UpdateSkill → bump again.
@@ -4413,7 +4413,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        let gen_after_update = state.shared_state.read().unwrap().skill_tree_generation;
+        let gen_after_update = state.shared_state.read().unwrap().skill_tree.generation();
         assert!(gen_after_update > gen_after_set);
 
         // RemoveSkill → bump again.
@@ -4424,7 +4424,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        let gen_after_remove = state.shared_state.read().unwrap().skill_tree_generation;
+        let gen_after_remove = state.shared_state.read().unwrap().skill_tree.generation();
         assert!(gen_after_remove > gen_after_update);
     }
 
@@ -4437,7 +4437,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        let gen0 = state.shared_state.read().unwrap().player_stats_generation;
+        let gen0 = state.shared_state.read().unwrap().player_stats.generation();
 
         state.tick(
             vec![],
@@ -4446,7 +4446,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        let gen1 = state.shared_state.read().unwrap().player_stats_generation;
+        let gen1 = state.shared_state.read().unwrap().player_stats.generation();
         assert!(gen1 > gen0);
 
         state.tick(
@@ -4456,7 +4456,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        let gen2 = state.shared_state.read().unwrap().player_stats_generation;
+        let gen2 = state.shared_state.read().unwrap().player_stats.generation();
         assert!(gen2 > gen1);
     }
 
@@ -4482,15 +4482,15 @@ mod sim_state_tests {
         // Read and drop the lock.
         {
             let shared = state.shared_state.read().unwrap();
-            assert_eq!(shared.friend_list.len(), 1);
+            assert_eq!(shared.friend_list.get().len(), 1);
         }
 
         // Tick with no events.
         state.tick(vec![], vec![], &mut net);
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.friend_list.len(), 1);
-        assert_eq!(shared.friend_list[0].name, "Buddy");
+        assert_eq!(shared.friend_list.get().len(), 1);
+        assert_eq!(shared.friend_list.get()[0].name, "Buddy");
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -4604,7 +4604,7 @@ mod sim_state_tests {
 
         // Shared game state should be cleared.
         let shared = orch.shared_game_state().read().unwrap();
-        assert!(shared.entity_states.is_empty());
+        assert!(shared.entity_states.get().is_empty());
         assert!(!shared.ready);
     }
 
@@ -4632,7 +4632,7 @@ mod sim_state_tests {
         // Back in lobby, shared state cleared.
         assert!(matches!(orch.mode, SimMode::Lobby(_)));
         let shared = orch.shared_game_state().read().unwrap();
-        assert!(shared.entity_states.is_empty());
+        assert!(shared.entity_states.get().is_empty());
         assert!(!shared.ready);
     }
 
@@ -4866,7 +4866,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        let gen_before = state.shared_state.read().unwrap().skill_tree_generation;
+        let gen_before = state.shared_state.read().unwrap().skill_tree.generation();
 
         // UpdateSkill for a skill_id not in the tree.
         state.tick(
@@ -4882,8 +4882,8 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        assert!(shared.skill_tree.is_empty()); // No skill added.
-        assert!(shared.skill_tree_generation > gen_before); // Generation still bumped.
+        assert!(shared.skill_tree.get().is_empty()); // No skill added.
+        assert!(shared.skill_tree.generation() > gen_before); // Generation still bumped.
     }
 
     #[test]
@@ -4892,7 +4892,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        let gen_before = state.shared_state.read().unwrap().skill_tree_generation;
+        let gen_before = state.shared_state.read().unwrap().skill_tree.generation();
 
         // RemoveSkill for a skill_id not in the tree.
         state.tick(
@@ -4904,8 +4904,8 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        assert!(shared.skill_tree.is_empty());
-        assert!(shared.skill_tree_generation > gen_before);
+        assert!(shared.skill_tree.get().is_empty());
+        assert!(shared.skill_tree.generation() > gen_before);
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -4918,7 +4918,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        let gen0 = state.shared_state.read().unwrap().friend_list_generation;
+        let gen0 = state.shared_state.read().unwrap().friend_list.generation();
 
         // SetFriendList → bump.
         state.tick(
@@ -4932,7 +4932,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        let gen1 = state.shared_state.read().unwrap().friend_list_generation;
+        let gen1 = state.shared_state.read().unwrap().friend_list.generation();
         assert!(gen1 > gen0);
 
         // FriendAdded → bump.
@@ -4947,7 +4947,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        let gen2 = state.shared_state.read().unwrap().friend_list_generation;
+        let gen2 = state.shared_state.read().unwrap().friend_list.generation();
         assert!(gen2 > gen1);
 
         // FriendRemoved → bump.
@@ -4959,7 +4959,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        let gen3 = state.shared_state.read().unwrap().friend_list_generation;
+        let gen3 = state.shared_state.read().unwrap().friend_list.generation();
         assert!(gen3 > gen2);
     }
 
@@ -5096,7 +5096,7 @@ mod sim_state_tests {
         let mut net = new_mock_net();
         let mut orch = new_orch();
 
-        let gen_before = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         // 1. Send valid login.
         orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut net);
@@ -5124,7 +5124,7 @@ mod sim_state_tests {
         // lobby_generation must NOT bump — we're already Disconnected and the
         // login window is already showing. Bumping would cause the main thread
         // to close_all_windows + reopen, hiding the error popup.
-        let gen_after_fail = orch.shared_lobby_state().read().unwrap().lobby_generation;
+        let gen_after_fail = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert_eq!(gen_after_fail, gen_before, "lobby_generation must not bump on login failure");
         // Must send DisconnectFromLoginServer so the networking module
         // cleans up the old connection and accepts a new one on retry.
@@ -5160,10 +5160,11 @@ mod sim_state_tests {
     /// Helper: set up shared state with a hotbar slot bound to a skill.
     fn bind_skill_to_hotbar(state: &SimulationState, slot_index: usize, skill_id: u32, skill_level: u16) {
         let mut shared = state.shared_state.write().unwrap();
-        while shared.hotbar_slots.len() <= slot_index {
-            shared.hotbar_slots.push(korangar_networking::HotkeyState::Unbound);
+        let slots = shared.hotbar_slots.get_mut();
+        while slots.len() <= slot_index {
+            slots.push(korangar_networking::HotkeyState::Unbound);
         }
-        shared.hotbar_slots[slot_index] = korangar_networking::HotkeyState::Bound(ragnarok_packets::HotkeyData {
+        slots[slot_index] = korangar_networking::HotkeyState::Bound(ragnarok_packets::HotkeyData {
             hotkey_type: ragnarok_packets::HotkeyType::Skill,
             item_or_skill_id: skill_id,
             quantity_or_skill_level: skill_level,
@@ -5173,7 +5174,7 @@ mod sim_state_tests {
     /// Helper: add a skill to the shared skill tree.
     fn add_skill_to_tree(state: &SimulationState, skill_id: u32, skill_level: u16, skill_type: ragnarok_packets::SkillType) {
         let mut shared = state.shared_state.write().unwrap();
-        shared.skill_tree.push(ragnarok_packets::SkillInformation {
+        shared.skill_tree.get_mut().push(ragnarok_packets::SkillInformation {
             skill_id: ragnarok_packets::SkillId(skill_id as u16),
             skill_type,
             skill_level: ragnarok_packets::SkillLevel(skill_level),
@@ -5187,15 +5188,16 @@ mod sim_state_tests {
     /// Helper: bind an item to a hotbar slot and add it to inventory.
     fn bind_item_to_hotbar(state: &SimulationState, slot_index: usize, item_id: u32, inventory_index: u16) {
         let mut shared = state.shared_state.write().unwrap();
-        while shared.hotbar_slots.len() <= slot_index {
-            shared.hotbar_slots.push(korangar_networking::HotkeyState::Unbound);
+        let slots = shared.hotbar_slots.get_mut();
+        while slots.len() <= slot_index {
+            slots.push(korangar_networking::HotkeyState::Unbound);
         }
-        shared.hotbar_slots[slot_index] = korangar_networking::HotkeyState::Bound(ragnarok_packets::HotkeyData {
+        slots[slot_index] = korangar_networking::HotkeyState::Bound(ragnarok_packets::HotkeyData {
             hotkey_type: ragnarok_packets::HotkeyType::Item,
             item_or_skill_id: item_id,
             quantity_or_skill_level: 1,
         });
-        shared.inventory.push(korangar_networking::InventoryItem {
+        shared.inventory.get_mut().push(korangar_networking::InventoryItem {
             metadata: korangar_networking::NoMetadata,
             index: ragnarok_packets::InventoryIndex(inventory_index),
             item_id: ragnarok_packets::ItemId(item_id),
@@ -5262,6 +5264,7 @@ mod sim_state_tests {
             let mut shared = state.shared_state.write().unwrap();
             shared
                 .hotbar_slots
+                .get_mut()
                 .push(korangar_networking::HotkeyState::Bound(ragnarok_packets::HotkeyData {
                     hotkey_type: ragnarok_packets::HotkeyType::Item,
                     item_or_skill_id: 501,
@@ -5832,7 +5835,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        let gen_before = state.shared_state.read().unwrap().status_effects_generation;
+        let gen_before = state.shared_state.read().unwrap().status_effects.generation();
 
         state.tick(
             vec![],
@@ -5848,12 +5851,12 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.status_effects.len(), 1);
-        assert_eq!(shared.status_effects[0].index, 10);
-        assert_eq!(shared.status_effects[0].entity_id, EntityId(1));
-        assert!(shared.status_effects[0].active);
-        assert_eq!(shared.status_effects[0].duration_ms, 5000);
-        assert!(shared.status_effects_generation > gen_before);
+        assert_eq!(shared.status_effects.get().len(), 1);
+        assert_eq!(shared.status_effects.get()[0].index, 10);
+        assert_eq!(shared.status_effects.get()[0].entity_id, EntityId(1));
+        assert!(shared.status_effects.get()[0].active);
+        assert_eq!(shared.status_effects.get()[0].duration_ms, 5000);
+        assert!(shared.status_effects.generation() > gen_before);
     }
 
     #[test]
@@ -5875,7 +5878,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert_eq!(state.shared_state.read().unwrap().status_effects.len(), 1);
+        assert_eq!(state.shared_state.read().unwrap().status_effects.get().len(), 1);
 
         // Remove it.
         state.tick(
@@ -5890,7 +5893,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert!(state.shared_state.read().unwrap().status_effects.is_empty());
+        assert!(state.shared_state.read().unwrap().status_effects.get().is_empty());
     }
 
     #[test]
@@ -5910,8 +5913,8 @@ mod sim_state_tests {
         );
 
         let shared = state.shared_state.read().unwrap();
-        assert_eq!(shared.status_effects.len(), 1);
-        assert_eq!(shared.status_effects[0].index, 20);
+        assert_eq!(shared.status_effects.get().len(), 1);
+        assert_eq!(shared.status_effects.get()[0].index, 20);
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -5945,6 +5948,7 @@ mod sim_state_tests {
         assert!(
             shared
                 .player_stats
+                .get()
                 .iter()
                 .any(|s| matches!(s, ragnarok_packets::StatType::MovementSpeed(200)))
         );
@@ -6003,11 +6007,11 @@ mod sim_state_tests {
         let mut orch = new_orch();
         enter_map(&mut orch, &mut net);
 
-        let gen_before = orch.shared_game_state().read().unwrap().entity_states_generation;
+        let gen_before = orch.shared_game_state().read().unwrap().entity_states.generation();
 
         // Any pump in Map mode writes entity_states and bumps generation.
         orch.pump(vec![], vec![], &mut net);
-        let gen_after = orch.shared_game_state().read().unwrap().entity_states_generation;
+        let gen_after = orch.shared_game_state().read().unwrap().entity_states.generation();
         assert!(gen_after > gen_before);
     }
 
@@ -6017,7 +6021,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        let gen_before = state.shared_state.read().unwrap().stat_costs_generation;
+        let gen_before = state.shared_state.read().unwrap().stat_costs.generation();
 
         state.tick(
             vec![],
@@ -6032,7 +6036,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        let gen_after = state.shared_state.read().unwrap().stat_costs_generation;
+        let gen_after = state.shared_state.read().unwrap().stat_costs.generation();
         assert!(gen_after > gen_before);
     }
 
@@ -6049,7 +6053,7 @@ mod sim_state_tests {
         // Set up inventory with one regular item at index 5, amount 10.
         {
             let mut shared = state.shared_state.write().unwrap();
-            shared.inventory.push(korangar_networking::InventoryItem {
+            shared.inventory.get_mut().push(korangar_networking::InventoryItem {
                 index: ragnarok_packets::InventoryIndex(5),
                 item_id: ragnarok_packets::ItemId(501),
                 item_type: 0,
@@ -6062,10 +6066,9 @@ mod sim_state_tests {
                 },
                 metadata: korangar_networking::NoMetadata,
             });
-            shared.inventory_generation = 1;
         }
 
-        let gen_before = state.shared_state.read().unwrap().inventory_generation;
+        let gen_before = state.shared_state.read().unwrap().inventory.generation();
 
         // UseItemAcknowledged with success=true should update the amount.
         state.tick(
@@ -6081,6 +6084,7 @@ mod sim_state_tests {
         let shared = state.shared_state.read().unwrap();
         let item = shared
             .inventory
+            .get()
             .iter()
             .find(|i| i.index == ragnarok_packets::InventoryIndex(5))
             .unwrap();
@@ -6089,7 +6093,7 @@ mod sim_state_tests {
         } else {
             panic!("Expected Regular item details");
         }
-        assert!(shared.inventory_generation > gen_before);
+        assert!(shared.inventory.generation() > gen_before);
     }
 
     #[test]
@@ -6100,7 +6104,7 @@ mod sim_state_tests {
 
         {
             let mut shared = state.shared_state.write().unwrap();
-            shared.inventory.push(korangar_networking::InventoryItem {
+            shared.inventory.get_mut().push(korangar_networking::InventoryItem {
                 index: ragnarok_packets::InventoryIndex(5),
                 item_id: ragnarok_packets::ItemId(501),
                 item_type: 0,
@@ -6129,6 +6133,7 @@ mod sim_state_tests {
         let shared = state.shared_state.read().unwrap();
         let item = shared
             .inventory
+            .get()
             .iter()
             .find(|i| i.index == ragnarok_packets::InventoryIndex(5))
             .unwrap();
@@ -6427,7 +6432,7 @@ mod sim_state_tests {
         drop(frame);
         // Shop state reset to Closed.
         let shared = state.shared_state.read().unwrap();
-        assert!(matches!(shared.shop, crate::shared_state::SharedShopState::Closed));
+        assert!(matches!(shared.shop.get(), crate::shared_state::SharedShopState::Closed));
     }
 
     #[test]
@@ -6487,7 +6492,7 @@ mod sim_state_tests {
         drop(frame);
         // Shop state reset to Closed.
         let shared = state.shared_state.read().unwrap();
-        assert!(matches!(shared.shop, crate::shared_state::SharedShopState::Closed));
+        assert!(matches!(shared.shop.get(), crate::shared_state::SharedShopState::Closed));
     }
 
     #[test]
@@ -6570,7 +6575,7 @@ mod sim_state_tests {
         );
         // Items still go through shared state for main thread metadata loading.
         let shared = state.shared_state.read().unwrap();
-        assert!(matches!(shared.shop, crate::shared_state::SharedShopState::Buying { .. }));
+        assert!(matches!(shared.shop.get(), crate::shared_state::SharedShopState::Buying { .. }));
     }
 
     #[test]
@@ -6697,7 +6702,7 @@ mod sim_state_tests {
         // Set shop to Closed explicitly.
         {
             let mut shared = state.shared_state.write().unwrap();
-            shared.shop = crate::shared_state::SharedShopState::Closed;
+            shared.shop.set(crate::shared_state::SharedShopState::Closed);
         }
 
         // Tick with no events — no effects should be produced.
