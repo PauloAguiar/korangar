@@ -1687,7 +1687,7 @@ mod sim_state_tests {
         assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // When collision data arrives, positions are corrected.
-        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         // World position now computed from collision data.
         assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
@@ -4009,28 +4009,7 @@ mod sim_state_tests {
 
     // ── Map load boundary tests ──────────────────────────────────
 
-    #[test]
-    fn map_ready_sends_map_loaded_and_request_client_tick() {
-        let mut state = SimulationState::default();
-        let mut net = new_mock_net();
-        state.collision_data = Some(test_collision_5x5());
-
-        state.tick(vec![SimThreadCommand::MapReady], vec![], &mut net);
-
-        assert!(state.ready);
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
-    }
-
-    #[test]
-    fn map_ready_sets_ready_true() {
-        let mut state = SimulationState::default();
-        let mut net = new_mock_net();
-
-        assert!(!state.ready);
-        state.tick(vec![SimThreadCommand::MapReady], vec![], &mut net);
-        assert!(state.ready);
-    }
+    // map_ready tests removed — superseded by map_loaded_sets_collision_data_and_ready
 
     #[test]
     fn map_set_collision_data_corrects_entity_positions() {
@@ -4043,7 +4022,7 @@ mod sim_state_tests {
         assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // Set collision data → position corrected.
-        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities[0].entity_id, EntityId(1));
     }
@@ -4064,7 +4043,7 @@ mod sim_state_tests {
         assert_eq!(state.entities[1].position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // Provide collision data → positions corrected.
-        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 2);
         // Positions should now be computed from collision data (not zero).
         assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
@@ -4245,7 +4224,7 @@ mod sim_state_tests {
         assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // New collision data arrives → position corrected.
-        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
@@ -4544,16 +4523,12 @@ mod sim_state_tests {
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
-        // 3. SetCollisionData arrives → positions corrected.
+        // 3. MapLoaded arrives → positions corrected, ready set, server notified.
         net.drain();
-        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities[0].entity_id, EntityId(10));
         assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
-
-        // 4. MapReady → sends MapLoaded and RequestClientTick.
-        net.drain();
-        state.tick(vec![SimThreadCommand::MapReady], vec![], &mut net);
         assert!(state.ready);
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
@@ -4596,7 +4571,7 @@ mod sim_state_tests {
         assert_eq!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // New collision data → position corrected.
-        state.tick(vec![SimThreadCommand::SetCollisionData(test_collision_5x5())], vec![], &mut net);
+        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities[0].entity_id, EntityId(99));
         assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
