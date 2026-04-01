@@ -20,9 +20,9 @@ impl Client {
         }
 
         // Check for lobby state change (login, server select, character list, etc.).
-        let lobby_gen = lobby.lobby_generation;
+        let lobby_gen = lobby.lobby.generation();
         if lobby_gen != self.generations.lobby {
-            let lobby_state = lobby.lobby.clone();
+            let lobby_state = lobby.lobby.get().clone();
             drop(lobby); // Release lock before UI work.
             self.generations.lobby = lobby_gen;
             self.handle_lobby_state_changed(lobby_state);
