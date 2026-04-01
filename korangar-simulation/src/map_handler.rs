@@ -86,13 +86,13 @@ impl SimulationState {
         match &event {
             NetworkEvent::SetInventory { items } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.inventory = items.clone();
-                state.inventory_generation += 1;
+                state.inventory.set(items.clone());
                 return;
             }
             NetworkEvent::IventoryItemAdded { item } => {
                 let mut state = self.shared_state.write().unwrap();
-                if let Some(existing) = state.inventory.iter_mut().find(|i| i.index == item.index) {
+                let inv = state.inventory.get_mut();
+                if let Some(existing) = inv.iter_mut().find(|i| i.index == item.index) {
                     if let (
                         korangar_networking::InventoryItemDetails::Regular { amount, .. },
                         korangar_networking::InventoryItemDetails::Regular { amount: added, .. },
@@ -101,30 +101,30 @@ impl SimulationState {
                         *amount += added;
                     }
                 } else {
-                    state.inventory.push(item.clone());
+                    inv.push(item.clone());
                 }
-                state.inventory_generation += 1;
                 return;
             }
             NetworkEvent::InventoryItemRemoved { index, amount, .. } => {
                 let mut state = self.shared_state.write().unwrap();
-                if let Some(pos) = state.inventory.iter().position(|i| i.index == *index) {
-                    if let korangar_networking::InventoryItemDetails::Regular { amount: current, .. } = &mut state.inventory[pos].details {
+                let inv = state.inventory.get_mut();
+                if let Some(pos) = inv.iter().position(|i| i.index == *index) {
+                    if let korangar_networking::InventoryItemDetails::Regular { amount: current, .. } = &mut inv[pos].details {
                         if *current > *amount {
                             *current -= amount;
                         } else {
-                            state.inventory.remove(pos);
+                            inv.remove(pos);
                         }
                     } else {
-                        state.inventory.remove(pos);
+                        inv.remove(pos);
                     }
                 }
-                state.inventory_generation += 1;
                 return;
             }
             NetworkEvent::UpdateEquippedPosition { index, equipped_position } => {
                 let mut state = self.shared_state.write().unwrap();
-                if let Some(item) = state.inventory.iter_mut().find(|i| i.index == *index) {
+                let inv = state.inventory.get_mut();
+                if let Some(item) = inv.iter_mut().find(|i| i.index == *index) {
                     if let korangar_networking::InventoryItemDetails::Equippable {
                         equipped_position: pos, ..
                     } = &mut item.details
@@ -132,18 +132,17 @@ impl SimulationState {
                         *pos = *equipped_position;
                     }
                 }
-                state.inventory_generation += 1;
                 return;
             }
             NetworkEvent::UseItemAcknowledged { index, amount, success } => {
                 if *success {
                     let mut state = self.shared_state.write().unwrap();
-                    if let Some(item) = state.inventory.iter_mut().find(|i| i.index == *index) {
+                    let inv = state.inventory.get_mut();
+                    if let Some(item) = inv.iter_mut().find(|i| i.index == *index) {
                         if let korangar_networking::InventoryItemDetails::Regular { amount: current, .. } = &mut item.details {
                             *current = *amount;
                         }
                     }
-                    state.inventory_generation += 1;
                 }
                 return;
             }
@@ -167,22 +166,20 @@ impl SimulationState {
             }
             NetworkEvent::SetFriendList { friend_list } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.friend_list = friend_list.clone();
-                state.friend_list_generation += 1;
+                state.friend_list.set(friend_list.clone());
                 return;
             }
             NetworkEvent::FriendAdded { friend } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.friend_list.push(friend.clone());
-                state.friend_list_generation += 1;
+                state.friend_list.get_mut().push(friend.clone());
                 return;
             }
             NetworkEvent::FriendRemoved { account_id, character_id } => {
                 let mut state = self.shared_state.write().unwrap();
                 state
                     .friend_list
+                    .get_mut()
                     .retain(|f| !(f.account_id == *account_id && f.character_id == *character_id));
-                state.friend_list_generation += 1;
                 return;
             }
             NetworkEvent::ChatMessage { text, color } => {
@@ -205,15 +202,14 @@ impl SimulationState {
                 luck_stat_points_cost,
             } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.stat_costs = Some(crate::shared_state::StatCosts {
+                state.stat_costs.set(Some(crate::shared_state::StatCosts {
                     strength: *strength_stat_points_cost,
                     agility: *agility_stat_points_cost,
                     vitality: *vitality_stat_points_cost,
                     intelligence: *intelligence_stat_points_cost,
                     dexterity: *dexterity_stat_points_cost,
                     luck: *luck_stat_points_cost,
-                });
-                state.stat_costs_generation += 1;
+                }));
                 return;
             }
             NetworkEvent::UpdateStat { stat_type } => {
@@ -236,18 +232,17 @@ impl SimulationState {
                 let mut state = self.shared_state.write().unwrap();
                 // Replace existing entry with the same discriminant, or add if new.
                 let discriminant = std::mem::discriminant(stat_type);
-                if let Some(existing) = state.player_stats.iter_mut().find(|s| std::mem::discriminant(*s) == discriminant) {
+                let stats = state.player_stats.get_mut();
+                if let Some(existing) = stats.iter_mut().find(|s| std::mem::discriminant(*s) == discriminant) {
                     *existing = stat_type.clone();
                 } else {
-                    state.player_stats.push(stat_type.clone());
+                    stats.push(stat_type.clone());
                 }
-                state.player_stats_generation += 1;
                 return;
             }
             NetworkEvent::SkillTree { skill_information } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.skill_tree = skill_information.clone();
-                state.skill_tree_generation += 1;
+                state.skill_tree.set(skill_information.clone());
                 return;
             }
             NetworkEvent::UpdateSkill {
@@ -259,19 +254,18 @@ impl SimulationState {
             } => {
                 let mut state = self.shared_state.write().unwrap();
                 // Apply update directly to skill_tree.
-                if let Some(skill) = state.skill_tree.iter_mut().find(|s| s.skill_id == *skill_id) {
+                let tree = state.skill_tree.get_mut();
+                if let Some(skill) = tree.iter_mut().find(|s| s.skill_id == *skill_id) {
                     skill.skill_level = *skill_level;
                     skill.spell_point_cost = *spell_point_cost;
                     skill.attack_range = *attack_range;
                     skill.upgradable = if *upgradable { 1 } else { 0 };
                 }
-                state.skill_tree_generation += 1;
                 return;
             }
             NetworkEvent::RemoveSkill { skill_id } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.skill_tree.retain(|s| s.skill_id != *skill_id);
-                state.skill_tree_generation += 1;
+                state.skill_tree.get_mut().retain(|s| s.skill_id != *skill_id);
                 return;
             }
             NetworkEvent::StatusChange {
@@ -283,10 +277,10 @@ impl SimulationState {
                 values,
             } => {
                 let mut state = self.shared_state.write().unwrap();
+                let effects = state.status_effects.get_mut();
                 if *active {
                     // Add or update the status effect.
-                    if let Some(existing) = state
-                        .status_effects
+                    if let Some(existing) = effects
                         .iter_mut()
                         .find(|e| e.index == *index && e.entity_id == *entity_id)
                     {
@@ -295,7 +289,7 @@ impl SimulationState {
                         existing.values = *values;
                         existing.started = std::time::Instant::now();
                     } else {
-                        state.status_effects.push(crate::shared_state::SharedStatusEffect {
+                        effects.push(crate::shared_state::SharedStatusEffect {
                             index: *index,
                             entity_id: *entity_id,
                             active: true,
@@ -306,16 +300,16 @@ impl SimulationState {
                         });
                     }
                 } else {
-                    state.status_effects.retain(|e| !(e.index == *index && e.entity_id == *entity_id));
+                    effects.retain(|e| !(e.index == *index && e.entity_id == *entity_id));
                 }
-                state.status_effects_generation += 1;
                 return;
             }
             NetworkEvent::StatusChangeSequence { index, entity_id, active } => {
                 let mut state = self.shared_state.write().unwrap();
+                let effects = state.status_effects.get_mut();
                 if *active {
-                    if !state.status_effects.iter().any(|e| e.index == *index && e.entity_id == *entity_id) {
-                        state.status_effects.push(crate::shared_state::SharedStatusEffect {
+                    if !effects.iter().any(|e| e.index == *index && e.entity_id == *entity_id) {
+                        effects.push(crate::shared_state::SharedStatusEffect {
                             index: *index,
                             entity_id: *entity_id,
                             active: true,
@@ -326,9 +320,8 @@ impl SimulationState {
                         });
                     }
                 } else {
-                    state.status_effects.retain(|e| !(e.index == *index && e.entity_id == *entity_id));
+                    effects.retain(|e| !(e.index == *index && e.entity_id == *entity_id));
                 }
-                state.status_effects_generation += 1;
                 return;
             }
             _ => {}
@@ -348,12 +341,12 @@ impl SimulationState {
         match event {
             NetworkEvent::OpenDialog { text, npc_id } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.dialog.npc_id = Some(npc_id);
-                state.dialog.text.push(text);
-                state.dialog.has_next_button = false;
-                state.dialog.has_close_button = false;
-                state.dialog.choices.clear();
-                state.dialog_generation += 1;
+                let dialog = state.dialog.get_mut();
+                dialog.npc_id = Some(npc_id);
+                dialog.text.push(text);
+                dialog.has_next_button = false;
+                dialog.has_close_button = false;
+                dialog.choices.clear();
                 self.frame_output
                     .lock()
                     .unwrap()
@@ -363,9 +356,9 @@ impl SimulationState {
             }
             NetworkEvent::AddNextButton { npc_id } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.dialog.npc_id = Some(npc_id);
-                state.dialog.has_next_button = true;
-                state.dialog_generation += 1;
+                let dialog = state.dialog.get_mut();
+                dialog.npc_id = Some(npc_id);
+                dialog.has_next_button = true;
                 self.frame_output
                     .lock()
                     .unwrap()
@@ -375,9 +368,9 @@ impl SimulationState {
             }
             NetworkEvent::AddCloseButton { npc_id } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.dialog.npc_id = Some(npc_id);
-                state.dialog.has_close_button = true;
-                state.dialog_generation += 1;
+                let dialog = state.dialog.get_mut();
+                dialog.npc_id = Some(npc_id);
+                dialog.has_close_button = true;
                 self.frame_output
                     .lock()
                     .unwrap()
@@ -387,9 +380,9 @@ impl SimulationState {
             }
             NetworkEvent::AddChoiceButtons { choices, npc_id } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.dialog.npc_id = Some(npc_id);
-                state.dialog.choices = choices;
-                state.dialog_generation += 1;
+                let dialog = state.dialog.get_mut();
+                dialog.npc_id = Some(npc_id);
+                dialog.choices = choices;
                 self.frame_output
                     .lock()
                     .unwrap()
@@ -399,8 +392,7 @@ impl SimulationState {
             }
             NetworkEvent::OpenShop { items } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.shop = crate::shared_state::SharedShopState::Buying { items };
-                state.shop_generation += 1;
+                state.shop.set(crate::shared_state::SharedShopState::Buying { items });
                 let mut frame = self.frame_output.lock().unwrap();
                 frame
                     .interface_effects
@@ -415,8 +407,7 @@ impl SimulationState {
             }
             NetworkEvent::AskBuyOrSell { shop_id } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.shop = crate::shared_state::SharedShopState::AskBuyOrSell { shop_id };
-                state.shop_generation += 1;
+                state.shop.set(crate::shared_state::SharedShopState::AskBuyOrSell { shop_id });
                 self.frame_output
                     .lock()
                     .unwrap()
@@ -429,8 +420,7 @@ impl SimulationState {
                 match result {
                     BuyShopItemsResult::Success => {
                         let mut state = self.shared_state.write().unwrap();
-                        state.shop = crate::shared_state::SharedShopState::Closed;
-                        state.shop_generation += 1;
+                        state.shop.set(crate::shared_state::SharedShopState::Closed);
                         net.send(NetworkCommand::CloseShop);
                         let mut frame = self.frame_output.lock().unwrap();
                         frame
@@ -458,8 +448,7 @@ impl SimulationState {
             }
             NetworkEvent::SellItemList { items } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.shop = crate::shared_state::SharedShopState::Selling { items };
-                state.shop_generation += 1;
+                state.shop.set(crate::shared_state::SharedShopState::Selling { items });
                 let mut frame = self.frame_output.lock().unwrap();
                 frame
                     .interface_effects
@@ -479,8 +468,7 @@ impl SimulationState {
                 match result {
                     SellItemsResult::Success => {
                         let mut state = self.shared_state.write().unwrap();
-                        state.shop = crate::shared_state::SharedShopState::Closed;
-                        state.shop_generation += 1;
+                        state.shop.set(crate::shared_state::SharedShopState::Closed);
                         net.send(NetworkCommand::CloseShop);
                         let mut frame = self.frame_output.lock().unwrap();
                         frame
@@ -510,8 +498,7 @@ impl SimulationState {
                 // Only store tab 0 (current single hotbar).
                 if tab.0 == 0 {
                     let mut state = self.shared_state.write().unwrap();
-                    state.hotbar_slots = hotkeys;
-                    state.hotbar_generation += 1;
+                    state.hotbar_slots.set(hotkeys);
                 }
                 return;
             }
