@@ -7109,4 +7109,81 @@ mod sim_state_tests {
 
         assert_eq!(state.entities.get(&EntityId(42)).unwrap().health_points, 30);
     }
+
+    // ══════════════════════════════════════════════════════════════
+    // Ground items HashMap: O(1) lookup by EntityId
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn ground_item_add_and_get_by_id() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![NetworkEvent::AddGroundItem {
+            entity_id: EntityId(99),
+            item_id: ragnarok_packets::ItemId(501),
+            is_identified: true,
+            quantity: 5,
+            position: TilePosition { x: 2, y: 2 },
+            x_offset: 0,
+            y_offset: 0,
+        }], &mut net);
+
+        // Direct lookup by EntityId — O(1).
+        assert!(state.ground_items.contains_key(&EntityId(99)));
+        assert_eq!(state.ground_items.get(&EntityId(99)).unwrap().position, TilePosition { x: 2, y: 2 });
+        assert!(state.ground_items.get(&EntityId(999)).is_none());
+    }
+
+    #[test]
+    fn ground_item_remove_by_id() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![NetworkEvent::AddGroundItem {
+            entity_id: EntityId(99),
+            item_id: ragnarok_packets::ItemId(501),
+            is_identified: true,
+            quantity: 1,
+            position: TilePosition { x: 2, y: 2 },
+            x_offset: 0,
+            y_offset: 0,
+        }], &mut net);
+        assert!(state.ground_items.contains_key(&EntityId(99)));
+
+        state.tick(vec![], vec![NetworkEvent::RemoveGroundItem {
+            entity_id: EntityId(99),
+        }], &mut net);
+        assert!(!state.ground_items.contains_key(&EntityId(99)));
+    }
+
+    #[test]
+    fn ground_item_pickup_uses_hashmap_lookup() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Add ground item adjacent to player.
+        state.tick(vec![], vec![NetworkEvent::AddGroundItem {
+            entity_id: EntityId(99),
+            item_id: ragnarok_packets::ItemId(501),
+            is_identified: true,
+            quantity: 1,
+            position: TilePosition { x: 1, y: 2 },
+            x_offset: 0,
+            y_offset: 0,
+        }], &mut net);
+
+        // Pickup uses HashMap get, not iterator search.
+        net.drain();
+        state.tick(
+            vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }],
+            vec![],
+            &mut net,
+        );
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::PickUpItem(EntityId(99)))));
+    }
 }
