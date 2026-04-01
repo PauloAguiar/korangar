@@ -6954,4 +6954,48 @@ mod sim_state_tests {
         // Still sends MapLoaded to server (server handles duplicates).
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
     }
+
+    // ══════════════════════════════════════════════════════════════
+    // Early tick sync: RequestClientTick on character selection,
+    // not on MapLoaded
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn character_selected_sends_request_client_tick() {
+        let mut net = new_mock_net();
+        let mut orch = new_orch();
+
+        // Full lobby sequence to character selection.
+        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
+        orch.pump(vec![], vec![character_list_event()], &mut net);
+
+        // Select character.
+        net.drain();
+        orch.pump(vec![], vec![character_selected_event()], &mut net);
+
+        // RequestClientTick sent immediately on character selection,
+        // before the map has loaded.
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
+    }
+
+    #[test]
+    fn map_loaded_does_not_send_request_client_tick() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+
+        state.tick(
+            vec![SimThreadCommand::MapLoaded {
+                collision_data: test_collision_5x5(),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        // MapLoaded sends MapLoaded to server but NOT RequestClientTick
+        // (that was already sent on character selection).
+        assert!(state.ready);
+        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        assert!(!net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
+    }
 }
