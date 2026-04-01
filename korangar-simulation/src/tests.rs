@@ -669,7 +669,7 @@ mod sim_state_tests {
             }],
             &mut net,
         );
-        assert!(state.ground_items.iter().any(|i| i.entity_id == EntityId(99)));
+        assert!(state.ground_items.contains_key(&EntityId(99)));
 
         // Start moving toward item with buffered pickup.
         state.buffered_action = Some(BufferedAction::PickUpItem { entity_id: EntityId(99) });
@@ -681,7 +681,7 @@ mod sim_state_tests {
             vec![NetworkEvent::RemoveGroundItem { entity_id: EntityId(99) }],
             &mut net,
         );
-        assert!(!state.ground_items.iter().any(|i| i.entity_id == EntityId(99)));
+        assert!(!state.ground_items.contains_key(&EntityId(99)));
 
         // Player arrives -- buffered pickup should NOT fire (item gone).
         state.set_tick(ragnarok_packets::ClientTick(10000));
@@ -2369,7 +2369,7 @@ mod sim_state_tests {
         state.set_tick(ragnarok_packets::ClientTick(1000));
 
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        state.ground_items.push(crate::shared_state::SharedGroundItem {
+        state.ground_items.insert(EntityId(99), crate::shared_state::SharedGroundItem {
             entity_id: EntityId(99),
             item_id: ragnarok_packets::ItemId(0),
             is_identified: false,
@@ -2531,7 +2531,7 @@ mod sim_state_tests {
 
         // Add entity and ground item first.
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        state.ground_items.push(crate::shared_state::SharedGroundItem {
+        state.ground_items.insert(EntityId(99), crate::shared_state::SharedGroundItem {
             entity_id: EntityId(99),
             item_id: ragnarok_packets::ItemId(0),
             is_identified: false,
@@ -2711,7 +2711,7 @@ mod sim_state_tests {
         );
 
         assert!(state.buffered_action.is_none());
-        assert!(!state.ground_items.iter().any(|i| i.entity_id == EntityId(99)));
+        assert!(!state.ground_items.contains_key(&EntityId(99)));
     }
 
     // ── RemoveGroundItem does NOT clear buffered PickUpItem for different entity
@@ -3264,9 +3264,10 @@ mod sim_state_tests {
         );
 
         assert_eq!(state.ground_items.len(), 1);
-        assert_eq!(state.ground_items[0].entity_id, EntityId(77));
-        assert_eq!(state.ground_items[0].item_id, ragnarok_packets::ItemId(501));
-        assert_eq!(state.ground_items[0].position, TilePosition { x: 3, y: 3 });
+        let item = state.ground_items.get(&EntityId(77)).unwrap();
+        assert_eq!(item.entity_id, EntityId(77));
+        assert_eq!(item.item_id, ragnarok_packets::ItemId(501));
+        assert_eq!(item.position, TilePosition { x: 3, y: 3 });
     }
 
     // ── RemoveGroundItem removes from sim state ──
@@ -4812,7 +4813,7 @@ mod sim_state_tests {
         let mut net = new_mock_net();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
-        state.ground_items.push(crate::shared_state::SharedGroundItem {
+        state.ground_items.insert(EntityId(99), crate::shared_state::SharedGroundItem {
             entity_id: EntityId(99),
             item_id: ragnarok_packets::ItemId(0),
             is_identified: false,
@@ -4837,7 +4838,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
         // No collision data.
         state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
-        state.ground_items.push(crate::shared_state::SharedGroundItem {
+        state.ground_items.insert(EntityId(99), crate::shared_state::SharedGroundItem {
             entity_id: EntityId(99),
             item_id: ragnarok_packets::ItemId(0),
             is_identified: false,
@@ -6357,7 +6358,7 @@ mod sim_state_tests {
         state.collision_data = Some(test_collision_5x5());
 
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
-        state.ground_items.push(crate::shared_state::SharedGroundItem {
+        state.ground_items.insert(EntityId(99), crate::shared_state::SharedGroundItem {
             entity_id: EntityId(99),
             item_id: ragnarok_packets::ItemId(0),
             is_identified: false,
