@@ -61,12 +61,10 @@ impl GameTimer {
         self.last_packet_receive_time = packet_receive_time;
     }
 
-
     pub fn get_client_tick_at(&self, time: Instant) -> f64 {
         let elapsed = time.duration_since(self.last_packet_receive_time).as_secs_f64();
         self.base_client_tick + (elapsed * 1000.0) + (elapsed * self.frequency * 1000.0)
     }
-
 
     pub fn get_client_tick(&self) -> ClientTick {
         let tick = self.get_client_tick_at(Instant::now());
@@ -122,10 +120,7 @@ mod increment {
         let mut timer = GameTimer::new();
         assert_eq!(timer.get_client_tick().0, 0); // Before sync, tick is 0.
 
-        timer.set_client_tick(
-            ragnarok_packets::ClientTick(50000),
-            std::time::Instant::now(),
-        );
+        timer.set_client_tick(ragnarok_packets::ClientTick(50000), std::time::Instant::now());
 
         // After sync, tick should be close to 50000.
         let tick = timer.get_client_tick().0;
@@ -135,10 +130,7 @@ mod increment {
     #[test]
     fn client_tick_advances_with_time() {
         let mut timer = GameTimer::new();
-        timer.set_client_tick(
-            ragnarok_packets::ClientTick(10000),
-            std::time::Instant::now(),
-        );
+        timer.set_client_tick(ragnarok_packets::ClientTick(10000), std::time::Instant::now());
 
         std::thread::sleep(std::time::Duration::from_millis(50));
 

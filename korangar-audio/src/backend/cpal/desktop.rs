@@ -57,7 +57,10 @@ impl Backend for CpalBackend {
         let preference = Arc::new(OutputDevicePreference::new(preferred, available));
         Ok((
             Self {
-                state: State::Uninitialized { output, preference: preference.clone() },
+                state: State::Uninitialized {
+                    output,
+                    preference: preference.clone(),
+                },
             },
             device_info,
             preference,
@@ -73,8 +76,7 @@ impl Backend for CpalBackend {
         let should_drop = Arc::new(AtomicBool::new(false));
         let should_drop_clone = should_drop.clone();
 
-        let (mut initial_result_producer, mut initial_result_consumer) =
-            rtrb::RingBuffer::new(1);
+        let (mut initial_result_producer, mut initial_result_consumer) = rtrb::RingBuffer::new(1);
 
         // Monitoring thread: polls for device changes and stream errors.
         // Wakes immediately when the user changes the preferred device,
@@ -109,7 +111,10 @@ impl Backend for CpalBackend {
                             let info = target.device_info();
                             print_debug!(
                                 "[{}] switching to device {} ({}Hz, {} ch)",
-                                "audio".magenta(), info.name, info.sample_rate, info.channels
+                                "audio".magenta(),
+                                info.name,
+                                info.sample_rate,
+                                info.channels
                             );
                         }
                         manager.stop_stream();
@@ -133,7 +138,9 @@ impl Backend for CpalBackend {
             std::thread::sleep(Duration::from_micros(100));
         }
 
-        self.state = State::Initialized { should_drop: should_drop_clone };
+        self.state = State::Initialized {
+            should_drop: should_drop_clone,
+        };
         Ok(())
     }
 }

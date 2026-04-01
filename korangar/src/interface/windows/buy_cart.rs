@@ -12,8 +12,8 @@ use korangar_simulation::ShopItem;
 use rust_state::{ManuallyAssertExt, Path, PathExt, Selector, State, VecIndexExt};
 
 use super::WindowClass;
-use crate::input::{GameEvent, InputEvent};
 use crate::graphics::{Color, CornerDiameter, ShadowPadding};
+use crate::input::{GameEvent, InputEvent};
 use crate::loaders::{FontSize, OverflowBehavior};
 use crate::renderer::LayoutExt;
 use crate::state::ClientState;

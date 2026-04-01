@@ -86,12 +86,7 @@ impl SimOrchestrator {
     /// state. Returns only outgoing network commands (packets to send to
     /// the server). Everything else is written to SharedGameState for the
     /// main thread to read.
-    pub fn pump(
-        &mut self,
-        commands: Vec<SimThreadCommand>,
-        network_events: Vec<NetworkEvent>,
-        net: &mut impl NetworkSender,
-    ) {
+    pub fn pump(&mut self, commands: Vec<SimThreadCommand>, network_events: Vec<NetworkEvent>, net: &mut impl NetworkSender) {
         match &mut self.mode {
             SimMode::Lobby(lobby_state) => {
                 let mut lobby_shared = self.shared_lobby_state.write().unwrap();
@@ -99,15 +94,21 @@ impl SimOrchestrator {
                 // Process commands -- User actions must be executed in all modes.
                 for cmd in commands {
                     match cmd {
-                        SimThreadCommand::Login { address, port, username, password, packet_version } => {
+                        SimThreadCommand::Login {
+                            address,
+                            port,
+                            username,
+                            password,
+                            packet_version,
+                        } => {
                             // Validate packet version on the sim thread.
                             let version = match packet_version {
                                 None => korangar_networking::SupportedPacketVersion::_20220406,
                                 Some(20220406) => korangar_networking::SupportedPacketVersion::_20220406,
                                 Some(unsupported) => {
-                                    lobby_shared.errors.push(format!(
-                                        "Selected server has an unsupported packet version: {unsupported}"
-                                    ));
+                                    lobby_shared
+                                        .errors
+                                        .push(format!("Selected server has an unsupported packet version: {unsupported}"));
                                     continue;
                                 }
                             };
@@ -142,13 +143,8 @@ impl SimOrchestrator {
                     }
                 }
 
-                let result = crate::lobby_handler::process_lobby_events(
-                    lobby_state,
-                    network_events,
-                    net,
-                    &mut lobby_shared,
-                    &self.saved_connection,
-                );
+                let result =
+                    crate::lobby_handler::process_lobby_events(lobby_state, network_events, net, &mut lobby_shared, &self.saved_connection);
 
                 lobby_shared.lobby = lobby_state.clone();
 
@@ -180,7 +176,8 @@ impl SimOrchestrator {
                 drop(lobby_shared);
 
                 if matches!(result, crate::lobby_handler::LobbyResult::TransitionToMap) {
-                    let mut sim_state = crate::simulation_state::SimulationState::new(self.shared_game_state.clone(), self.frame_output.clone());
+                    let mut sim_state =
+                        crate::simulation_state::SimulationState::new(self.shared_game_state.clone(), self.frame_output.clone());
                     sim_state.player = player_entity;
                     self.mode = SimMode::Map(sim_state);
                 }

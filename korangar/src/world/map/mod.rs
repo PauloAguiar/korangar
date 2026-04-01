@@ -11,6 +11,7 @@ use korangar_collision::{AABB, Frustum, KDTree, Sphere};
 use korangar_container::{Cacheable, SimpleKey, SimpleSlab, create_simple_key};
 #[cfg(feature = "debug")]
 use korangar_debug::logging::Colorize;
+use korangar_simulation::{ClientTick, TilePosition};
 #[cfg(feature = "debug")]
 use option_ext::OptionExt;
 #[cfg(feature = "debug")]
@@ -20,7 +21,6 @@ use ragnarok_formats::map::MapData;
 use ragnarok_formats::map::{LightSource, SoundSource, Tile, TileFlags};
 #[cfg(feature = "debug")]
 use ragnarok_formats::transform::Transform;
-use korangar_simulation::{ClientTick, TilePosition};
 use rust_state::RustState;
 use wgpu::Queue;
 
@@ -292,11 +292,7 @@ impl Map {
         let width = self.width as usize;
         let height = self.height as usize;
 
-        let walkable: Vec<bool> = self
-            .tiles
-            .iter()
-            .map(|tile| tile.flags.contains(TileFlags::WALKABLE))
-            .collect();
+        let walkable: Vec<bool> = self.tiles.iter().map(|tile| tile.flags.contains(TileFlags::WALKABLE)).collect();
 
         let heights: Vec<[f32; 4]> = self
             .tiles
@@ -754,7 +750,6 @@ impl Map {
         });
     }
 
-
     #[cfg(feature = "debug")]
     #[korangar_debug::profile]
     pub fn render_markers(
@@ -965,4 +960,5 @@ impl Traversable for Map {
     }
 }
 
-// Traversable for MapCollisionData is now in korangar-simulation/src/collision.rs
+// Traversable for MapCollisionData is now in
+// korangar-simulation/src/collision.rs

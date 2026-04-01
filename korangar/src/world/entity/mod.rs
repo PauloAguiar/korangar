@@ -1,21 +1,19 @@
 use std::string::String;
 use std::sync::Arc;
 
-use cgmath::{EuclideanSpace, Point3};
 #[cfg(feature = "debug")]
 use cgmath::Vector2;
+use cgmath::{EuclideanSpace, Point3};
 use korangar_audio::{AudioEngine, SoundEffectKey};
 #[cfg(feature = "debug")]
 use korangar_debug::logging::Colorize;
 use korangar_interface::element::StateElement;
 use korangar_interface::window::{StateWindow, Window};
-use korangar_simulation::EntityData;
 use korangar_simulation::{
-    AccountId, CharacterInformation, ClientTick, Direction, DisappearanceReason, EntityId, JobId, Sex, StatType, TilePosition,
+    AccountId, CharacterInformation, ClientTick, Direction, DisappearanceReason, EntityData, EntityId, JobId, Sex, StatType, TilePosition,
     WorldPosition,
 };
 use rust_state::{Path, RustState, VecItem};
-
 #[cfg(feature = "debug")]
 use smallvec::smallvec_inline;
 #[cfg(feature = "debug")]
@@ -34,9 +32,7 @@ use crate::renderer::GameInterfaceRenderer;
 use crate::renderer::MarkerRenderer;
 use crate::state::ClientState;
 use crate::state::theme::{InterfaceThemeType, WorldTheme};
-use crate::world::{
-    ActionEvent, AnimationData, AnimationState, Camera, FadeDirection, FadeState, IsBabyJob, JobIdentity, Library, Map,
-};
+use crate::world::{ActionEvent, AnimationData, AnimationState, Camera, FadeDirection, FadeState, IsBabyJob, JobIdentity, Library, Map};
 #[cfg(feature = "debug")]
 use crate::world::{MarkerIdentifier, SubMesh};
 #[cfg(feature = "debug")]
@@ -418,10 +414,7 @@ impl Common {
 
     /// Update movement interpolation, animation state, and fade state.
     /// Called every render frame for smooth movement at any frame rate.
-    pub fn update_animation_and_fade(
-        &mut self,
-        client_tick: ClientTick,
-    ) {
+    pub fn update_animation_and_fade(&mut self, client_tick: ClientTick) {
         // Per-frame movement interpolation using pre-computed data from sim.
         if let Some(ref interp) = self.movement_interpolation {
             if client_tick.0 >= interp.to_tick {
@@ -435,10 +428,12 @@ impl Common {
                 // Lerp between from and to positions.
                 let total = interp.to_tick.saturating_sub(interp.from_tick);
                 let elapsed = client_tick.0.saturating_sub(interp.from_tick);
-                let t = if total > 0 { (elapsed as f32 / total as f32).clamp(0.0, 1.0) } else { 1.0 };
-                self.world_position = Point3::from_vec(
-                    interp.from_position.to_vec() * (1.0 - t) + interp.to_position.to_vec() * t,
-                );
+                let t = if total > 0 {
+                    (elapsed as f32 / total as f32).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                self.world_position = Point3::from_vec(interp.from_position.to_vec() * (1.0 - t) + interp.to_position.to_vec() * t);
 
                 // Derive direction from movement vector.
                 let diff = interp.to_position - interp.from_position;
@@ -467,8 +462,9 @@ impl Common {
         }
     }
 
-    /// Process animation-driven events (e.g. sound effects) for the current frame.
-    /// Needs the camera for frame selection and the audio engine for playback.
+    /// Process animation-driven events (e.g. sound effects) for the current
+    /// frame. Needs the camera for frame selection and the audio engine for
+    /// playback.
     pub fn process_animation_events(&mut self, audio_engine: &AudioEngine<GameFileLoader>, camera: &dyn Camera, client_tick: ClientTick) {
         if let Some(animation_data) = self.animation_data.as_ref() {
             let frame = animation_data.get_frame(&self.animation_state, camera, self.direction);
@@ -491,7 +487,12 @@ impl Common {
         self.set_position_with(|pos| map.get_world_position(pos), position, client_tick);
     }
 
-    fn set_position_with(&mut self, get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>, position: TilePosition, client_tick: ClientTick) {
+    fn set_position_with(
+        &mut self,
+        get_world_position: impl Fn(TilePosition) -> Option<Point3<f32>>,
+        position: TilePosition,
+        client_tick: ClientTick,
+    ) {
         let Some(world_position) = get_world_position(position) else {
             #[cfg(feature = "debug")]
             korangar_debug::logging::print_debug!("[{}] entity position is out of map bounds", "error".red());
@@ -500,12 +501,9 @@ impl Common {
 
         self.tile_position = position;
         self.world_position = world_position;
-        
+
         self.animation_state.idle(self.entity_type, client_tick);
     }
-
-
-
 
     pub fn render(&self, instructions: &mut Vec<EntityInstruction>, camera: &dyn Camera, add_to_picker: bool, client_tick: ClientTick) {
         if let Some(animation_data) = self.animation_data.as_ref() {
@@ -1018,7 +1016,8 @@ impl Entity {
             .attack(entity_type, attack_duration, critical, client_tick);
     }
 
-    // stopped_moving() and stop_movement() removed -- sim thread owns movement state.
+    // stopped_moving() and stop_movement() removed -- sim thread owns movement
+    // state.
 
     pub fn update_health(&mut self, health_points: usize, maximum_health_points: usize) {
         let common = self.get_common_mut();
@@ -1027,13 +1026,11 @@ impl Entity {
     }
 
     // Entity::update() removed -- sim thread drives positions,
-    // main thread calls update_animation_and_fade + process_animation_events separately.
+    // main thread calls update_animation_and_fade + process_animation_events
+    // separately.
 
     /// Update animation/fade only (movement handled by sim thread).
-    pub fn update_animation_and_fade(
-        &mut self,
-        client_tick: ClientTick,
-    ) {
+    pub fn update_animation_and_fade(&mut self, client_tick: ClientTick) {
         self.get_common_mut().update_animation_and_fade(client_tick);
     }
 
@@ -1069,12 +1066,7 @@ impl Entity {
     /// Apply simulation results from the sim thread back to this entity.
     /// The sim thread is authoritative for position and movement state.
     /// Animation transitions are driven by the sim output's `idle` flag.
-    pub fn apply_sim_result(
-        &mut self,
-        output: &korangar_simulation::SimEntityState,
-        client_tick: ClientTick,
-        _delta_time: f64,
-    ) {
+    pub fn apply_sim_result(&mut self, output: &korangar_simulation::SimEntityState, client_tick: ClientTick, _delta_time: f64) {
         let common = self.get_common_mut();
 
         // Update the stored interpolation data from the sim snapshot.

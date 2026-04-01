@@ -166,7 +166,10 @@ pub fn derive_packet(token_stream: InterfaceTokenStream) -> InterfaceTokenStream
 #[proc_macro_derive(ServerPacket)]
 pub fn derive_server_packet(token_stream: InterfaceTokenStream) -> InterfaceTokenStream {
     let DeriveInput {
-        ident, generics, mut attrs, ..
+        ident,
+        generics,
+        mut attrs,
+        ..
     } = parse(token_stream).expect("failed to parse token stream");
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
 
@@ -193,7 +196,10 @@ pub fn derive_server_packet(token_stream: InterfaceTokenStream) -> InterfaceToke
 #[proc_macro_derive(ClientPacket)]
 pub fn derive_client_packet(token_stream: InterfaceTokenStream) -> InterfaceTokenStream {
     let DeriveInput {
-        ident, generics, mut attrs, ..
+        ident,
+        generics,
+        mut attrs,
+        ..
     } = parse(token_stream).expect("failed to parse token stream");
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
 

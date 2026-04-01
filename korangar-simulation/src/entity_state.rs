@@ -89,7 +89,8 @@ pub struct SimMovement {
 }
 
 impl SimMovement {
-    /// Create a new movement. Panics in debug if steps has fewer than 2 entries.
+    /// Create a new movement. Panics in debug if steps has fewer than 2
+    /// entries.
     pub fn new(steps: Vec<SimStep>) -> Self {
         debug_assert!(steps.len() >= 2, "SimMovement requires at least 2 steps");
         Self { steps }
@@ -262,8 +263,14 @@ mod tests {
             position: Point3::new(2.5, 0.0, 2.5),
             tile_position: TilePosition { x: 0, y: 0 },
             movement: Some(SimMovement::new(vec![
-                    SimStep { arrival_position: TilePosition { x: 0, y: 0 }, arrival_timestamp: 100 },
-                    SimStep { arrival_position: TilePosition { x: 1, y: 0 }, arrival_timestamp: 300 },
+                SimStep {
+                    arrival_position: TilePosition { x: 0, y: 0 },
+                    arrival_timestamp: 100,
+                },
+                SimStep {
+                    arrival_position: TilePosition { x: 1, y: 0 },
+                    arrival_timestamp: 300,
+                },
             ])),
             idle: false,
             movement_interpolation: None,
@@ -284,7 +291,7 @@ mod tests {
         // MovementInterpolation should have the step endpoints for render.
         let interp = entity.movement_interpolation.as_ref().unwrap();
         assert!((interp.from_position.x - 2.5).abs() < 0.01); // tile (0,0) world pos
-        assert!((interp.to_position.x - 7.5).abs() < 0.01);   // tile (1,0) world pos
+        assert!((interp.to_position.x - 7.5).abs() < 0.01); // tile (1,0) world pos
         assert_eq!(interp.from_tick, 100);
         assert_eq!(interp.to_tick, 300);
     }
@@ -296,8 +303,14 @@ mod tests {
             position: Point3::new(2.5, 0.0, 2.5),
             tile_position: TilePosition { x: 0, y: 0 },
             movement: Some(SimMovement::new(vec![
-                    SimStep { arrival_position: TilePosition { x: 0, y: 0 }, arrival_timestamp: 100 },
-                    SimStep { arrival_position: TilePosition { x: 1, y: 0 }, arrival_timestamp: 300 },
+                SimStep {
+                    arrival_position: TilePosition { x: 0, y: 0 },
+                    arrival_timestamp: 100,
+                },
+                SimStep {
+                    arrival_position: TilePosition { x: 1, y: 0 },
+                    arrival_timestamp: 300,
+                },
             ])),
             idle: false,
             movement_interpolation: None,
@@ -327,9 +340,18 @@ mod tests {
             position: Point3::new(2.5, 0.0, 2.5),
             tile_position: TilePosition { x: 0, y: 0 },
             movement: Some(SimMovement::new(vec![
-                    SimStep { arrival_position: TilePosition { x: 0, y: 0 }, arrival_timestamp: 100 },
-                    SimStep { arrival_position: TilePosition { x: 1, y: 0 }, arrival_timestamp: 300 },
-                    SimStep { arrival_position: TilePosition { x: 2, y: 0 }, arrival_timestamp: 500 },
+                SimStep {
+                    arrival_position: TilePosition { x: 0, y: 0 },
+                    arrival_timestamp: 100,
+                },
+                SimStep {
+                    arrival_position: TilePosition { x: 1, y: 0 },
+                    arrival_timestamp: 300,
+                },
+                SimStep {
+                    arrival_position: TilePosition { x: 2, y: 0 },
+                    arrival_timestamp: 500,
+                },
             ])),
             idle: false,
             movement_interpolation: None,
@@ -349,8 +371,8 @@ mod tests {
         assert_eq!(entity.tile_position, TilePosition { x: 2, y: 0 });
         // Interpolation should be for step 1→2 (tile 1→tile 2).
         let interp = entity.movement_interpolation.as_ref().unwrap();
-        assert!((interp.from_position.x - 7.5).abs() < 0.01);  // tile (1,0)
-        assert!((interp.to_position.x - 12.5).abs() < 0.01);   // tile (2,0)
+        assert!((interp.from_position.x - 7.5).abs() < 0.01); // tile (1,0)
+        assert!((interp.to_position.x - 12.5).abs() < 0.01); // tile (2,0)
         assert_eq!(interp.from_tick, 300);
         assert_eq!(interp.to_tick, 500);
     }

@@ -45,7 +45,10 @@ impl Client {
                 self.toggle_gameplay_window(WindowClass::FriendList, InterfaceEffect::OpenFriendListWindow);
             }
             UiEvent::CloseTopWindow => {
-                if self.client_state.follow(client_state()).buffered_action
+                if self
+                    .client_state
+                    .follow(client_state())
+                    .buffered_action
                     .is_some_and(|ba| ba.is_skill_targeting())
                 {
                     self.client_state.follow_mut(client_state()).buffered_action = None;
@@ -69,8 +72,15 @@ impl Client {
 
                 // Reopen character selection from current lobby state.
                 let state = self.sim_thread.lock_lobby_state().lobby.clone();
-                if let korangar_simulation::LobbyState::CharacterServer { characters, normal_slot_count, .. } = state {
-                    self.client_state.follow_mut(client_state()).character_slots
+                if let korangar_simulation::LobbyState::CharacterServer {
+                    characters,
+                    normal_slot_count,
+                    ..
+                } = state
+                {
+                    self.client_state
+                        .follow_mut(client_state())
+                        .character_slots
                         .set_slot_count(normal_slot_count);
                     self.client_state.follow_mut(client_state()).set_characters(characters);
 

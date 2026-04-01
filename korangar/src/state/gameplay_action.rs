@@ -1,5 +1,7 @@
-use korangar_simulation::MessageColor;
-use korangar_simulation::{AccountId, AttackRange, CharacterId, ClientTick, EntityId, EquipPosition, Friend, InventoryIndex, SkillId, SkillLevel, StatType};
+use korangar_simulation::{
+    AccountId, AttackRange, CharacterId, ClientTick, EntityId, EquipPosition, Friend, InventoryIndex, MessageColor, SkillId, SkillLevel,
+    StatType,
+};
 
 use crate::state::{ChatMessage, ClientState};
 use crate::world::Entity;
@@ -237,19 +239,26 @@ impl ClientState {
     }
 
     /// Handle entity disappearance (non-death). Start fading out.
-    pub fn handle_entity_disappear(&mut self, entity_id: EntityId, reason: korangar_simulation::DisappearanceReason, client_tick: ClientTick) {
+    pub fn handle_entity_disappear(
+        &mut self,
+        entity_id: EntityId,
+        reason: korangar_simulation::DisappearanceReason,
+        client_tick: ClientTick,
+    ) {
         if let Some(entity) = self.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
             entity.fade_out(reason, client_tick);
         }
     }
 
-    /// Start fading out a ground item and clear buffered pickup if it was for this item.
+    /// Start fading out a ground item and clear buffered pickup if it was for
+    /// this item.
     pub fn remove_ground_item(&mut self, entity_id: EntityId, client_tick: ClientTick) {
         if let Some(item) = self.ground_items.iter_mut().find(|i| i.get_entity_id() == entity_id) {
             item.fade_out(client_tick);
         }
 
-        // Buffered action clearing for removed items is handled by the sim thread.
+        // Buffered action clearing for removed items is handled by the sim
+        // thread.
     }
 
     /// Handle an entity picking up an item. Rotates the entity toward the
@@ -266,7 +275,10 @@ impl ClientState {
                 entity.rotate_towards(item_position);
             }
 
-            if matches!(entity.get_entity_type(), crate::world::EntityType::Player | crate::world::EntityType::Hidden) {
+            if matches!(
+                entity.get_entity_type(),
+                crate::world::EntityType::Player | crate::world::EntityType::Hidden
+            ) {
                 entity.set_pickup(client_tick);
             }
         }
@@ -304,7 +316,8 @@ impl ClientState {
 
     /// Handle damage effect gameplay logic: auto-attack continuation,
     /// source entity rotation + attack animation.
-    /// Returns the target entity's position for particle spawning by the interface.
+    /// Returns the target entity's position for particle spawning by the
+    /// interface.
     pub fn handle_damage_effect(
         &mut self,
         source_entity_id: EntityId,

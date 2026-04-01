@@ -5,6 +5,7 @@ mod renderer;
 pub(crate) mod resources;
 
 pub(crate) use renderer::{MIXER_SAMPLE_RATE, Renderer};
+
 use crate::device_info::{DeviceId, DeviceInfo, OutputDevicePreference};
 
 pub(crate) type DefaultBackend = cpal::CpalBackend;

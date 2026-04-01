@@ -35,7 +35,8 @@ impl DropDownItem<OutputDeviceOptionId> for OutputDeviceOption {
 #[derive(Clone, Serialize, Deserialize, RustState, StateElement)]
 pub struct AudioSettings {
     pub mute_on_focus_loss: bool,
-    /// Stable ID of the preferred output device, or None to follow the system default.
+    /// Stable ID of the preferred output device, or None to follow the system
+    /// default.
     #[serde(default)]
     pub preferred_device_id: Option<String>,
     /// Available output devices for the dropdown. Not persisted.
@@ -50,9 +51,12 @@ impl AudioSettings {
     /// Sets the available device list and resolves the selected device
     /// from the saved preference.
     pub fn set_device_list(&mut self, device_list: Vec<OutputDeviceOption>) {
-        self.selected_output_device = self.preferred_device_id.as_ref()
+        self.selected_output_device = self
+            .preferred_device_id
+            .as_ref()
             .and_then(|saved_id| {
-                device_list.iter()
+                device_list
+                    .iter()
                     .find(|d| d.device_id.as_deref() == Some(saved_id.as_str()))
                     .map(|d| d.index)
             })

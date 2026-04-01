@@ -2,8 +2,8 @@ use std::borrow::Cow;
 use std::fmt::{Display, Formatter};
 
 use hashbrown::HashMap;
-use mlua::Lua;
 use korangar_simulation::JobId;
+use mlua::Lua;
 
 use super::{HashMapExt, Library, LuaExt, Table};
 use crate::loaders::GameFileLoader;

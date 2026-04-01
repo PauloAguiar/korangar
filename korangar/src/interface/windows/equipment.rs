@@ -1,7 +1,6 @@
 use korangar_interface::element::Element;
 use korangar_interface::window::{CustomWindow, Window};
-use korangar_simulation::{InventoryItem, InventoryItemDetails};
-use korangar_simulation::EquipPosition;
+use korangar_simulation::{EquipPosition, InventoryItem, InventoryItemDetails};
 use rust_state::{Path, PathExt, Selector};
 
 use crate::ItemSource;

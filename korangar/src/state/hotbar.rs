@@ -7,10 +7,7 @@ use crate::state::skills::LearnableSkill;
 #[derive(Clone, RustState, StateElement)]
 pub enum HotbarSlotContent {
     Skill(LearnableSkill),
-    Item {
-        item_id: ItemId,
-        name: String,
-    },
+    Item { item_id: ItemId, name: String },
 }
 
 impl HotbarSlotContent {

@@ -1,7 +1,8 @@
-use super::*;
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::keyboard::KeyCode;
+
+use super::*;
 
 fn new_input_system() -> InputSystem {
     InputSystem::new()

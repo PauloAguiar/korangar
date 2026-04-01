@@ -1,28 +1,32 @@
 use super::*;
 
 impl Client {
-    /// Handle completed async loads (map loading, animation data, sprites, etc.).
+    /// Handle completed async loads (map loading, animation data, sprites,
+    /// etc.).
     pub(crate) fn process_async_loads(&mut self, client_tick: ClientTick) {
         for completed in self.async_loader.take_completed() {
             match completed {
                 (LoaderId::AnimationData(entity_id), LoadableResource::AnimationData(animation_data)) => {
                     if let Some(entity) = self
                         .client_state
-                        .follow_mut(client_state()).entities
+                        .follow_mut(client_state())
+                        .entities
                         .iter_mut()
                         .find(|entity| entity.get_entity_id() == entity_id)
                     {
                         entity.set_animation_data(animation_data);
                     } else if let Some(entity) = self
                         .client_state
-                        .follow_mut(client_state()).dead_entities
+                        .follow_mut(client_state())
+                        .dead_entities
                         .iter_mut()
                         .find(|entity| entity.get_entity_id() == entity_id)
                     {
                         entity.set_animation_data(animation_data);
                     } else if let Some(item) = self
                         .client_state
-                        .follow_mut(client_state()).ground_items
+                        .follow_mut(client_state())
+                        .ground_items
                         .iter_mut()
                         .find(|item| item.get_entity_id() == entity_id)
                     {
@@ -31,13 +35,15 @@ impl Client {
                 }
                 (LoaderId::ItemSprite(item_id), LoadableResource::ItemSprite { texture }) => {
                     self.client_state
-                        .follow_mut(client_state()).shop_items
+                        .follow_mut(client_state())
+                        .shop_items
                         .iter_mut()
                         .filter(|item| item.item_id == item_id)
                         .for_each(|item| item.metadata.texture = Some(texture.clone()));
 
                     self.client_state
-                        .follow_mut(client_state()).inventory
+                        .follow_mut(client_state())
+                        .inventory
                         .update_item_sprite(item_id, texture);
                 }
                 (LoaderId::Map(..), LoadableResource::Map { map, position }) => {
@@ -45,7 +51,8 @@ impl Client {
                         true => {
                             // Load of main menu map
                             let cd = Arc::new(map.extract_collision_data());
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::SetCollisionData(cd.clone()));
+                            self.sim_thread
+                                .send(korangar_simulation::SimThreadCommand::SetCollisionData(cd.clone()));
                             self.map_collision_data = Some(cd);
                             let map = self.map.insert(map);
 
@@ -61,7 +68,8 @@ impl Client {
                         false => {
                             // Normal map switch
                             let cd = Arc::new(map.extract_collision_data());
-                            self.sim_thread.send(korangar_simulation::SimThreadCommand::SetCollisionData(cd.clone()));
+                            self.sim_thread
+                                .send(korangar_simulation::SimThreadCommand::SetCollisionData(cd.clone()));
                             self.map_collision_data = Some(cd);
                             let map = self.map.insert(map);
 
@@ -89,7 +97,9 @@ impl Client {
                 }
                 (LoaderId::SkillSprite(skill_id), LoadableResource::SkillSprite { sprite }) => {
                     self.client_state
-                        .follow_mut(client_state()).hotbar.slots_mut()
+                        .follow_mut(client_state())
+                        .hotbar
+                        .slots_mut()
                         .iter_mut()
                         .filter_map(|slot| slot.as_mut())
                         .filter_map(|content| match content {
@@ -103,7 +113,10 @@ impl Client {
 
                     if let Some(skill) = self
                         .client_state
-                        .follow_mut(client_state()).skill_tree.layout_mut().tabs
+                        .follow_mut(client_state())
+                        .skill_tree
+                        .layout_mut()
+                        .tabs
                         .iter_mut()
                         .flat_map(|tab| tab.skills.values_mut())
                         .find(|skill| skill.skill_id == skill_id)
@@ -113,7 +126,9 @@ impl Client {
                 }
                 (LoaderId::SkillActions(skill_id), LoadableResource::SkillActions { actions }) => {
                     self.client_state
-                        .follow_mut(client_state()).hotbar.slots_mut()
+                        .follow_mut(client_state())
+                        .hotbar
+                        .slots_mut()
                         .iter_mut()
                         .filter_map(|slot| slot.as_mut())
                         .filter_map(|content| match content {
@@ -127,7 +142,10 @@ impl Client {
 
                     if let Some(skill) = self
                         .client_state
-                        .follow_mut(client_state()).skill_tree.layout_mut().tabs
+                        .follow_mut(client_state())
+                        .skill_tree
+                        .layout_mut()
+                        .tabs
                         .iter_mut()
                         .flat_map(|tab| tab.skills.values_mut())
                         .find(|skill| skill.skill_id == skill_id)

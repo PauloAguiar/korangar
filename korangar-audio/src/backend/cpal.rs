@@ -84,15 +84,17 @@ impl OutputDevice {
         let Ok(devices) = host.output_devices() else {
             return Vec::new();
         };
-        devices.filter_map(|d| {
-            let config: StreamConfig = d.default_output_config().ok()?.into();
-            Some(DeviceInfo {
-                id: device_id(&d),
-                name: device_name(&d),
-                sample_rate: config.sample_rate,
-                channels: config.channels,
+        devices
+            .filter_map(|d| {
+                let config: StreamConfig = d.default_output_config().ok()?.into();
+                Some(DeviceInfo {
+                    id: device_id(&d),
+                    name: device_name(&d),
+                    sample_rate: config.sample_rate,
+                    channels: config.channels,
+                })
             })
-        }).collect()
+            .collect()
     }
 }
 

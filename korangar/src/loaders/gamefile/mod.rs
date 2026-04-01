@@ -94,7 +94,11 @@ impl GameFileLoader {
     }
 
     fn add_archive(&self, archive: Box<dyn Archive>, is_game_archive: bool, name: String) {
-        self.archives.write().unwrap().insert(0, LoaderArchive { archive, is_game_archive, name });
+        self.archives.write().unwrap().insert(0, LoaderArchive {
+            archive,
+            is_game_archive,
+            name,
+        });
     }
 
     fn get_archive_type_by_path(path: &Path) -> ArchiveType {

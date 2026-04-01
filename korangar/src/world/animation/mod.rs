@@ -165,7 +165,8 @@ impl AnimationState {
     /// Animation elapsed time as fraction (0.0 to 1.0) if duration is known.
     #[cfg(feature = "debug")]
     pub fn progress(&self) -> Option<f32> {
-        self.duration.map(|d| if d == 0 { 1.0 } else { (self.time as f32 / d as f32).min(1.0) })
+        self.duration
+            .map(|d| if d == 0 { 1.0 } else { (self.time as f32 / d as f32).min(1.0) })
     }
 
     /// Whether the animation loops.

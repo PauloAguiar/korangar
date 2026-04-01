@@ -471,11 +471,7 @@ impl BindingAction {
     /// The exclusive binding mode for this action.
     #[cfg(feature = "debug")]
     pub fn binding_mode(self) -> &'static str {
-        if self.requires_debug_camera() {
-            "DebugCamera"
-        } else {
-            "Normal"
-        }
+        if self.requires_debug_camera() { "DebugCamera" } else { "Normal" }
     }
 }
 
@@ -540,7 +536,6 @@ impl KeybindingSettings {
         }
         map
     }
-
 
     /// Update the key combo of a binding at the given index.
     #[cfg(feature = "debug")]

@@ -47,10 +47,7 @@ impl StreamManager {
 
     /// Starts the stream on the given output device. Updates the renderer's
     /// sample rate. Returns a consumer for stream errors.
-    pub(super) fn start_stream(
-        &mut self,
-        output: &OutputDevice,
-    ) -> Result<Consumer<StreamError>, Error> {
+    pub(super) fn start_stream(&mut self, output: &OutputDevice) -> Result<Consumer<StreamError>, Error> {
         // Take the idle renderer, or panic if the stream is already running.
         let State::Idle { mut renderer } = std::mem::replace(&mut self.state, State::Empty) else {
             panic!("trying to start a stream when the stream manager is not idle");

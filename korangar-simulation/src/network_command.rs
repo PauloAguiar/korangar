@@ -1,9 +1,8 @@
+use korangar_networking::{CharacterServerLoginData, LoginServerLoginData, ShopItem, SupportedPacketVersion};
 use ragnarok_packets::{
     AccountId, BuyOrSellOption, CharacterId, CharacterServerInformation, EntityId, EquipPosition, HotbarSlot, HotbarTab, HotkeyData,
     InventoryIndex, ShopId, SkillId, SkillLevel, SoldItemInformation, StatUpType, TilePosition, WorldPosition,
 };
-
-use korangar_networking::{CharacterServerLoginData, LoginServerLoginData, ShopItem, SupportedPacketVersion};
 
 /// Commands from the main/input thread to the simulation thread requesting
 /// network operations. The sim thread owns the NetworkingSystem and executes
@@ -17,7 +16,8 @@ pub enum NetworkCommand {
     PlayerMove(WorldPosition),
     PlayerAttack(EntityId),
     /// Send continuous attack (action type 7). The server handles auto-attack
-    /// natively and will keep attacking until the target dies or moves out of range.
+    /// natively and will keep attacking until the target dies or moves out of
+    /// range.
     PlayerContinuousAttack(EntityId),
     PickUpItem(EntityId),
 

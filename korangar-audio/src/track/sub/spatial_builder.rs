@@ -66,11 +66,7 @@ impl SpatialTrackBuilder {
     }
 
     #[must_use]
-    pub(crate) fn build(
-        self,
-        internal_buffer_size: usize,
-        position: Point3<f32>,
-    ) -> (Track, SpatialTrackHandle) {
+    pub(crate) fn build(self, internal_buffer_size: usize, position: Point3<f32>) -> (Track, SpatialTrackHandle) {
         let (_command_writers, command_readers) = command_writers_and_readers();
         let shared = Arc::new(TrackShared::new());
         let (sounds, sound_controller) = ResourceStorage::new(128);
@@ -91,10 +87,7 @@ impl SpatialTrackBuilder {
             playback_state_manager: PlaybackStateManager::new(),
             temp_buffer: vec![Frame::ZERO; internal_buffer_size],
         };
-        let handle = SpatialTrackHandle {
-            shared,
-            sound_controller,
-        };
+        let handle = SpatialTrackHandle { shared, sound_controller };
         (track, handle)
     }
 }

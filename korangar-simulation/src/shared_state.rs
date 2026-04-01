@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use korangar_networking::{HotkeyState, InventoryItem, MessageColor, NoMetadata, ShopItem};
 use ragnarok_packets::{
-    BuyShopItemsResult, ClientTick, EntityId, Friend, SellItemInformation, SellItemsResult,
-    ShopId, SkillInformation, StatType, TilePosition,
+    BuyShopItemsResult, ClientTick, EntityId, Friend, SellItemInformation, SellItemsResult, ShopId, SkillInformation, StatType,
+    TilePosition,
 };
 
 use crate::entity_state::SimEntityState;
@@ -228,7 +228,8 @@ pub struct SharedGameState {
     pub friend_list_generation: u64,
 
     // ── Inventory generation (inventory data already in `inventory` field) ──
-    /// Bumped on SetInventory, IventoryItemAdded, InventoryItemRemoved, UpdateEquippedPosition.
+    /// Bumped on SetInventory, IventoryItemAdded, InventoryItemRemoved,
+    /// UpdateEquippedPosition.
     pub inventory_generation: u64,
 
     // ── Hotbar ────────────────────────────────────────────────
@@ -246,7 +247,6 @@ pub struct SharedGameState {
     // ── Status effects ─────────────────────────────────────────
     pub status_effects: Vec<SharedStatusEffect>,
     pub status_effects_generation: u64,
-
 }
 
 impl Default for SharedGameState {

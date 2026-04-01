@@ -8,13 +8,12 @@ use korangar_interface::layout::area::Area;
 use korangar_interface::layout::{Resolvers, WindowLayout, with_single_resolver};
 use korangar_interface::prelude::{HorizontalAlignment, VerticalAlignment};
 use korangar_interface::window::{CustomWindow, Window};
-use korangar_simulation::SellItem;
-use korangar_simulation::SoldItemInformation;
+use korangar_simulation::{SellItem, SoldItemInformation};
 use rust_state::{ManuallyAssertExt, Path, PathExt, Selector, State, VecIndexExt};
 
 use super::WindowClass;
-use crate::input::{GameEvent, InputEvent};
 use crate::graphics::{Color, CornerDiameter, ShadowPadding};
+use crate::input::{GameEvent, InputEvent};
 use crate::loaders::{FontSize, OverflowBehavior};
 use crate::renderer::LayoutExt;
 use crate::state::ClientState;

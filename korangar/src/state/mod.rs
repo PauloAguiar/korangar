@@ -23,11 +23,12 @@ use korangar_interface::element::StateElement;
 use korangar_interface::layout::tooltip::TooltipTheme;
 use korangar_interface::theme::ThemePathGetter;
 use korangar_interface::window::{StateWindow, WindowTheme};
-use korangar_simulation::{MessageColor, SellItem, ShopItem};
+use korangar_simulation::{
+    CharacterId, CharacterServerInformation, EntityId, Friend, MessageColor, SellItem, ShopItem, SkillId, SkillLevel,
+};
 use localization::Localization;
 #[cfg(feature = "debug")]
 use ragnarok_formats::map::{EffectSource, LightSource, MapData, SoundSource};
-use korangar_simulation::{CharacterId, CharacterServerInformation, EntityId, Friend, SkillId, SkillLevel};
 #[cfg(feature = "debug")]
 use rust_state::{ManuallyAssertExt, VecIndexExt};
 use rust_state::{Path, PathExt, RustState, Selector};
@@ -80,13 +81,18 @@ impl ChatMessage {
     }
 }
 
-// BufferedAction for attack/pickup moved to korangar_simulation::sim_thread::BufferedAction.
-// This BufferedAction stays on the main thread for skill targeting UI state (cursor changes, etc.).
+// BufferedAction for attack/pickup moved to
+// korangar_simulation::sim_thread::BufferedAction. This BufferedAction stays on
+// the main thread for skill targeting UI state (cursor changes, etc.).
 
 #[derive(Debug, Clone, Copy, RustState, StateElement)]
 pub enum BufferedAction {
-    AttackEntity { entity_id: EntityId },
-    PickUpItem { entity_id: EntityId },
+    AttackEntity {
+        entity_id: EntityId,
+    },
+    PickUpItem {
+        entity_id: EntityId,
+    },
     SkillTargetEntity {
         skill_id: SkillId,
         skill_level: SkillLevel,
@@ -108,7 +114,10 @@ impl BufferedAction {
     }
 
     pub fn is_skill_targeting(&self) -> bool {
-        matches!(self, BufferedAction::SkillTargetEntity { .. } | BufferedAction::SkillTargetGround { .. })
+        matches!(
+            self,
+            BufferedAction::SkillTargetEntity { .. } | BufferedAction::SkillTargetGround { .. }
+        )
     }
 }
 

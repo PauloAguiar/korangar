@@ -374,9 +374,7 @@ impl PacketHistory {
             show_outgoing: true,
             show_pings: false,
         };
-        let packet_history_callback = PacketHistoryCallback {
-            sender,
-        };
+        let packet_history_callback = PacketHistoryCallback { sender };
 
         (packet_history, packet_history_callback)
     }

@@ -133,7 +133,11 @@ impl Table for StateIconInfo {
             }
 
             if !name.is_empty() {
-                result.insert(efst_id, StateIconInfo { name, category, description });
+                result.insert(efst_id, StateIconInfo {
+                    name,
+                    category,
+                    description,
+                });
             }
         }
 

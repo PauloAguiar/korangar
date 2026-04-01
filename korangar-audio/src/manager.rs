@@ -29,8 +29,7 @@ impl<B: Backend> AudioManager<B> {
     pub(crate) fn new(settings: AudioManagerSettings, preferred: Option<DeviceId>) -> Result<Self, B::Error> {
         let (mut backend, _device_info, preference) = B::setup(preferred)?;
 
-        let (resources, resource_controllers) =
-            create_resources(settings.capacities, settings.main_track_builder, INTERNAL_BUFFER_SIZE);
+        let (resources, resource_controllers) = create_resources(settings.capacities, settings.main_track_builder, INTERNAL_BUFFER_SIZE);
 
         let renderer = Renderer::new(resources);
 

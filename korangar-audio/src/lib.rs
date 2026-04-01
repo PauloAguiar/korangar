@@ -42,8 +42,8 @@ use korangar_loaders::FileLoader;
 use rayon::spawn;
 
 use crate::backend::cpal::CpalBackend;
-pub use crate::device_info::{DeviceId, DeviceInfo, DeviceName};
 use crate::decibels::Decibels;
+pub use crate::device_info::{DeviceId, DeviceInfo, DeviceName};
 use crate::frame::Frame;
 use crate::manager::{AudioManager, AudioManagerSettings};
 use crate::sound::PlaybackState;
@@ -523,7 +523,11 @@ impl<F: FileLoader> EngineContext<F> {
 
             #[cfg(feature = "debug")]
             {
-                let path = self.sound_effect_paths.get(sound_config.sound_effect_key).cloned().unwrap_or_default();
+                let path = self
+                    .sound_effect_paths
+                    .get(sound_config.sound_effect_key)
+                    .cloned()
+                    .unwrap_or_default();
                 print_debug!("ambient sound entered range: {}", path);
             }
 
@@ -593,7 +597,9 @@ impl<F: FileLoader> EngineContext<F> {
         for ambient_key in self.scratchpad.iter() {
             #[cfg(feature = "debug")]
             {
-                let path = self.ambient_sound.get(*ambient_key)
+                let path = self
+                    .ambient_sound
+                    .get(*ambient_key)
                     .and_then(|c| self.sound_effect_paths.get(c.sound_effect_key))
                     .cloned()
                     .unwrap_or_default();
@@ -683,7 +689,7 @@ impl<F: FileLoader> EngineContext<F> {
                     key,
                     sound_effect,
                     #[cfg(feature = "debug")]
-                    load_duration: _duration,
+                        load_duration: _duration,
                 } => {
                     #[cfg(feature = "debug")]
                     print_debug!("load sound effect from {} ({}ms)", _path.magenta(), _duration.as_millis());

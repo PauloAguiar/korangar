@@ -18,9 +18,7 @@ pub(crate) struct SpatialTrackHandle {
 impl SpatialTrackHandle {
     /// Plays a sound.
     pub(crate) fn play<D: SoundData>(&mut self, sound_data: D) -> Result<D::Handle, PlaySoundError<D::Error>> {
-        let (sound, handle) = sound_data
-            .into_sound(MIXER_SAMPLE_RATE)
-            .map_err(PlaySoundError::IntoSoundError)?;
+        let (sound, handle) = sound_data.into_sound(MIXER_SAMPLE_RATE).map_err(PlaySoundError::IntoSoundError)?;
         self.sound_controller.insert(sound).map_err(|_| PlaySoundError::SoundLimitReached)?;
         Ok(handle)
     }

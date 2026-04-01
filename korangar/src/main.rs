@@ -43,14 +43,14 @@ mod settings;
 mod system;
 mod world;
 
+mod async_loads;
+mod game_action;
 mod game_settings;
 mod interface_effects;
-mod async_loads;
-mod sim_events;
-mod sim_entities;
-mod sim_state;
 mod lobby;
-mod game_action;
+mod sim_entities;
+mod sim_events;
+mod sim_state;
 mod ui_action;
 
 use std::collections::HashMap;
@@ -72,21 +72,18 @@ use korangar_debug::profiling::Profiler;
 use korangar_interface::Interface;
 use korangar_interface::layout::MouseButton;
 use korangar_simulation::{
-    HotkeyState, HotkeyType, ItemId, MessageColor, SellItem, SupportedPacketVersion,
+    ClientTick, HotbarSlot, HotkeyState, HotkeyType, ItemId, MessageColor, SellItem, SkillId, SkillLevel, SupportedPacketVersion,
+    TilePosition, UnitId,
 };
 #[cfg(feature = "debug")]
 use networking::PacketHistory;
-use korangar_simulation::{
-    ClientTick, HotbarSlot,
-    SkillId, SkillLevel, TilePosition, UnitId,
-};
 use renderer::InterfaceRenderer;
 use rust_state::{ManuallyAssertExt, State};
 #[cfg(feature = "debug")]
 use rust_state::{VecIndexExt, VecLookupExt};
 use settings::{
-    AudioSettings, AudioSettingsPathExt, GraphicsSettingsCapabilities, GraphicsSettingsPathExt, InterfaceSettings, InterfaceSettingsPathExt,
-    OutputDeviceOption, OutputDeviceOptionId,
+    AudioSettings, AudioSettingsPathExt, GraphicsSettingsCapabilities, GraphicsSettingsPathExt, InterfaceSettings,
+    InterfaceSettingsPathExt, OutputDeviceOption, OutputDeviceOptionId,
 };
 use state::hotbar::{HotbarPathExt, HotbarSlotContent};
 use state::inventory::InventoryPathExt;
@@ -111,8 +108,8 @@ use winit::window::{Icon, Window, WindowId};
 use crate::graphics::*;
 use crate::input::{CameraEvent, GameEvent, InputEvent, InputSystem, UiEvent};
 use crate::interface::cursor::{MouseCursor, MouseCursorState};
-use crate::interface::resource::{ItemSource, SkillSource};
 use crate::interface::effect::InterfaceEffect;
+use crate::interface::resource::{ItemSource, SkillSource};
 use crate::interface::windows::*;
 use crate::loaders::*;
 #[cfg(feature = "debug")]
@@ -122,9 +119,9 @@ use crate::settings::{
     GameSettingsPathExt, GraphicsSettings, IN_GAME_THEMES_PATH, KeybindingLookup, KeybindingSettings, LightingMode, MENU_THEMES_PATH,
     ServiceSettingsPathExt, WORLD_THEMES_PATH,
 };
+use crate::state::SelectedServicePath;
 use crate::state::skills::{LearnedSkill, bring_skill_to_level};
 use crate::state::theme::{InterfaceTheme, InterfaceThemeType, WorldTheme};
-use crate::state::SelectedServicePath;
 use crate::system::GameTimer;
 #[cfg(feature = "debug")]
 use crate::world::MarkerIdentifier;
@@ -383,7 +380,6 @@ struct Client {
 
     /// Simulation context: networking, connection state, path finder.
     /// Will move to the simulation thread in a future phase.
-
     pub(crate) particle_holder: ParticleHolder,
     pub(crate) point_light_manager: PointLightManager,
     pub(crate) effect_holder: EffectHolder,
@@ -444,7 +440,6 @@ impl Client {
     fn send_command(&self, command: korangar_simulation::SimThreadCommand) {
         self.sim_thread.send(command);
     }
-
 
     fn init(sync_cache: bool) -> Option<Self> {
         time_phase!("load graphics settings", {
@@ -532,8 +527,7 @@ impl Client {
 
         time_phase!("create audio engine", {
             let mut audio_settings = AudioSettings::new();
-            let preferred_device = audio_settings.preferred_device_id.clone()
-                .map(korangar_audio::DeviceId::new);
+            let preferred_device = audio_settings.preferred_device_id.clone().map(korangar_audio::DeviceId::new);
             #[cfg(feature = "debug")]
             match &preferred_device {
                 Some(id) => print_debug!("preferred audio device: {}", id.as_str().magenta()),
@@ -873,7 +867,12 @@ impl Client {
 
             map_collision_data: Some(Arc::new(map.extract_collision_data())),
             #[cfg(not(feature = "debug"))]
-            sim_thread: korangar_simulation::SimThreadHandle::spawn(60, ragnarok_packets::handler::NoPacketCallback, shared_game_state, shared_lobby_state),
+            sim_thread: korangar_simulation::SimThreadHandle::spawn(
+                60,
+                ragnarok_packets::handler::NoPacketCallback,
+                shared_game_state,
+                shared_lobby_state,
+            ),
             #[cfg(feature = "debug")]
             sim_thread: korangar_simulation::SimThreadHandle::spawn(60, packet_history_callback, shared_game_state, shared_lobby_state),
             generations: SharedStateGenerations::new(),
@@ -935,9 +934,16 @@ impl Client {
 
         let mut snapshot = self.consume_shared_state();
 
-        self.sync_entities(&snapshot.entity_states, snapshot.entity_states_generation, snapshot.ready, client_tick, delta_time);
+        self.sync_entities(
+            &snapshot.entity_states,
+            snapshot.entity_states_generation,
+            snapshot.ready,
+            client_tick,
+            delta_time,
+        );
 
-        // Take fields needed later in render_frame before passing snapshot to apply_persistent_state.
+        // Take fields needed later in render_frame before passing snapshot to
+        // apply_persistent_state.
         #[cfg(feature = "debug")]
         let sim_entity_states = snapshot.entity_states.clone();
         #[cfg(not(feature = "debug"))]
@@ -950,12 +956,14 @@ impl Client {
         if let PickerTarget::Entity(entity_id) = input_report.mouse_target
             && let Some(entity) = self
                 .client_state
-                .follow_mut(client_state()).entities
+                .follow_mut(client_state())
+                .entities
                 .iter_mut()
                 .find(|entity| entity.get_entity_id() == entity_id)
             && entity.are_details_unavailable()
         {
-            self.sim_thread.send(korangar_simulation::SimThreadCommand::EntityDetails(entity_id));
+            self.sim_thread
+                .send(korangar_simulation::SimThreadCommand::EntityDetails(entity_id));
             entity.set_details_requested();
         }
 
@@ -1112,10 +1120,8 @@ impl Client {
                     } else {
                         &self.start_camera
                     };
-                    self.debug_camera.set_from_camera(
-                        source_camera.camera_position(),
-                        source_camera.view_direction(),
-                    );
+                    self.debug_camera
+                        .set_from_camera(source_camera.camera_position(), source_camera.view_direction());
                 }
                 self.debug_camera.generate_view_projection(window_size);
             }
@@ -1139,7 +1145,8 @@ impl Client {
                 // Camera reads entity position. The sim thread has already
                 // updated it (or it stays at last known position during loads).
                 if let Some(player_entity) = self.client_state.try_follow(this_entity()) {
-                    self.player_camera.set_smoothed_focus_point(player_entity.get_common().world_position);
+                    self.player_camera
+                        .set_smoothed_focus_point(player_entity.get_common().world_position);
                 }
             }
 
@@ -1324,7 +1331,6 @@ impl Client {
                         model_batches,
                         &self.tile_texture_set,
                     );
-
 
                     #[cfg_attr(feature = "debug", korangar_debug::debug_condition(render_options.show_ground_items))]
                     map.render_ground_items(
@@ -1526,7 +1532,10 @@ impl Client {
 
                     let is_interface_hovered = interface_frame.is_interface_hovered();
 
-                    let is_skill_targeting = self.client_state.follow(client_state()).buffered_action
+                    let is_skill_targeting = self
+                        .client_state
+                        .follow(client_state())
+                        .buffered_action
                         .is_some_and(|ba| ba.is_skill_targeting());
 
                     let cursor_state = match input_report.mouse_target {
@@ -1536,14 +1545,16 @@ impl Client {
                         PickerTarget::Entity(entity_id) if !is_interface_hovered => {
                             if self
                                 .client_state
-                                .follow(client_state()).ground_items
+                                .follow(client_state())
+                                .ground_items
                                 .iter()
                                 .any(|item| item.get_entity_id() == entity_id)
                             {
                                 MouseCursorState::HoverItem
                             } else {
                                 self.client_state
-                                    .follow(client_state()).entities
+                                    .follow(client_state())
+                                    .entities
                                     .iter()
                                     .find(|entity| entity.get_entity_id() == entity_id)
                                     .map(|entity| match entity.get_entity_type() {
@@ -1579,14 +1590,16 @@ impl Client {
                                     PickerTarget::Entity(entity_id) => {
                                         let is_ground_item = self
                                             .client_state
-                                            .follow(client_state()).ground_items
+                                            .follow(client_state())
+                                            .ground_items
                                             .iter()
                                             .any(|item| item.get_entity_id() == entity_id);
 
                                         if is_ground_item {
                                             self.input_event_buffer.push(InputEvent::Game(GameEvent::PickUpItem { entity_id }))
                                         } else {
-                                            self.input_event_buffer.push(InputEvent::Game(GameEvent::PlayerInteract { entity_id }))
+                                            self.input_event_buffer
+                                                .push(InputEvent::Game(GameEvent::PlayerInteract { entity_id }))
                                         }
                                     }
                                     PickerTarget::Tile { x, y } => {
@@ -1594,12 +1607,13 @@ impl Client {
 
                                         interface_frame.set_mouse_mode(MouseInputMode::Walk { destination });
 
-                                        self.input_event_buffer.push(InputEvent::Game(GameEvent::PlayerMove { destination }));
+                                        self.input_event_buffer
+                                            .push(InputEvent::Game(GameEvent::PlayerMove { destination }));
                                     }
                                     #[cfg(feature = "debug")]
-                                    PickerTarget::Marker(marker_identifier) => {
-                                        self.input_event_buffer.push(InputEvent::Ui(UiEvent::OpenMarkerDetails { marker_identifier }))
-                                    }
+                                    PickerTarget::Marker(marker_identifier) => self
+                                        .input_event_buffer
+                                        .push(InputEvent::Ui(UiEvent::OpenMarkerDetails { marker_identifier })),
                                 }
                             } else if mouse_button == MouseButton::Right && currently_playing {
                                 #[cfg_attr(feature = "debug", korangar_debug::debug_condition(!render_options.use_debug_camera))]
@@ -1618,7 +1632,8 @@ impl Client {
 
                         if last_destination != destination {
                             interface_frame.set_mouse_mode(MouseInputMode::Walk { destination });
-                            self.input_event_buffer.push(InputEvent::Game(GameEvent::PlayerMove { destination }));
+                            self.input_event_buffer
+                                .push(InputEvent::Game(GameEvent::PlayerMove { destination }));
                         }
                     }
 
@@ -1631,7 +1646,8 @@ impl Client {
                             interface_frame.scroll(&self.client_state, delta);
                         } else {
                             #[cfg_attr(feature = "debug", korangar_debug::debug_condition(!render_options.use_debug_camera))]
-                            self.input_event_buffer.push(InputEvent::Camera(CameraEvent::Zoom { zoom_factor: delta }));
+                            self.input_event_buffer
+                                .push(InputEvent::Camera(CameraEvent::Zoom { zoom_factor: delta }));
                         }
                     }
 
@@ -1653,7 +1669,8 @@ impl Client {
                 if let Some(target_id) = buffered_target
                     && let Some(entity) = self
                         .client_state
-                        .follow(client_state()).entities
+                        .follow(client_state())
+                        .entities
                         .iter()
                         .find(|entity| entity.get_entity_id() == target_id)
                 {
@@ -1680,7 +1697,8 @@ impl Client {
                         if !interface_frame.is_interface_hovered() && is_mouse_mode_default {
                             if let Some(entity) = self
                                 .client_state
-                                .follow(client_state()).entities
+                                .follow(client_state())
+                                .entities
                                 .iter()
                                 .find(|entity| entity.get_entity_id() == entity_id)
                             {
@@ -1702,7 +1720,8 @@ impl Client {
                                 }
                             } else if let Some(item) = self
                                 .client_state
-                                .follow(client_state()).ground_items
+                                .follow(client_state())
+                                .ground_items
                                 .iter()
                                 .find(|item| item.get_entity_id() == entity_id)
                             {
@@ -1900,8 +1919,6 @@ impl Client {
         self.point_light_instructions.clear();
     }
 
-
-
     fn handle_camera_action(&mut self, event: CameraEvent, _delta_time: f64) {
         match event {
             CameraEvent::Zoom { zoom_factor } => self.player_camera.soft_zoom(zoom_factor),
@@ -1926,14 +1943,20 @@ impl Client {
         }
     }
 
-    fn process_input_event(&mut self, event: InputEvent, event_loop: &ActiveEventLoop, client_tick: ClientTick, _input_report: &InputReport, delta_time: f64) {
-            match event {
-                InputEvent::Camera(e) => self.handle_camera_action(e, delta_time),
-                InputEvent::Ui(e) => self.handle_ui_action(e, client_tick),
-                InputEvent::Game(e) => self.handle_game_action(e, client_tick, event_loop),
-            }
+    fn process_input_event(
+        &mut self,
+        event: InputEvent,
+        event_loop: &ActiveEventLoop,
+        client_tick: ClientTick,
+        _input_report: &InputReport,
+        delta_time: f64,
+    ) {
+        match event {
+            InputEvent::Camera(e) => self.handle_camera_action(e, delta_time),
+            InputEvent::Ui(e) => self.handle_ui_action(e, client_tick),
+            InputEvent::Game(e) => self.handle_game_action(e, client_tick, event_loop),
+        }
     }
-
 }
 
 impl ApplicationHandler for Client {
@@ -2000,7 +2023,6 @@ impl ApplicationHandler for Client {
                     self.graphics_engine.get_supported_msaa(),
                     self.graphics_engine.get_present_mode_info(),
                 );
-
 
             window.set_visible(true);
         }
@@ -2118,5 +2140,3 @@ impl ApplicationHandler for Client {
         }
     }
 }
-
-

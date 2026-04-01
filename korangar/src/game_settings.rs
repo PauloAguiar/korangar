@@ -75,11 +75,7 @@ impl Client {
             // Find the previously selected device in the new list.
             let new_selected = current_device_id
                 .as_ref()
-                .and_then(|id| {
-                    device_options.iter()
-                        .find(|d| d.device_id.as_ref() == Some(id))
-                        .map(|d| d.index)
-                })
+                .and_then(|id| device_options.iter().find(|d| d.device_id.as_ref() == Some(id)).map(|d| d.index))
                 .unwrap_or(OutputDeviceOptionId(0));
 
             let audio_settings = self.client_state.follow_mut(client_state().audio_settings());
@@ -97,7 +93,8 @@ impl Client {
             self.active_audio_settings.selected_output_device = selected_device;
             let audio_settings = self.client_state.follow(client_state().audio_settings());
             let new_device_id = audio_settings.selected_device_id().cloned();
-            self.audio_engine.set_output_device(new_device_id.as_ref().map(|id| korangar_audio::DeviceId::new(id.clone())));
+            self.audio_engine
+                .set_output_device(new_device_id.as_ref().map(|id| korangar_audio::DeviceId::new(id.clone())));
             let audio_settings = self.client_state.follow_mut(client_state().audio_settings());
             audio_settings.preferred_device_id = new_device_id;
             audio_settings.save();

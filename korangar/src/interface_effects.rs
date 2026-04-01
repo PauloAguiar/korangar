@@ -2,7 +2,6 @@ use super::*;
 
 impl Client {
     pub(crate) fn process_interface_effects(&mut self) {
-
         let effects = std::mem::take(&mut self.interface_effects);
 
         for effect in effects {
@@ -48,9 +47,7 @@ impl Client {
                     ));
                 }
                 InterfaceEffect::OpenHotbarWindow => {
-                    self.interface.open_window(HotbarWindow::new(
-                        client_state().hotbar().slots(),
-                    ));
+                    self.interface.open_window(HotbarWindow::new(client_state().hotbar().slots()));
                 }
                 InterfaceEffect::OpenRespawnWindow => {
                     self.interface.open_window(RespawnWindow);

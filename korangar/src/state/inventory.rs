@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use korangar_interface::element::StateElement;
-use korangar_simulation::{InventoryItem, InventoryItemDetails, NoMetadata};
-use korangar_simulation::{EquipPosition, InventoryIndex, ItemId};
+use korangar_simulation::{EquipPosition, InventoryIndex, InventoryItem, InventoryItemDetails, ItemId, NoMetadata};
 use rust_state::RustState;
 
 use crate::graphics::Texture;
@@ -27,10 +26,8 @@ impl Inventory {
     pub fn add_item(&mut self, async_loader: &AsyncLoader, item: InventoryItem<NoMetadata>) {
         if let Some(found_item) = self.items.iter_mut().find(|inventory_item| inventory_item.index == item.index) {
             // Stack regular items by adding amounts.
-            if let (
-                InventoryItemDetails::Regular { amount, .. },
-                InventoryItemDetails::Regular { amount: added_amount, .. },
-            ) = (&mut found_item.details, &item.details)
+            if let (InventoryItemDetails::Regular { amount, .. }, InventoryItemDetails::Regular { amount: added_amount, .. }) =
+                (&mut found_item.details, &item.details)
             {
                 *amount += added_amount;
             } else {

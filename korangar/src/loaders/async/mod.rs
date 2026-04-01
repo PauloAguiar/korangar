@@ -1,17 +1,16 @@
 use std::cmp::PartialEq;
+#[cfg(feature = "debug")]
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "debug")]
 use std::time::Instant;
 
-#[cfg(feature = "debug")]
-use std::collections::VecDeque;
 use hashbrown::HashMap;
 #[cfg(feature = "debug")]
 use korangar_debug::logging::print_debug;
 #[cfg(feature = "debug")]
 use korangar_debug::profiling::Profiler;
-use korangar_simulation::{InventoryItem, NoMetadata, ShopItem};
-use korangar_simulation::{ClientTick, EntityId, ItemId, JobId, SkillId, TilePosition};
+use korangar_simulation::{ClientTick, EntityId, InventoryItem, ItemId, JobId, NoMetadata, ShopItem, SkillId, TilePosition};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::graphics::Texture;
@@ -128,9 +127,9 @@ impl AsyncLoader {
         }
     }
 
-
     /// Get a snapshot of all load events for the debug overlay.
-    /// Returns (start_time_secs, duration_ms, category, resource, success, completed).
+    /// Returns (start_time_secs, duration_ms, category, resource, success,
+    /// completed).
     #[cfg(feature = "debug")]
     pub fn load_events_snapshot(&self) -> Vec<(f64, f64, String, String, bool, bool)> {
         let events = self.load_events.lock().unwrap();
@@ -144,7 +143,14 @@ impl AsyncLoader {
                 } else {
                     e.start_time.elapsed().as_secs_f64() * 1000.0
                 };
-                (start_secs, duration, e.category.clone(), e.resource.clone(), e.success, e.completed)
+                (
+                    start_secs,
+                    duration,
+                    e.category.clone(),
+                    e.resource.clone(),
+                    e.success,
+                    e.completed,
+                )
             })
             .collect()
     }
@@ -171,15 +177,16 @@ impl AsyncLoader {
                     #[cfg(feature = "debug")]
                     &_first_part,
                     move || {
-                    #[cfg(feature = "debug")]
-                    let _load_measurement = Profiler::start_measurement("animation data load");
+                        #[cfg(feature = "debug")]
+                        let _load_measurement = Profiler::start_measurement("animation data load");
 
-                    let animation_data = match animation_loader.get(&entity_part_files) {
-                        Some(animation_data) => animation_data,
-                        None => animation_loader.load(&sprite_loader, &action_loader, entity_type, &entity_part_files)?,
-                    };
-                    Ok(LoadableResource::AnimationData(animation_data))
-                });
+                        let animation_data = match animation_loader.get(&entity_part_files) {
+                            Some(animation_data) => animation_data,
+                            None => animation_loader.load(&sprite_loader, &action_loader, entity_type, &entity_part_files)?,
+                        };
+                        Ok(LoadableResource::AnimationData(animation_data))
+                    },
+                );
 
                 None
             }
@@ -204,15 +211,16 @@ impl AsyncLoader {
                     #[cfg(feature = "debug")]
                     &debug_resource,
                     move || {
-                    #[cfg(feature = "debug")]
-                    let _load_measurement = Profiler::start_measurement("skill sprite load");
+                        #[cfg(feature = "debug")]
+                        let _load_measurement = Profiler::start_measurement("skill sprite load");
 
-                    let sprite = match sprite_loader.get(&sprite_path) {
-                        Some(sprite) => sprite,
-                        None => sprite_loader.load(&sprite_path)?,
-                    };
-                    Ok(LoadableResource::SkillSprite { sprite })
-                });
+                        let sprite = match sprite_loader.get(&sprite_path) {
+                            Some(sprite) => sprite,
+                            None => sprite_loader.load(&sprite_path)?,
+                        };
+                        Ok(LoadableResource::SkillSprite { sprite })
+                    },
+                );
 
                 None
             }
@@ -237,15 +245,16 @@ impl AsyncLoader {
                     #[cfg(feature = "debug")]
                     &debug_resource,
                     move || {
-                    #[cfg(feature = "debug")]
-                    let _load_measurement = Profiler::start_measurement("skill actions load");
+                        #[cfg(feature = "debug")]
+                        let _load_measurement = Profiler::start_measurement("skill actions load");
 
-                    let actions = match action_loader.get(&actions_path) {
-                        Some(actions) => actions,
-                        None => action_loader.load(&actions_path)?,
-                    };
-                    Ok(LoadableResource::SkillActions { actions })
-                });
+                        let actions = match action_loader.get(&actions_path) {
+                            Some(actions) => actions,
+                            None => action_loader.load(&actions_path)?,
+                        };
+                        Ok(LoadableResource::SkillActions { actions })
+                    },
+                );
 
                 None
             }
@@ -269,15 +278,16 @@ impl AsyncLoader {
                     #[cfg(feature = "debug")]
                     &debug_resource,
                     move || {
-                    #[cfg(feature = "debug")]
-                    let _load_measurement = Profiler::start_measurement("item sprite load");
+                        #[cfg(feature = "debug")]
+                        let _load_measurement = Profiler::start_measurement("item sprite load");
 
-                    let texture = match texture_loader.get(&path, image_type) {
-                        None => texture_loader.load(&path, image_type)?,
-                        Some(texture) => texture,
-                    };
-                    Ok(LoadableResource::ItemSprite { texture })
-                });
+                        let texture = match texture_loader.get(&path, image_type) {
+                            None => texture_loader.load(&path, image_type)?,
+                            Some(texture) => texture,
+                        };
+                        Ok(LoadableResource::ItemSprite { texture })
+                    },
+                );
 
                 None
             }
@@ -328,7 +338,9 @@ impl AsyncLoader {
 
     pub fn request_learnable_skill_load(&self, job_id: JobId, skill_id: SkillId, client_tick: ClientTick) -> Option<LearnableSkill> {
         let skill_information = self.library.try_get::<SkillListInformation>(skill_id)?;
-        let skill_requirements = self.library.try_get::<SkillListRequirements>(SkillListKey::with_job(job_id, skill_id))?;
+        let skill_requirements = self
+            .library
+            .try_get::<SkillListRequirements>(SkillListKey::with_job(job_id, skill_id))?;
 
         let path = format!("아이템\\{}", skill_information.file_name);
         let sprite = self.request_skill_sprite_load(skill_id, &path);
@@ -391,14 +403,10 @@ impl AsyncLoader {
             .iter()
             .map(|tab| {
                 let name = tab.name.clone();
-                let skills = HashMap::from_iter(
-                    tab.skills
-                        .iter()
-                        .filter_map(|(slot, skill_id)| {
-                            self.request_learnable_skill_load(job_id, *skill_id, client_tick)
-                                .map(|skill| (*slot, skill))
-                        }),
-                );
+                let skills = HashMap::from_iter(tab.skills.iter().filter_map(|(slot, skill_id)| {
+                    self.request_learnable_skill_load(job_id, *skill_id, client_tick)
+                        .map(|skill| (*slot, skill))
+                }));
 
                 SkillTabLayout { name, skills }
             })

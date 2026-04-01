@@ -4,9 +4,9 @@ use ragnarok_packets::{Direction, EntityId};
 
 use crate::entity_state::SimEntityState;
 use crate::network_command::NetworkCommand;
-use crate::simulation_state::SimulationState;
 use crate::sim_event::SimEvent;
 use crate::sim_thread::BufferedAction;
+use crate::simulation_state::SimulationState;
 
 impl SimulationState {
     /// Find a mutable reference to any entity by ID, checking both the
@@ -20,10 +20,10 @@ impl SimulationState {
         self.entities.iter_mut().find(|e| e.entity_id == id)
     }
 
-    /// Reset all map-specific state. Called on logout, disconnect, and map change.
-    /// The player entity is preserved across map changes (ChangeMap) since the
-    /// server re-announces it via AddEntity; it is only cleared on full
-    /// logout/disconnect when the session ends.
+    /// Reset all map-specific state. Called on logout, disconnect, and map
+    /// change. The player entity is preserved across map changes
+    /// (ChangeMap) since the server re-announces it via AddEntity; it is
+    /// only cleared on full logout/disconnect when the session ends.
     fn clear_map_state(&mut self, clear_player: bool) {
         if clear_player {
             self.player = None;
@@ -63,8 +63,7 @@ impl SimulationState {
                 return;
             }
             // Expected during char->map transition. No UI effect needed.
-            NetworkEvent::CharacterServerDisconnected { .. }
-            | NetworkEvent::LoginServerDisconnected { .. } => {
+            NetworkEvent::CharacterServerDisconnected { .. } | NetworkEvent::LoginServerDisconnected { .. } => {
                 return;
             }
             NetworkEvent::ChangeMap { map_name, position } => {
@@ -77,9 +76,7 @@ impl SimulationState {
                     player.idle = true;
                 }
                 self.clear_map_state(false);
-                self.frame_output.lock().unwrap().pending_map_change = Some(
-                    crate::shared_state::PendingMapChange { map_name, position },
-                );
+                self.frame_output.lock().unwrap().pending_map_change = Some(crate::shared_state::PendingMapChange { map_name, position });
                 return;
             }
             _ => {}
@@ -128,7 +125,10 @@ impl SimulationState {
             NetworkEvent::UpdateEquippedPosition { index, equipped_position } => {
                 let mut state = self.shared_state.write().unwrap();
                 if let Some(item) = state.inventory.iter_mut().find(|i| i.index == *index) {
-                    if let korangar_networking::InventoryItemDetails::Equippable { equipped_position: pos, .. } = &mut item.details {
+                    if let korangar_networking::InventoryItemDetails::Equippable {
+                        equipped_position: pos, ..
+                    } = &mut item.details
+                    {
                         *pos = *equipped_position;
                     }
                 }
@@ -147,7 +147,12 @@ impl SimulationState {
                 }
                 return;
             }
-            NetworkEvent::ItemSkill { skill_id, skill_type, skill_level, .. } => {
+            NetworkEvent::ItemSkill {
+                skill_id,
+                skill_type,
+                skill_level,
+                ..
+            } => {
                 if *skill_type != ragnarok_packets::SkillType::Passive {
                     // Item-triggered skill: cast immediately on self.
                     if let Some(player) = self.player.as_ref() {
@@ -174,19 +179,21 @@ impl SimulationState {
             }
             NetworkEvent::FriendRemoved { account_id, character_id } => {
                 let mut state = self.shared_state.write().unwrap();
-                state.friend_list.retain(|f| {
-                    !(f.account_id == *account_id && f.character_id == *character_id)
-                });
+                state
+                    .friend_list
+                    .retain(|f| !(f.account_id == *account_id && f.character_id == *character_id));
                 state.friend_list_generation += 1;
                 return;
             }
             NetworkEvent::ChatMessage { text, color } => {
-                self.shared_state.write().unwrap().chat_messages.push(
-                    crate::shared_state::ChatMessage {
+                self.shared_state
+                    .write()
+                    .unwrap()
+                    .chat_messages
+                    .push(crate::shared_state::ChatMessage {
                         text: text.clone(),
                         color: *color,
-                    }
-                );
+                    });
                 return;
             }
             NetworkEvent::InitialStats {
@@ -267,11 +274,22 @@ impl SimulationState {
                 state.skill_tree_generation += 1;
                 return;
             }
-            NetworkEvent::StatusChange { index, entity_id, active, duration_ms, remaining_ms, values } => {
+            NetworkEvent::StatusChange {
+                index,
+                entity_id,
+                active,
+                duration_ms,
+                remaining_ms,
+                values,
+            } => {
                 let mut state = self.shared_state.write().unwrap();
                 if *active {
                     // Add or update the status effect.
-                    if let Some(existing) = state.status_effects.iter_mut().find(|e| e.index == *index && e.entity_id == *entity_id) {
+                    if let Some(existing) = state
+                        .status_effects
+                        .iter_mut()
+                        .find(|e| e.index == *index && e.entity_id == *entity_id)
+                    {
                         existing.duration_ms = *duration_ms;
                         existing.remaining_ms = *remaining_ms;
                         existing.values = *values;
@@ -336,7 +354,10 @@ impl SimulationState {
                 state.dialog.has_close_button = false;
                 state.dialog.choices.clear();
                 state.dialog_generation += 1;
-                self.frame_output.lock().unwrap().interface_effects
+                self.frame_output
+                    .lock()
+                    .unwrap()
+                    .interface_effects
                     .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
                 return;
             }
@@ -345,7 +366,10 @@ impl SimulationState {
                 state.dialog.npc_id = Some(npc_id);
                 state.dialog.has_next_button = true;
                 state.dialog_generation += 1;
-                self.frame_output.lock().unwrap().interface_effects
+                self.frame_output
+                    .lock()
+                    .unwrap()
+                    .interface_effects
                     .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
                 return;
             }
@@ -354,7 +378,10 @@ impl SimulationState {
                 state.dialog.npc_id = Some(npc_id);
                 state.dialog.has_close_button = true;
                 state.dialog_generation += 1;
-                self.frame_output.lock().unwrap().interface_effects
+                self.frame_output
+                    .lock()
+                    .unwrap()
+                    .interface_effects
                     .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
                 return;
             }
@@ -363,7 +390,10 @@ impl SimulationState {
                 state.dialog.npc_id = Some(npc_id);
                 state.dialog.choices = choices;
                 state.dialog_generation += 1;
-                self.frame_output.lock().unwrap().interface_effects
+                self.frame_output
+                    .lock()
+                    .unwrap()
+                    .interface_effects
                     .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
                 return;
             }
@@ -372,18 +402,25 @@ impl SimulationState {
                 state.shop = crate::shared_state::SharedShopState::Buying { items };
                 state.shop_generation += 1;
                 let mut frame = self.frame_output.lock().unwrap();
-                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                    crate::shared_state::SimWindowClass::Dialog,
-                ));
+                frame
+                    .interface_effects
+                    .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                        crate::shared_state::SimWindowClass::Dialog,
+                    ));
                 frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::OpenBuyWindow);
-                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::OpenBuyCartWindow);
+                frame
+                    .interface_effects
+                    .push(crate::shared_state::SimInterfaceEffect::OpenBuyCartWindow);
                 return;
             }
             NetworkEvent::AskBuyOrSell { shop_id } => {
                 let mut state = self.shared_state.write().unwrap();
                 state.shop = crate::shared_state::SharedShopState::AskBuyOrSell { shop_id };
                 state.shop_generation += 1;
-                self.frame_output.lock().unwrap().interface_effects
+                self.frame_output
+                    .lock()
+                    .unwrap()
+                    .interface_effects
                     .push(crate::shared_state::SimInterfaceEffect::OpenBuyOrSellWindow(shop_id));
                 return;
             }
@@ -396,16 +433,25 @@ impl SimulationState {
                         state.shop_generation += 1;
                         net.send(NetworkCommand::CloseShop);
                         let mut frame = self.frame_output.lock().unwrap();
-                        frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                            crate::shared_state::SimWindowClass::Buy,
-                        ));
-                        frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                            crate::shared_state::SimWindowClass::BuyCart,
-                        ));
+                        frame
+                            .interface_effects
+                            .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                                crate::shared_state::SimWindowClass::Buy,
+                            ));
+                        frame
+                            .interface_effects
+                            .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                                crate::shared_state::SimWindowClass::BuyCart,
+                            ));
                     }
                     BuyShopItemsResult::Error => {
-                        self.frame_output.lock().unwrap().interface_effects
-                            .push(crate::shared_state::SimInterfaceEffect::ShowError("Failed to buy items".to_owned()));
+                        self.frame_output
+                            .lock()
+                            .unwrap()
+                            .interface_effects
+                            .push(crate::shared_state::SimInterfaceEffect::ShowError(
+                                "Failed to buy items".to_owned(),
+                            ));
                     }
                 }
                 return;
@@ -415,11 +461,17 @@ impl SimulationState {
                 state.shop = crate::shared_state::SharedShopState::Selling { items };
                 state.shop_generation += 1;
                 let mut frame = self.frame_output.lock().unwrap();
-                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                    crate::shared_state::SimWindowClass::Dialog,
-                ));
-                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::OpenSellWindow);
-                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::OpenSellCartWindow);
+                frame
+                    .interface_effects
+                    .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                        crate::shared_state::SimWindowClass::Dialog,
+                    ));
+                frame
+                    .interface_effects
+                    .push(crate::shared_state::SimInterfaceEffect::OpenSellWindow);
+                frame
+                    .interface_effects
+                    .push(crate::shared_state::SimInterfaceEffect::OpenSellCartWindow);
                 return;
             }
             NetworkEvent::SellingCompleted { result } => {
@@ -431,16 +483,25 @@ impl SimulationState {
                         state.shop_generation += 1;
                         net.send(NetworkCommand::CloseShop);
                         let mut frame = self.frame_output.lock().unwrap();
-                        frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                            crate::shared_state::SimWindowClass::Sell,
-                        ));
-                        frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                            crate::shared_state::SimWindowClass::SellCart,
-                        ));
+                        frame
+                            .interface_effects
+                            .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                                crate::shared_state::SimWindowClass::Sell,
+                            ));
+                        frame
+                            .interface_effects
+                            .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
+                                crate::shared_state::SimWindowClass::SellCart,
+                            ));
                     }
                     SellItemsResult::Error => {
-                        self.frame_output.lock().unwrap().interface_effects
-                            .push(crate::shared_state::SimInterfaceEffect::ShowError("Failed to sell items".to_owned()));
+                        self.frame_output
+                            .lock()
+                            .unwrap()
+                            .interface_effects
+                            .push(crate::shared_state::SimInterfaceEffect::ShowError(
+                                "Failed to sell items".to_owned(),
+                            ));
                     }
                 }
                 return;
@@ -458,8 +519,16 @@ impl SimulationState {
                 self.frame_output.lock().unwrap().pending_friend_request = Some(requestee);
                 return;
             }
-            NetworkEvent::ItemObtained { item_id, quantity, is_identified } => {
-                sim_events.push(SimEvent::ItemObtained { item_id, quantity, is_identified });
+            NetworkEvent::ItemObtained {
+                item_id,
+                quantity,
+                is_identified,
+            } => {
+                sim_events.push(SimEvent::ItemObtained {
+                    item_id,
+                    quantity,
+                    is_identified,
+                });
                 return;
             }
             NetworkEvent::HealEffect { entity_id, heal_amount } => {
@@ -478,8 +547,16 @@ impl SimulationState {
                 sim_events.push(SimEvent::RemoveQuestEffect { entity_id });
                 return;
             }
-            NetworkEvent::AddSkillUnit { entity_id, unit_id, position } => {
-                sim_events.push(SimEvent::AddSkillUnit { entity_id, unit_id, position });
+            NetworkEvent::AddSkillUnit {
+                entity_id,
+                unit_id,
+                position,
+            } => {
+                sim_events.push(SimEvent::AddSkillUnit {
+                    entity_id,
+                    unit_id,
+                    position,
+                });
                 return;
             }
             NetworkEvent::RemoveSkillUnit { entity_id } => {
@@ -498,7 +575,10 @@ impl SimulationState {
                     crate::entity_state::DisappearanceState::Vanished
                 };
                 self.entities.retain(|e| e.entity_id != entity_id);
-                sim_events.push(SimEvent::EntityDisappearing { entity_id, reason: disappearance });
+                sim_events.push(SimEvent::EntityDisappearing {
+                    entity_id,
+                    reason: disappearance,
+                });
                 let targets_removed = self.buffered_action.as_ref().is_some_and(|a| match a {
                     BufferedAction::AttackEntity { entity_id: id } => *id == entity_id,
                     BufferedAction::PickUpItem { entity_id: id } => *id == entity_id,
@@ -521,7 +601,11 @@ impl SimulationState {
                 }
                 return;
             }
-            NetworkEvent::UpdateEntityHealth { entity_id, health_points, maximum_health_points } => {
+            NetworkEvent::UpdateEntityHealth {
+                entity_id,
+                health_points,
+                maximum_health_points,
+            } => {
                 if let Some(entity) = self.find_entity_mut(entity_id) {
                     entity.health_points = health_points as i64;
                     entity.maximum_health_points = maximum_health_points as i64;
@@ -530,13 +614,30 @@ impl SimulationState {
             }
             NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
                 if let Some(item_pos) = self.ground_items.iter().find(|i| i.entity_id == item_entity_id).map(|i| i.position) {
-                    sim_events.push(SimEvent::EntityPickingUpItem { entity_id, item_position: item_pos });
+                    sim_events.push(SimEvent::EntityPickingUpItem {
+                        entity_id,
+                        item_position: item_pos,
+                    });
                 }
                 return;
             }
-            NetworkEvent::AddGroundItem { entity_id, item_id, is_identified, quantity, position, x_offset, y_offset } => {
+            NetworkEvent::AddGroundItem {
+                entity_id,
+                item_id,
+                is_identified,
+                quantity,
+                position,
+                x_offset,
+                y_offset,
+            } => {
                 self.ground_items.push(crate::shared_state::SharedGroundItem {
-                    entity_id, item_id, is_identified, quantity, position, x_offset, y_offset,
+                    entity_id,
+                    item_id,
+                    is_identified,
+                    quantity,
+                    position,
+                    x_offset,
+                    y_offset,
                 });
                 return;
             }
@@ -549,12 +650,24 @@ impl SimulationState {
                 }
                 return;
             }
-            NetworkEvent::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical } => {
+            NetworkEvent::DamageEffect {
+                source_entity_id,
+                destination_entity_id,
+                damage_amount,
+                attack_duration,
+                is_critical,
+            } => {
                 if let Some(entity) = self.find_entity_mut(destination_entity_id) {
                     entity.movement = None;
                     entity.idle = true;
                 }
-                sim_events.push(SimEvent::DamageEffect { source_entity_id, destination_entity_id, damage_amount, attack_duration, is_critical });
+                sim_events.push(SimEvent::DamageEffect {
+                    source_entity_id,
+                    destination_entity_id,
+                    damage_amount,
+                    attack_duration,
+                    is_critical,
+                });
                 return;
             }
             NetworkEvent::ChangeJob { account_id, job_id } => {
@@ -570,7 +683,10 @@ impl SimulationState {
                 if let Some(entity) = self.find_entity_mut(entity_id) {
                     entity.head = hair_id as u16;
                 }
-                sim_events.push(SimEvent::EntityHairChanged { entity_id, hair_id: hair_id as u16 });
+                sim_events.push(SimEvent::EntityHairChanged {
+                    entity_id,
+                    hair_id: hair_id as u16,
+                });
                 return;
             }
             NetworkEvent::ResurrectPlayer { entity_id: _ } => {
@@ -633,8 +749,7 @@ impl SimulationState {
                         }
                     } else {
                         // New NPC/monster entity.
-                        let world_pos = cd.get_world_position(tile_pos)
-                            .unwrap_or(Point3::new(0.0, 0.0, 0.0));
+                        let world_pos = cd.get_world_position(tile_pos).unwrap_or(Point3::new(0.0, 0.0, 0.0));
                         let mut new_entity = SimEntityState {
                             entity_id: entity_data.entity_id,
                             position: world_pos,
@@ -663,9 +778,17 @@ impl SimulationState {
                         self.entities.push(new_entity);
                     }
                 }
-                NetworkEvent::EntityMove { entity_id, origin, destination, starting_timestamp } => {
+                NetworkEvent::EntityMove {
+                    entity_id,
+                    origin,
+                    destination,
+                    starting_timestamp,
+                } => {
                     // Check player first, then entities.
-                    let entity = self.player.as_mut().filter(|p| p.entity_id == entity_id)
+                    let entity = self
+                        .player
+                        .as_mut()
+                        .filter(|p| p.entity_id == entity_id)
                         .or_else(|| self.entities.iter_mut().find(|e| e.entity_id == entity_id));
                     if let Some(entity) = entity {
                         entity.move_from_to(
@@ -677,7 +800,11 @@ impl SimulationState {
                         );
                     }
                 }
-                NetworkEvent::PlayerMove { origin, destination, starting_timestamp } => {
+                NetworkEvent::PlayerMove {
+                    origin,
+                    destination,
+                    starting_timestamp,
+                } => {
                     if let Some(player) = self.player.as_mut() {
                         player.move_from_to(
                             cd.as_ref(),
@@ -688,17 +815,25 @@ impl SimulationState {
                         );
                     }
                 }
-                NetworkEvent::AttackFailed { target_entity_id, target_position, player_position, attack_range } => {
-                    if let Some(path) = self.path_finder.find_walkable_path_in_range(
-                        cd.as_ref(), player_position, target_position, attack_range,
-                    ) {
+                NetworkEvent::AttackFailed {
+                    target_entity_id,
+                    target_position,
+                    player_position,
+                    attack_range,
+                } => {
+                    if let Some(path) =
+                        self.path_finder
+                            .find_walkable_path_in_range(cd.as_ref(), player_position, target_position, attack_range)
+                    {
                         if let Some(nearest_tile) = path.last() {
                             net.send(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
                                 x: nearest_tile.x,
                                 y: nearest_tile.y,
                                 direction: ragnarok_packets::Direction::North,
                             }));
-                            self.buffered_action = Some(BufferedAction::AttackEntity { entity_id: target_entity_id });
+                            self.buffered_action = Some(BufferedAction::AttackEntity {
+                                entity_id: target_entity_id,
+                            });
                         }
                     }
                 }

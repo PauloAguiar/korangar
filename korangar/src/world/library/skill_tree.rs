@@ -1,6 +1,6 @@
 use hashbrown::HashMap;
-use mlua::Lua;
 use korangar_simulation::{JobId, SkillId};
+use mlua::Lua;
 
 use super::{HashMapExt, Library, Table, fix_encoding};
 use crate::loaders::GameFileLoader;

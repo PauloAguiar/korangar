@@ -1,7 +1,6 @@
+use bytemuck::cast_slice;
 #[cfg(feature = "debug")]
 use korangar_debug::logging::{Colorize, print_debug};
-
-use bytemuck::cast_slice;
 use resampler::{Attenuation, Latency, ResamplerFir, SampleRate};
 
 use super::resources::Resources;
@@ -97,13 +96,12 @@ impl Renderer {
         if self.resampler.is_some() {
             print_debug!(
                 "[{}] resampling {}Hz -> {}Hz",
-                "audio".magenta(), MIXER_SAMPLE_RATE, device_sample_rate
+                "audio".magenta(),
+                MIXER_SAMPLE_RATE,
+                device_sample_rate
             );
         } else {
-            print_debug!(
-                "[{}] no resampling needed ({}Hz)",
-                "audio".magenta(), MIXER_SAMPLE_RATE
-            );
+            print_debug!("[{}] no resampling needed ({}Hz)", "audio".magenta(), MIXER_SAMPLE_RATE);
         }
     }
 
@@ -124,7 +122,8 @@ impl Renderer {
         }
     }
 
-    /// Process when resampling is needed: mix at 48kHz, then resample to device rate.
+    /// Process when resampling is needed: mix at 48kHz, then resample to device
+    /// rate.
     fn process_resampled(&mut self, out: &mut [f32], num_channels: u16) {
         let device_frames_needed = out.len() / num_channels as usize;
         let dt = 1.0 / MIXER_SAMPLE_RATE as f64;
@@ -139,11 +138,9 @@ impl Renderer {
         while self.resampled_buffer.len() < device_frames_needed {
             let chunk_size = INTERNAL_BUFFER_SIZE;
             self.resources.listener.update(dt * chunk_size as f64);
-            self.resources.mixer.process(
-                &mut self.temp_buffer[..chunk_size],
-                dt,
-                &self.resources.listener,
-            );
+            self.resources
+                .mixer
+                .process(&mut self.temp_buffer[..chunk_size], dt, &self.resources.listener);
 
             resampler.process(&self.temp_buffer[..chunk_size], &mut self.resampled_buffer);
             self.temp_buffer[..chunk_size].fill(Frame::ZERO);

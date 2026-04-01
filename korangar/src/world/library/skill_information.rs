@@ -1,8 +1,8 @@
 use std::sync::LazyLock;
 
 use hashbrown::HashMap;
-use mlua::Lua;
 use korangar_simulation::{SkillId, SkillLevel};
+use mlua::Lua;
 
 use super::{HashMapExt, Library, Table, fix_encoding};
 use crate::loaders::GameFileLoader;

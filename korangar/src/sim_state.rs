@@ -160,9 +160,7 @@ impl Client {
             // The sim thread applies UpdateSkill/RemoveSkill directly to
             // skill_tree, so it always reflects current state.
             if let Some(skills) = snapshot.skill_tree {
-                client.skill_tree.set_skills(
-                    skills.into_iter().map(LearnedSkill::new).collect(),
-                );
+                client.skill_tree.set_skills(skills.into_iter().map(LearnedSkill::new).collect());
                 self.generations.skill_tree = snapshot.skill_tree_generation;
             }
 
@@ -206,30 +204,37 @@ impl Client {
             if let Some(job_id) = self.client_state.try_follow(this_entity()).map(Entity::get_job_id) {
                 for (index, hotkey) in hotkeys.into_iter().take(10).enumerate() {
                     match hotkey {
-                        HotkeyState::Bound(hotkey) => {
-                            match hotkey.hotkey_type {
-                                HotkeyType::Skill => {
-                                    let skill_id = SkillId(hotkey.item_or_skill_id as u16);
+                        HotkeyState::Bound(hotkey) => match hotkey.hotkey_type {
+                            HotkeyType::Skill => {
+                                let skill_id = SkillId(hotkey.item_or_skill_id as u16);
 
-                                    if let Some(mut skill) = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick) {
-                                        skill.maximum_level.0 = hotkey.quantity_or_skill_level;
-                                        self.client_state
-                                            .follow_mut(client_state()).hotbar
-                                            .set_skill_slot(HotbarSlot(index as u16), skill);
-                                    }
-                                }
-                                HotkeyType::Item => {
-                                    let item_id = ItemId(hotkey.item_or_skill_id);
-                                    let name = self.library.get::<ItemName>(ItemNameKey { item_id, is_identified: true }).to_string();
+                                if let Some(mut skill) = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick) {
+                                    skill.maximum_level.0 = hotkey.quantity_or_skill_level;
                                     self.client_state
-                                        .follow_mut(client_state()).hotbar
-                                        .set_item_slot(HotbarSlot(index as u16), item_id, name);
+                                        .follow_mut(client_state())
+                                        .hotbar
+                                        .set_skill_slot(HotbarSlot(index as u16), skill);
                                 }
                             }
-                        }
+                            HotkeyType::Item => {
+                                let item_id = ItemId(hotkey.item_or_skill_id);
+                                let name = self
+                                    .library
+                                    .get::<ItemName>(ItemNameKey {
+                                        item_id,
+                                        is_identified: true,
+                                    })
+                                    .to_string();
+                                self.client_state
+                                    .follow_mut(client_state())
+                                    .hotbar
+                                    .set_item_slot(HotbarSlot(index as u16), item_id, name);
+                            }
+                        },
                         HotkeyState::Unbound => self
                             .client_state
-                            .follow_mut(client_state()).hotbar
+                            .follow_mut(client_state())
+                            .hotbar
                             .unset_slot(HotbarSlot(index as u16)),
                     }
                 }
@@ -256,7 +261,8 @@ impl Client {
                 if !dialog.choices.is_empty() {
                     dw.add_choice_buttons(dialog.choices);
                 }
-                // OpenDialogWindow is emitted by sim thread via SimInterfaceEffect.
+                // OpenDialogWindow is emitted by sim thread via
+                // SimInterfaceEffect.
             }
             self.generations.dialog = snapshot.dialog_generation;
         }
@@ -340,9 +346,9 @@ impl Client {
                             client_tick,
                         ) {
                             let entity_part_files = ground_item.get_entity_part_files(&self.library);
-                            if let Some(animation_data) = self
-                                .async_loader
-                                .request_animation_data_load(shared_item.entity_id, EntityType::Npc, entity_part_files)
+                            if let Some(animation_data) =
+                                self.async_loader
+                                    .request_animation_data_load(shared_item.entity_id, EntityType::Npc, entity_part_files)
                             {
                                 ground_item.set_animation_data(animation_data);
                             }
@@ -370,12 +376,16 @@ impl Client {
         if let Some(targeting) = snapshot.pending_skill_targeting {
             use korangar_simulation::SkillTargetingRequest;
             self.client_state.follow_mut(client_state()).buffered_action = Some(match targeting {
-                SkillTargetingRequest::Entity { skill_id, skill_level, fallback_self_cast } => {
-                    BufferedAction::SkillTargetEntity { skill_id, skill_level, fallback_self_cast }
-                }
-                SkillTargetingRequest::Ground { skill_id, skill_level } => {
-                    BufferedAction::SkillTargetGround { skill_id, skill_level }
-                }
+                SkillTargetingRequest::Entity {
+                    skill_id,
+                    skill_level,
+                    fallback_self_cast,
+                } => BufferedAction::SkillTargetEntity {
+                    skill_id,
+                    skill_level,
+                    fallback_self_cast,
+                },
+                SkillTargetingRequest::Ground { skill_id, skill_level } => BufferedAction::SkillTargetGround { skill_id, skill_level },
             });
         }
 

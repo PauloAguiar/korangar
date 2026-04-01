@@ -12,76 +12,72 @@ impl Client {
         delta_time: f64,
     ) {
         if let Some(sim_entity_states) = sim_entity_states {
-        if sim_ready && !sim_entity_states.is_empty() {
-            let client = self.client_state.follow_mut(client_state());
+            if sim_ready && !sim_entity_states.is_empty() {
+                let client = self.client_state.follow_mut(client_state());
 
-            for sim_entity in sim_entity_states {
-                // Check if we already have a rendering entity for this ID.
-                let existing = client.entities.iter_mut().find(|e| e.get_entity_id() == sim_entity.entity_id);
+                for sim_entity in sim_entity_states {
+                    // Check if we already have a rendering entity for this ID.
+                    let existing = client.entities.iter_mut().find(|e| e.get_entity_id() == sim_entity.entity_id);
 
-                if let Some(entity) = existing {
-                    // Update existing entity with sim state.
-                    // Job/head changes are handled via SimEvent (EntityJobChanged/EntityHairChanged).
-                    entity.apply_sim_result(sim_entity, client_tick, delta_time);
+                    if let Some(entity) = existing {
+                        // Update existing entity with sim state.
+                        // Job/head changes are handled via SimEvent
+                        // (EntityJobChanged/EntityHairChanged).
+                        entity.apply_sim_result(sim_entity, client_tick, delta_time);
 
-                    // Update details if changed.
-                    if let Some(name) = &sim_entity.details {
-                        if entity.get_details() != Some(name) {
-                            entity.set_details(name.clone());
+                        // Update details if changed.
+                        if let Some(name) = &sim_entity.details {
+                            if entity.get_details() != Some(name) {
+                                entity.set_details(name.clone());
+                            }
                         }
-                    }
 
-                    // Update health.
-                    entity.update_health(sim_entity.health_points as usize, sim_entity.maximum_health_points as usize);
-                } else {
-                    // New entity -- create rendering entity from sim state.
-                    if let Some(collision) = self.map_collision_data.as_ref() {
-                        let entity_data = korangar_simulation::EntityData {
-                            entity_id: sim_entity.entity_id,
-                            movement_speed: sim_entity.movement_speed as u16,
-                            job_id: sim_entity.job_id,
-                            head: sim_entity.head,
-                            position: korangar_simulation::WorldPosition {
-                                x: sim_entity.tile_position.x,
-                                y: sim_entity.tile_position.y,
-                                direction: sim_entity.direction,
-                            },
-                            destination: None,
-                            health_points: sim_entity.health_points as i32,
-                            maximum_health_points: sim_entity.maximum_health_points as i32,
-                            head_direction: 0,
-                            sex: sim_entity.sex,
-                        };
+                        // Update health.
+                        entity.update_health(sim_entity.health_points as usize, sim_entity.maximum_health_points as usize);
+                    } else {
+                        // New entity -- create rendering entity from sim state.
+                        if let Some(collision) = self.map_collision_data.as_ref() {
+                            let entity_data = korangar_simulation::EntityData {
+                                entity_id: sim_entity.entity_id,
+                                movement_speed: sim_entity.movement_speed as u16,
+                                job_id: sim_entity.job_id,
+                                head: sim_entity.head,
+                                position: korangar_simulation::WorldPosition {
+                                    x: sim_entity.tile_position.x,
+                                    y: sim_entity.tile_position.y,
+                                    direction: sim_entity.direction,
+                                },
+                                destination: None,
+                                health_points: sim_entity.health_points as i32,
+                                maximum_health_points: sim_entity.maximum_health_points as i32,
+                                head_direction: 0,
+                                sex: sim_entity.sex,
+                            };
 
-                        if let Some(npc) = Npc::new(
-                            &self.library,
-                            |pos| collision.get_world_position(pos),
-                            entity_data,
-                            client_tick,
-                        ) {
-                            let mut npc = Entity::Npc(npc);
+                            if let Some(npc) = Npc::new(&self.library, |pos| collision.get_world_position(pos), entity_data, client_tick) {
+                                let mut npc = Entity::Npc(npc);
 
-                            let entity_id = npc.get_entity_id();
-                            let entity_type = npc.get_entity_type();
-                            let entity_part_files = npc.get_entity_part_files(&self.library);
+                                let entity_id = npc.get_entity_id();
+                                let entity_type = npc.get_entity_type();
+                                let entity_part_files = npc.get_entity_part_files(&self.library);
 
-                            if let Some(animation_data) =
-                                self.async_loader
-                                    .request_animation_data_load(entity_id, entity_type, entity_part_files)
-                            {
-                                npc.set_animation_data(animation_data);
+                                if let Some(animation_data) =
+                                    self.async_loader
+                                        .request_animation_data_load(entity_id, entity_type, entity_part_files)
+                                {
+                                    npc.set_animation_data(animation_data);
+                                }
+
+                                if let Some(name) = &sim_entity.details {
+                                    npc.set_details(name.clone());
+                                }
+
+                                client.replace_or_add_entity(npc, client_tick);
                             }
-
-                            if let Some(name) = &sim_entity.details {
-                                npc.set_details(name.clone());
-                            }
-
-                            client.replace_or_add_entity(npc, client_tick);
                         }
                     }
                 }
             }
-        }
         }
 
         // Update entity_states generation counter after processing.
@@ -109,8 +105,14 @@ impl Client {
         {
             let client = self.client_state.follow_mut(client_state());
 
-            client.entities.iter_mut().for_each(|entity| entity.update_animation_and_fade(client_tick));
-            client.dead_entities.iter_mut().for_each(|entity| entity.update_animation_and_fade(client_tick));
+            client
+                .entities
+                .iter_mut()
+                .for_each(|entity| entity.update_animation_and_fade(client_tick));
+            client
+                .dead_entities
+                .iter_mut()
+                .for_each(|entity| entity.update_animation_and_fade(client_tick));
             client.process_dead_entity_fades(client_tick);
             client.cleanup_faded(client_tick);
         }

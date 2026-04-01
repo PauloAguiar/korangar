@@ -17,11 +17,7 @@ fn extract_field_metadata(data_struct: &DataStruct) -> Vec<(String, String, Opti
         .iter()
         .enumerate()
         .map(|(i, field)| {
-            let name = field
-                .ident
-                .as_ref()
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| format!("_{i}"));
+            let name = field.ident.as_ref().map(|id| id.to_string()).unwrap_or_else(|| format!("_{i}"));
 
             let ty = &field.ty;
             let type_str = quote::quote!(#ty).to_string().replace(' ', "");

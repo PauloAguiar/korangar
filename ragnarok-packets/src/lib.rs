@@ -100,7 +100,8 @@ pub trait CharacterServerPacket: Packet {}
 /// Marker trait for map server packets.
 pub trait MapServerPacket: Packet {}
 
-/// Direction marker for a packet, submitted by ClientPacket/ServerPacket derives.
+/// Direction marker for a packet, submitted by ClientPacket/ServerPacket
+/// derives.
 #[cfg(feature = "packet-metadata")]
 pub struct PacketDirectionMeta {
     pub header: u16,

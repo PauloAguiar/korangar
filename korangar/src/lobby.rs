@@ -19,7 +19,6 @@ impl Client {
             return;
         }
 
-
         // Check for lobby state change (login, server select, character list, etc.).
         let lobby_gen = lobby.lobby_generation;
         if lobby_gen != self.generations.lobby {
@@ -31,7 +30,8 @@ impl Client {
     }
 
     fn handle_lobby_state_changed(&mut self, lobby_state: korangar_simulation::LobbyState) {
-        self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
+        self.interface_effects
+            .push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
 
         #[cfg(not(feature = "debug"))]
         self.interface.close_all_windows();
@@ -42,11 +42,13 @@ impl Client {
             korangar_simulation::LobbyState::Disconnected => {
                 self.interface_effects.push(InterfaceEffect::OpenLoginWindow);
             }
-            korangar_simulation::LobbyState::LoginServer { login_data: _, character_servers } => {
+            korangar_simulation::LobbyState::LoginServer {
+                login_data: _,
+                character_servers,
+            } => {
                 // Strip _m/_f suffix from username after first login.
                 {
-                    let selected_service_path =
-                        SelectedServicePath::new(client_state().login_window(), client_state().login_settings());
+                    let selected_service_path = SelectedServicePath::new(client_state().login_window(), client_state().login_settings());
                     let username_path = selected_service_path.username();
                     let username = self.client_state.follow_mut(username_path);
                     if let Some(stripped) = username.strip_suffix("_m") {
@@ -56,13 +58,21 @@ impl Client {
                     }
                 }
 
-                self.client_state.follow_mut(client_state()).set_character_servers(character_servers);
+                self.client_state
+                    .follow_mut(client_state())
+                    .set_character_servers(character_servers);
 
                 self.interface
                     .open_window(ServerSelectionWindow::new(client_state().character_servers()));
             }
-            korangar_simulation::LobbyState::CharacterServer { characters, normal_slot_count, .. } => {
-                self.client_state.follow_mut(client_state()).character_slots
+            korangar_simulation::LobbyState::CharacterServer {
+                characters,
+                normal_slot_count,
+                ..
+            } => {
+                self.client_state
+                    .follow_mut(client_state())
+                    .character_slots
                     .set_slot_count(normal_slot_count);
                 self.client_state.follow_mut(client_state()).set_characters(characters);
 
@@ -75,7 +85,8 @@ impl Client {
     }
 
     fn handle_map_transition(&mut self, transition: korangar_simulation::MapTransitionData, client_tick: ClientTick) {
-        self.interface_effects.push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
+        self.interface_effects
+            .push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
 
         // Clear the login background map immediately.
         self.map = None;

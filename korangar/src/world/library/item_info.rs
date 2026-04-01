@@ -1,6 +1,6 @@
 use hashbrown::HashMap;
-use mlua::Lua;
 use korangar_simulation::ItemId;
+use mlua::Lua;
 
 use super::{HashMapExt, ItemName, ItemResource, Library, LuaExt, Table, fix_encoding};
 use crate::loaders::GameFileLoader;

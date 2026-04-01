@@ -35,17 +35,24 @@ pub enum SimThreadCommand {
 
     /// Request to move the player to a tile position. The sim thread
     /// constructs the WorldPosition and sends the PlayerMove packet.
-    PlayerMoveRequest { destination: ragnarok_packets::TilePosition },
+    PlayerMoveRequest {
+        destination: ragnarok_packets::TilePosition,
+    },
 
     /// Request to interact with an entity (NPC dialog, attack monster,
     /// walk to warp). The sim thread determines the entity type from
     /// job_id and chooses the appropriate action.
-    PlayerInteractRequest { entity_id: EntityId, auto_attack: bool },
+    PlayerInteractRequest {
+        entity_id: EntityId,
+        auto_attack: bool,
+    },
 
     /// Request to pick up a ground item. The sim thread checks distance,
     /// pathfinds if needed, and either sends PickUpItem directly or
     /// PlayerMove + buffered pickup.
-    PickUpItemRequest { entity_id: EntityId },
+    PickUpItemRequest {
+        entity_id: EntityId,
+    },
 
     /// Shut down the simulation thread.
     Shutdown,
@@ -199,7 +206,8 @@ impl SimThreadCommand {
     }
 }
 
-// SimEntityState is defined in entity_state.rs and used directly as shared output.
+// SimEntityState is defined in entity_state.rs and used directly as shared
+// output.
 
 /// Handle to the simulation thread. Owned by the main thread.
 pub struct SimThreadHandle {
@@ -216,7 +224,8 @@ impl SimThreadHandle {
     /// so the main thread never touches it directly.
     ///
     /// The optional `callback` is passed to the networking system for packet
-    /// inspection (debug builds pass a PacketHistoryCallback, release passes `()`).
+    /// inspection (debug builds pass a PacketHistoryCallback, release passes
+    /// `()`).
     pub fn spawn<Callback>(
         tick_rate: u32,
         callback: Callback,
@@ -351,8 +360,9 @@ fn sim_thread_main<Callback: PacketCallback + Send>(
     }
 }
 
-/// Translate a network-bound SimThreadCommand into a NetworkCommand and send it.
-/// Panics if called with a system command (use `is_sim_command()` to filter).
+/// Translate a network-bound SimThreadCommand into a NetworkCommand and send
+/// it. Panics if called with a system command (use `is_sim_command()` to
+/// filter).
 pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::NetworkSender, cmd: SimThreadCommand) {
     let command = match cmd {
         // ── Connection ─────────────────────────────
@@ -377,34 +387,33 @@ pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::Network
         SimThreadCommand::SelectCharacter(slot) => NetworkCommand::SelectCharacter(slot),
         SimThreadCommand::CreateCharacter { slot, name } => NetworkCommand::CreateCharacter { slot, name },
         SimThreadCommand::DeleteCharacter(id) => NetworkCommand::DeleteCharacter(id),
-        SimThreadCommand::SwitchCharacterSlot { origin_slot, destination_slot } => {
-            NetworkCommand::SwitchCharacterSlot { origin_slot, destination_slot }
-        }
+        SimThreadCommand::SwitchCharacterSlot {
+            origin_slot,
+            destination_slot,
+        } => NetworkCommand::SwitchCharacterSlot {
+            origin_slot,
+            destination_slot,
+        },
 
         // ── Chat ───────────────────────────────────
-        SimThreadCommand::SendMessage { player_name, text } => {
-            NetworkCommand::SendChatMessage { player_name, text }
-        }
+        SimThreadCommand::SendMessage { player_name, text } => NetworkCommand::SendChatMessage { player_name, text },
 
         // ── Dialog ─────────────────────────────────
         SimThreadCommand::NextDialog(npc_id) => NetworkCommand::NextDialog(npc_id),
         SimThreadCommand::CloseDialog(npc_id) => NetworkCommand::CloseDialog(npc_id),
-        SimThreadCommand::ChooseDialogOption { npc_id, option } => {
-            NetworkCommand::ChooseDialogOption { npc_id, option }
-        }
+        SimThreadCommand::ChooseDialogOption { npc_id, option } => NetworkCommand::ChooseDialogOption { npc_id, option },
 
         // ── Shop ───────────────────────────────────
-        SimThreadCommand::SelectBuyOrSell { shop_id, buy_or_sell } => {
-            NetworkCommand::SelectBuyOrSell { shop_id, buy_or_sell }
-        }
+        SimThreadCommand::SelectBuyOrSell { shop_id, buy_or_sell } => NetworkCommand::SelectBuyOrSell { shop_id, buy_or_sell },
         SimThreadCommand::PurchaseItems(items) => NetworkCommand::PurchaseItems(items),
         SimThreadCommand::SellItems(items) => NetworkCommand::SellItems(items),
         SimThreadCommand::CloseShop => NetworkCommand::CloseShop,
 
         // ── Inventory ──────────────────────────────
-        SimThreadCommand::EquipItem { index, position } => {
-            NetworkCommand::RequestItemEquip { item_index: index, equip_position: position }
-        }
+        SimThreadCommand::EquipItem { index, position } => NetworkCommand::RequestItemEquip {
+            item_index: index,
+            equip_position: position,
+        },
         SimThreadCommand::UnequipItem(index) => NetworkCommand::RequestItemUnequip(index),
         // UseItem is handled by SimulationState (needs account_id from player entity).
         SimThreadCommand::UseItem(_) => {
@@ -412,32 +421,44 @@ pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::Network
         }
 
         // ── Skills ─────────────────────────────────
-        SimThreadCommand::CastSkill { skill_id, skill_level, target_id } => {
-            NetworkCommand::CastSkill { skill_id, skill_level, target_id }
-        }
-        SimThreadCommand::CastGroundSkill { skill_id, skill_level, target_position } => {
-            NetworkCommand::CastGroundSkill { skill_id, skill_level, target_position }
-        }
-        SimThreadCommand::CastChannelingSkill { skill_id, skill_level, target_id } => {
-            NetworkCommand::CastChannelingSkill { skill_id, skill_level, target_id }
-        }
+        SimThreadCommand::CastSkill {
+            skill_id,
+            skill_level,
+            target_id,
+        } => NetworkCommand::CastSkill {
+            skill_id,
+            skill_level,
+            target_id,
+        },
+        SimThreadCommand::CastGroundSkill {
+            skill_id,
+            skill_level,
+            target_position,
+        } => NetworkCommand::CastGroundSkill {
+            skill_id,
+            skill_level,
+            target_position,
+        },
+        SimThreadCommand::CastChannelingSkill {
+            skill_id,
+            skill_level,
+            target_id,
+        } => NetworkCommand::CastChannelingSkill {
+            skill_id,
+            skill_level,
+            target_id,
+        },
         SimThreadCommand::StopChannelingSkill(skill_id) => NetworkCommand::StopChannelingSkill(skill_id),
         SimThreadCommand::LevelUpSkill(skill_id) => NetworkCommand::LevelUpSkill(skill_id),
         SimThreadCommand::RequestStatUp(stat_type) => NetworkCommand::RequestStatUp(stat_type),
 
         // ── Hotbar ─────────────────────────────────
-        SimThreadCommand::SetHotkeyData { tab, slot, hotkey_data } => {
-            NetworkCommand::SetHotkeyData { tab, slot, hotkey_data }
-        }
-        SimThreadCommand::SetHotkeyRowShift { tab, rotate } => {
-            NetworkCommand::SetHotkeyRowShift { tab, rotate }
-        }
+        SimThreadCommand::SetHotkeyData { tab, slot, hotkey_data } => NetworkCommand::SetHotkeyData { tab, slot, hotkey_data },
+        SimThreadCommand::SetHotkeyRowShift { tab, rotate } => NetworkCommand::SetHotkeyRowShift { tab, rotate },
 
         // ── Social ─────────────────────────────────
         SimThreadCommand::AddFriend(name) => NetworkCommand::AddFriend(name),
-        SimThreadCommand::RemoveFriend { account_id, character_id } => {
-            NetworkCommand::RemoveFriend { account_id, character_id }
-        }
+        SimThreadCommand::RemoveFriend { account_id, character_id } => NetworkCommand::RemoveFriend { account_id, character_id },
         SimThreadCommand::AcceptFriendRequest { account_id, character_id } => {
             NetworkCommand::AcceptFriendRequest { account_id, character_id }
         }
@@ -449,9 +470,7 @@ pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::Network
         SimThreadCommand::EntityDetails(entity_id) => NetworkCommand::EntityDetails(entity_id),
 
         // ── Debug ──────────────────────────────────
-        SimThreadCommand::WarpToMap { map_name, position } => {
-            NetworkCommand::WarpToMap { map_name, position }
-        }
+        SimThreadCommand::WarpToMap { map_name, position } => NetworkCommand::WarpToMap { map_name, position },
         #[cfg(feature = "debug")]
         SimThreadCommand::SendRawToMapServer(bytes) => NetworkCommand::SendRawToMapServer(bytes),
 
@@ -472,10 +491,7 @@ pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::Network
 /// Dispatch a NetworkCommand to the networking system.
 /// This is the translation layer between the sim crate's command enum
 /// and the networking crate's method-based API.
-pub(crate) fn dispatch_network_command<Callback: PacketCallback + Send>(
-    net: &mut NetworkingSystem<Callback>,
-    command: NetworkCommand,
-) {
+pub(crate) fn dispatch_network_command<Callback: PacketCallback + Send>(net: &mut NetworkingSystem<Callback>, command: NetworkCommand) {
     match command {
         // -- Movement --
         NetworkCommand::PlayerMove(position) => {
@@ -556,10 +572,7 @@ pub(crate) fn dispatch_network_command<Callback: PacketCallback + Send>(
         }
 
         // -- Shop --
-        NetworkCommand::SelectBuyOrSell {
-            shop_id,
-            buy_or_sell,
-        } => {
+        NetworkCommand::SelectBuyOrSell { shop_id, buy_or_sell } => {
             let _ = net.select_buy_or_sell(shop_id, buy_or_sell);
         }
         NetworkCommand::PurchaseItems(items) => {
@@ -576,22 +589,13 @@ pub(crate) fn dispatch_network_command<Callback: PacketCallback + Send>(
         NetworkCommand::AddFriend(name) => {
             let _ = net.add_friend(name);
         }
-        NetworkCommand::RemoveFriend {
-            account_id,
-            character_id,
-        } => {
+        NetworkCommand::RemoveFriend { account_id, character_id } => {
             let _ = net.remove_friend(account_id, character_id);
         }
-        NetworkCommand::AcceptFriendRequest {
-            account_id,
-            character_id,
-        } => {
+        NetworkCommand::AcceptFriendRequest { account_id, character_id } => {
             let _ = net.accept_friend_request(account_id, character_id);
         }
-        NetworkCommand::RejectFriendRequest {
-            account_id,
-            character_id,
-        } => {
+        NetworkCommand::RejectFriendRequest { account_id, character_id } => {
             let _ = net.reject_friend_request(account_id, character_id);
         }
 
@@ -655,11 +659,7 @@ pub(crate) fn dispatch_network_command<Callback: PacketCallback + Send>(
         }
 
         // -- Hotbar --
-        NetworkCommand::SetHotkeyData {
-            tab,
-            slot,
-            hotkey_data,
-        } => {
+        NetworkCommand::SetHotkeyData { tab, slot, hotkey_data } => {
             let _ = net.set_hotkey_data(tab, slot, hotkey_data);
         }
         NetworkCommand::SetHotkeyRowShift { tab, rotate } => {

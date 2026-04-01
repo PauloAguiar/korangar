@@ -45,7 +45,6 @@ impl MapCollisionData {
     /// This uses the average height of the tile's four corners for the Y
     /// coordinate, matching the rendering engine's tile height calculation.
     pub fn get_world_position(&self, position: TilePosition) -> Option<Point3<f32>> {
-
         let x = position.x as usize;
         let y = position.y as usize;
 

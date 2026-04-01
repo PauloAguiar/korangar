@@ -3,10 +3,9 @@ use cgmath::Vector2;
 #[cfg(feature = "debug")]
 use korangar_debug::profiling::FrameMeasurement;
 use korangar_interface::event::{ClickHandler, Event, EventQueue};
-use korangar_simulation::{InventoryItem, ShopItem};
 use korangar_simulation::{
-    AccountId, BuyOrSellOption, CharacterId, CharacterServerInformation, EntityId, HotbarSlot, InventoryIndex, ShopId, SkillId,
-    SoldItemInformation, StatUpType, TilePosition,
+    AccountId, BuyOrSellOption, CharacterId, CharacterServerInformation, EntityId, HotbarSlot, InventoryIndex, InventoryItem, ShopId,
+    ShopItem, SkillId, SoldItemInformation, StatUpType, TilePosition,
 };
 use rust_state::State;
 
@@ -62,7 +61,8 @@ pub enum CameraEvent {
     Decelerate,
 }
 
-/// UI-related input events (window toggles, character selection UI, debug windows).
+/// UI-related input events (window toggles, character selection UI, debug
+/// windows).
 #[derive(Clone, Debug)]
 pub enum UiEvent {
     /// Open or close the menu window. Only works while playing.
@@ -148,7 +148,8 @@ pub enum UiEvent {
     InspectFrame { measurement: FrameMeasurement },
 }
 
-/// Game-logic input events (login, movement, dialog, shop, skills, friends, etc.).
+/// Game-logic input events (login, movement, dialog, shop, skills, friends,
+/// etc.).
 #[derive(Clone, Debug)]
 pub enum GameEvent {
     /// Exit Korangar.
@@ -264,9 +265,7 @@ pub enum GameEvent {
         slot: HotbarSlot,
     },
     /// Resolve a pending skill target (left-click during skill targeting).
-    ResolveSkillTarget {
-        mouse_target: crate::graphics::PickerTarget,
-    },
+    ResolveSkillTarget { mouse_target: crate::graphics::PickerTarget },
     /// Cancel skill targeting (right-click or Escape during skill targeting).
     CancelSkillTarget,
     /// Add a new friend.

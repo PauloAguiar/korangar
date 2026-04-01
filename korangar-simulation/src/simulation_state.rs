@@ -9,8 +9,8 @@ use crate::game_timer::GameTimer;
 use crate::network_command::NetworkCommand;
 use crate::pathing::PathFinder;
 use crate::shared_state::{SharedGameStateHandle, SimFrameOutputHandle};
-use crate::sim_thread::BufferedAction;
 use crate::sim_event::SimEvent;
+use crate::sim_thread::BufferedAction;
 
 /// Result of a single simulation tick.
 #[derive(Debug)]
@@ -58,6 +58,9 @@ pub struct SimulationState {
 }
 
 impl SimulationState {
+    /// ROLLING_CUTTER_ID is a special self-cast skill that uses channeling.
+    const ROLLING_CUTTER_ID: ragnarok_packets::SkillId = ragnarok_packets::SkillId(2036);
+
     pub fn new(shared_state: SharedGameStateHandle, frame_output: SimFrameOutputHandle) -> Self {
         Self {
             player: None,
@@ -82,8 +85,13 @@ impl SimulationState {
         self.current_tick = tick;
     }
 
-    /// Process commands (from the main thread). Returns outgoing network commands.
-    pub fn process_commands(&mut self, commands: impl Iterator<Item = crate::sim_thread::SimThreadCommand>, net: &mut impl crate::network_command::NetworkSender) {
+    /// Process commands (from the main thread). Returns outgoing network
+    /// commands.
+    pub fn process_commands(
+        &mut self,
+        commands: impl Iterator<Item = crate::sim_thread::SimThreadCommand>,
+        net: &mut impl crate::network_command::NetworkSender,
+    ) {
         use crate::sim_thread::SimThreadCommand;
 
         for command in commands {
@@ -156,20 +164,17 @@ impl SimulationState {
                 }
                 SimThreadCommand::PickUpItemRequest { entity_id } => {
                     let item_pos = self.ground_items.iter().find(|i| i.entity_id == entity_id).map(|i| i.position);
-                    if let (Some(cd), Some(player), Some(item_pos)) = (
-                        self.collision_data.as_ref(),
-                        self.player.as_ref(),
-                        item_pos,
-                    ) {
+                    if let (Some(cd), Some(player), Some(item_pos)) = (self.collision_data.as_ref(), self.player.as_ref(), item_pos) {
                         let player_pos = player.tile_position;
                         let pickup_range = ragnarok_packets::AttackRange(1);
 
                         if player_pos.x.abs_diff(item_pos.x).max(player_pos.y.abs_diff(item_pos.y)) <= pickup_range.0 {
                             net.send(NetworkCommand::PickUpItem(entity_id));
                             self.buffered_action = None;
-                        } else if let Some(path) = self.path_finder.find_walkable_path_in_range(
-                            cd.as_ref(), player_pos, item_pos, pickup_range,
-                        ) {
+                        } else if let Some(path) =
+                            self.path_finder
+                                .find_walkable_path_in_range(cd.as_ref(), player_pos, item_pos, pickup_range)
+                        {
                             if let Some(nearest_tile) = path.last() {
                                 net.send(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
                                     x: nearest_tile.x,
@@ -186,13 +191,14 @@ impl SimulationState {
                 SimThreadCommand::ActivateHotbarSlot { slot } => {
                     self.process_hotbar_activation(slot, net);
                 }
-                SimThreadCommand::ResolveSkillTarget { target_entity, target_position } => {
+                SimThreadCommand::ResolveSkillTarget {
+                    target_entity,
+                    target_position,
+                } => {
                     self.process_skill_target_resolution(target_entity, target_position, net);
                 }
                 SimThreadCommand::UseItem(index) => {
-                    let account_id = ragnarok_packets::AccountId(
-                        self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0),
-                    );
+                    let account_id = ragnarok_packets::AccountId(self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0));
                     net.send(NetworkCommand::UseItem { index, account_id });
                 }
                 SimThreadCommand::Shutdown => {}
@@ -203,17 +209,11 @@ impl SimulationState {
         }
     }
 
-    /// ROLLING_CUTTER_ID is a special self-cast skill that uses channeling.
-    const ROLLING_CUTTER_ID: ragnarok_packets::SkillId = ragnarok_packets::SkillId(2036);
-
     /// Process hotbar slot activation. Looks up the slot content from shared
-    /// state, determines the action (cast skill, request targeting, or use item),
-    /// and either sends a network command or writes a targeting request.
-    fn process_hotbar_activation(
-        &mut self,
-        slot: ragnarok_packets::HotbarSlot,
-        net: &mut impl crate::network_command::NetworkSender,
-    ) {
+    /// state, determines the action (cast skill, request targeting, or use
+    /// item), and either sends a network command or writes a targeting
+    /// request.
+    fn process_hotbar_activation(&mut self, slot: ragnarok_packets::HotbarSlot, net: &mut impl crate::network_command::NetworkSender) {
         let shared = self.shared_state.read().unwrap();
         let hotkey = shared.hotbar_slots.get(slot.0 as usize);
 
@@ -256,7 +256,9 @@ impl SimulationState {
                     ragnarok_packets::SkillType::Attack => {
                         drop(shared);
                         let request = crate::shared_state::SkillTargetingRequest::Entity {
-                            skill_id, skill_level, fallback_self_cast: false,
+                            skill_id,
+                            skill_level,
+                            fallback_self_cast: false,
                         };
                         self.pending_skill_targeting = Some(request.clone());
                         self.frame_output.lock().unwrap().pending_skill_targeting = Some(request);
@@ -264,16 +266,16 @@ impl SimulationState {
                     ragnarok_packets::SkillType::Support => {
                         drop(shared);
                         let request = crate::shared_state::SkillTargetingRequest::Entity {
-                            skill_id, skill_level, fallback_self_cast: true,
+                            skill_id,
+                            skill_level,
+                            fallback_self_cast: true,
                         };
                         self.pending_skill_targeting = Some(request.clone());
                         self.frame_output.lock().unwrap().pending_skill_targeting = Some(request);
                     }
                     ragnarok_packets::SkillType::Ground | ragnarok_packets::SkillType::Trap => {
                         drop(shared);
-                        let request = crate::shared_state::SkillTargetingRequest::Ground {
-                            skill_id, skill_level,
-                        };
+                        let request = crate::shared_state::SkillTargetingRequest::Ground { skill_id, skill_level };
                         self.pending_skill_targeting = Some(request.clone());
                         self.frame_output.lock().unwrap().pending_skill_targeting = Some(request);
                     }
@@ -286,9 +288,7 @@ impl SimulationState {
                     return; // Item not in inventory.
                 };
                 let index = item.index;
-                let account_id = ragnarok_packets::AccountId(
-                    self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0),
-                );
+                let account_id = ragnarok_packets::AccountId(self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0));
                 drop(shared);
                 net.send(NetworkCommand::UseItem { index, account_id });
             }
@@ -303,22 +303,40 @@ impl SimulationState {
         target_position: Option<TilePosition>,
         net: &mut impl crate::network_command::NetworkSender,
     ) {
-        let Some(request) = self.pending_skill_targeting.take() else { return };
+        let Some(request) = self.pending_skill_targeting.take() else {
+            return;
+        };
         // Clear frame_output so the main thread stops showing the targeting cursor.
         self.frame_output.lock().unwrap().pending_skill_targeting = None;
 
         match request {
-            crate::shared_state::SkillTargetingRequest::Entity { skill_id, skill_level, fallback_self_cast } => {
+            crate::shared_state::SkillTargetingRequest::Entity {
+                skill_id,
+                skill_level,
+                fallback_self_cast,
+            } => {
                 if let Some(entity_id) = target_entity {
-                    net.send(NetworkCommand::CastSkill { skill_id, skill_level, target_id: entity_id });
+                    net.send(NetworkCommand::CastSkill {
+                        skill_id,
+                        skill_level,
+                        target_id: entity_id,
+                    });
                 } else if fallback_self_cast {
                     let player_id = self.player.as_ref().map(|p| p.entity_id).unwrap_or(EntityId(0));
-                    net.send(NetworkCommand::CastSkill { skill_id, skill_level, target_id: player_id });
+                    net.send(NetworkCommand::CastSkill {
+                        skill_id,
+                        skill_level,
+                        target_id: player_id,
+                    });
                 }
             }
             crate::shared_state::SkillTargetingRequest::Ground { skill_id, skill_level } => {
                 if let Some(position) = target_position {
-                    net.send(NetworkCommand::CastGroundSkill { skill_id, skill_level, target_position: position });
+                    net.send(NetworkCommand::CastGroundSkill {
+                        skill_id,
+                        skill_level,
+                        target_position: position,
+                    });
                 }
             }
         }
@@ -326,7 +344,11 @@ impl SimulationState {
 
     /// Process map network events. Returns (notifications, sim_events).
     /// Only called in Map mode -- login/character events never reach here.
-    pub fn process_network_events(&mut self, events: Vec<NetworkEvent>, net: &mut impl crate::network_command::NetworkSender) -> (bool, Vec<SimEvent>) {
+    pub fn process_network_events(
+        &mut self,
+        events: Vec<NetworkEvent>,
+        net: &mut impl crate::network_command::NetworkSender,
+    ) -> (bool, Vec<SimEvent>) {
         let mut return_to_lobby = false;
         let mut sim_events = Vec::new();
 
@@ -345,17 +367,16 @@ impl SimulationState {
         (return_to_lobby, sim_events)
     }
 
-    /// Run one simulation update: advance tick, update entities, check buffered actions.
+    /// Run one simulation update: advance tick, update entities, check buffered
+    /// actions.
     pub fn update(&mut self, net: &mut impl crate::network_command::NetworkSender) -> Vec<SimEntityState> {
-
         if self.game_timer.is_synced() {
             self.current_tick = self.game_timer.get_client_tick();
         }
 
         if let Some(ref cd) = self.collision_data {
-            let get_pos = |pos: TilePosition| -> cgmath::Point3<f32> {
-                cd.get_world_position(pos).unwrap_or(cgmath::Point3::new(0.0, 0.0, 0.0))
-            };
+            let get_pos =
+                |pos: TilePosition| -> cgmath::Point3<f32> { cd.get_world_position(pos).unwrap_or(cgmath::Point3::new(0.0, 0.0, 0.0)) };
 
             // Update player separately from other entities.
             let mut player_stopped = false;

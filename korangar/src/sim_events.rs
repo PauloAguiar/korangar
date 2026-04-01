@@ -2,220 +2,210 @@ use super::*;
 
 impl Client {
     pub(crate) fn process_sim_event(&mut self, effect: korangar_simulation::SimEvent, client_tick: ClientTick) {
-            use korangar_simulation::SimEvent;
+        use korangar_simulation::SimEvent;
 
-            match effect {
-                SimEvent::EntityDisappearing { entity_id, reason } => {
-                    let client = self.client_state.follow_mut(client_state());
-                    match reason {
-                        korangar_simulation::DisappearanceState::Died => {
-                            let player_died = client.handle_entity_death(entity_id, client_tick);
-                            if player_died.is_some() {
-                                self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
-                            }
-                        }
-                        korangar_simulation::DisappearanceState::Vanished => {
-                            client.handle_entity_disappear(entity_id, korangar_simulation::DisappearanceReason::OutOfSight, client_tick);
+        match effect {
+            SimEvent::EntityDisappearing { entity_id, reason } => {
+                let client = self.client_state.follow_mut(client_state());
+                match reason {
+                    korangar_simulation::DisappearanceState::Died => {
+                        let player_died = client.handle_entity_death(entity_id, client_tick);
+                        if player_died.is_some() {
+                            self.interface_effects.push(InterfaceEffect::OpenRespawnWindow);
                         }
                     }
-                }
-                SimEvent::EntityPickingUpItem { entity_id, item_position } => {
-                    let client = self.client_state.follow_mut(client_state());
-                    if let Some(entity) = client.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
-                        entity.rotate_towards(item_position);
-                        entity.set_pickup(client_tick);
-                    }
-                }
-                SimEvent::DamageEffect {
-                    source_entity_id,
-                    destination_entity_id,
-                    damage_amount,
-                    attack_duration,
-                    is_critical,
-                } => {
-                    // Gameplay: rotate source entity and set attack animation.
-                    let target_world_position = self
-                        .client_state
-                        .follow_mut(client_state())
-                        .handle_damage_effect(
-                            source_entity_id,
-                            destination_entity_id,
-                            attack_duration,
-                            is_critical,
-                            client_tick,
-                        );
-
-                    // Interface: spawn damage/miss particle at target position.
-                    let particle_position = target_world_position.or_else(|| {
-                        self.client_state
-                            .try_follow(this_entity())
-                            .map(|e| e.get_position())
-                    });
-
-                    if let Some(position) = particle_position {
-                        let particle: Box<dyn Particle + Send + Sync> = match damage_amount {
-                            Some(amount) => Box::new(DamageNumber::new(position, amount.to_string(), is_critical)),
-                            None => Box::new(Miss::new(position)),
-                        };
-
-                        self.particle_holder.spawn_particle(particle);
-                    }
-                }
-                SimEvent::HealEffect { entity_id, heal_amount } => {
-                    if let Some(position) = self
-                        .client_state
-                        .follow(client_state())
-                        .get_entity_position(entity_id)
-                    {
-                        self.particle_holder
-                            .spawn_particle(Box::new(HealNumber::new(position, heal_amount.to_string())));
-                    }
-                }
-                SimEvent::AddQuestEffect { quest_effect } => {
-                    if let Some(collision) = self.map_collision_data.as_ref() {
-                        let collision = collision.clone();
-                        self.particle_holder
-                            .add_quest_icon(&self.texture_loader, move |pos| collision.get_world_position(pos), quest_effect);
-                    }
-                }
-                SimEvent::RemoveQuestEffect { entity_id } => self.particle_holder.remove_quest_icon(entity_id),
-                SimEvent::ItemObtained {
-                    item_id,
-                    quantity,
-                    is_identified,
-                } => {
-                    let name = self.library.get::<ItemName>(ItemNameKey { item_id, is_identified }).to_string();
-                    let message = format!("You got {name} ({quantity}).");
-                    self.client_state
-                        .follow_mut(client_state())
-                        .add_chat_message(message, MessageColor::Information);
-                }
-                SimEvent::VisualEffect { effect_path, entity_id } => {
-                    let effect = self.effect_loader.get_or_load(effect_path, &self.texture_loader).unwrap();
-                    let frame_timer = effect.new_frame_timer();
-
-                    self.effect_holder.add_effect(Box::new(EffectWithLight::new(
-                        effect,
-                        frame_timer,
-                        EffectCenter::Entity(entity_id, Point3::new(0.0, 0.0, 0.0)),
-                        Vector3::new(0.0, 9.0, 0.0),
-                        // FIX: The point light id needs to be unique.
-                        // The point light manager uses the id to decide which point light
-                        // renders with a shadow. Having duplicate ids might cause some
-                        // visual artifacts, such as flickering, as the point lights switch
-                        // between shadows and no shadows.
-                        PointLightId::new(entity_id.0),
-                        Vector3::new(0.0, 12.0, 0.0),
-                        Color::WHITE,
-                        50.0,
-                        false,
-                    )));
-                }
-                SimEvent::AddSkillUnit {
-                    entity_id,
-                    unit_id,
-                    position,
-                } => {
-                    let Some(collision) = self.map_collision_data.as_ref() else {
-                        return;
-                    };
-
-                    match unit_id {
-                        UnitId::Firewall => {
-                            let Some(position) = collision.get_world_position(position) else {
-                                #[cfg(feature = "debug")]
-                                print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
-                                return;
-                            };
-
-                            let effect = self.effect_loader.get_or_load("firewall.str", &self.texture_loader).unwrap();
-                            let frame_timer = effect.new_frame_timer();
-
-                            self.effect_holder.add_unit(
-                                Box::new(EffectWithLight::new(
-                                    effect,
-                                    frame_timer,
-                                    EffectCenter::Position(position),
-                                    Vector3::new(0.0, 0.0, 0.0),
-                                    PointLightId::new(unit_id as u32),
-                                    Vector3::new(0.0, 6.0, 0.0),
-                                    Color::rgb_u8(255, 30, 0),
-                                    60.0,
-                                    true,
-                                )),
-                                entity_id,
-                            );
-                        }
-                        UnitId::Pneuma => {
-                            let Some(position) = collision.get_world_position(position) else {
-                                #[cfg(feature = "debug")]
-                                print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
-                                return;
-                            };
-
-                            let effect = self.effect_loader.get_or_load("pneuma1.str", &self.texture_loader).unwrap();
-                            let frame_timer = effect.new_frame_timer();
-
-                            self.effect_holder.add_unit(
-                                Box::new(EffectWithLight::new(
-                                    effect,
-                                    frame_timer,
-                                    EffectCenter::Position(position),
-                                    Vector3::new(0.0, 0.0, 0.0),
-                                    PointLightId::new(unit_id as u32),
-                                    Vector3::new(0.0, 6.0, 0.0),
-                                    Color::rgb_u8(83, 220, 108),
-                                    40.0,
-                                    false,
-                                )),
-                                entity_id,
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                SimEvent::RemoveSkillUnit { entity_id } => {
-                    self.effect_holder.remove_unit(entity_id);
-                }
-                SimEvent::EntityJobChanged { entity_id, job_id } => {
-                    let client = self.client_state.follow_mut(client_state());
-                    if let Some(entity) = client.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
-                        entity.set_job(&self.library, job_id);
-
-                        if let Some(animation_data) = self.async_loader.request_animation_data_load(
-                            entity.get_entity_id(),
-                            entity.get_entity_type(),
-                            entity.get_entity_part_files(&self.library),
-                        ) {
-                            entity.set_animation_data(animation_data);
-                        }
-                    }
-
-                    // Reload skill tree layout if this is the player.
-                    if self.client_state.try_follow(this_entity()).map(|e| e.get_entity_id()) == Some(entity_id) {
-                        let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
-                        *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
-                        self.client_state.follow_mut(client_state().skill_tree()).set_layout(layout);
-                        self.client_state
-                            .follow_mut(client_state().skill_tree_window().chosen_skill_level())
-                            .clear();
-                    }
-                }
-                SimEvent::EntityHairChanged { entity_id, hair_id } => {
-                    let client = self.client_state.follow_mut(client_state());
-                    if let Some(entity) = client.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
-                        entity.set_hair(hair_id as usize);
-
-                        if let Some(animation_data) = self.async_loader.request_animation_data_load(
-                            entity.get_entity_id(),
-                            entity.get_entity_type(),
-                            entity.get_entity_part_files(&self.library),
-                        ) {
-                            entity.set_animation_data(animation_data);
-                        }
+                    korangar_simulation::DisappearanceState::Vanished => {
+                        client.handle_entity_disappear(entity_id, korangar_simulation::DisappearanceReason::OutOfSight, client_tick);
                     }
                 }
             }
+            SimEvent::EntityPickingUpItem { entity_id, item_position } => {
+                let client = self.client_state.follow_mut(client_state());
+                if let Some(entity) = client.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
+                    entity.rotate_towards(item_position);
+                    entity.set_pickup(client_tick);
+                }
+            }
+            SimEvent::DamageEffect {
+                source_entity_id,
+                destination_entity_id,
+                damage_amount,
+                attack_duration,
+                is_critical,
+            } => {
+                // Gameplay: rotate source entity and set attack animation.
+                let target_world_position = self.client_state.follow_mut(client_state()).handle_damage_effect(
+                    source_entity_id,
+                    destination_entity_id,
+                    attack_duration,
+                    is_critical,
+                    client_tick,
+                );
+
+                // Interface: spawn damage/miss particle at target position.
+                let particle_position =
+                    target_world_position.or_else(|| self.client_state.try_follow(this_entity()).map(|e| e.get_position()));
+
+                if let Some(position) = particle_position {
+                    let particle: Box<dyn Particle + Send + Sync> = match damage_amount {
+                        Some(amount) => Box::new(DamageNumber::new(position, amount.to_string(), is_critical)),
+                        None => Box::new(Miss::new(position)),
+                    };
+
+                    self.particle_holder.spawn_particle(particle);
+                }
+            }
+            SimEvent::HealEffect { entity_id, heal_amount } => {
+                if let Some(position) = self.client_state.follow(client_state()).get_entity_position(entity_id) {
+                    self.particle_holder
+                        .spawn_particle(Box::new(HealNumber::new(position, heal_amount.to_string())));
+                }
+            }
+            SimEvent::AddQuestEffect { quest_effect } => {
+                if let Some(collision) = self.map_collision_data.as_ref() {
+                    let collision = collision.clone();
+                    self.particle_holder
+                        .add_quest_icon(&self.texture_loader, move |pos| collision.get_world_position(pos), quest_effect);
+                }
+            }
+            SimEvent::RemoveQuestEffect { entity_id } => self.particle_holder.remove_quest_icon(entity_id),
+            SimEvent::ItemObtained {
+                item_id,
+                quantity,
+                is_identified,
+            } => {
+                let name = self.library.get::<ItemName>(ItemNameKey { item_id, is_identified }).to_string();
+                let message = format!("You got {name} ({quantity}).");
+                self.client_state
+                    .follow_mut(client_state())
+                    .add_chat_message(message, MessageColor::Information);
+            }
+            SimEvent::VisualEffect { effect_path, entity_id } => {
+                let effect = self.effect_loader.get_or_load(effect_path, &self.texture_loader).unwrap();
+                let frame_timer = effect.new_frame_timer();
+
+                self.effect_holder.add_effect(Box::new(EffectWithLight::new(
+                    effect,
+                    frame_timer,
+                    EffectCenter::Entity(entity_id, Point3::new(0.0, 0.0, 0.0)),
+                    Vector3::new(0.0, 9.0, 0.0),
+                    // FIX: The point light id needs to be unique.
+                    // The point light manager uses the id to decide which point light
+                    // renders with a shadow. Having duplicate ids might cause some
+                    // visual artifacts, such as flickering, as the point lights switch
+                    // between shadows and no shadows.
+                    PointLightId::new(entity_id.0),
+                    Vector3::new(0.0, 12.0, 0.0),
+                    Color::WHITE,
+                    50.0,
+                    false,
+                )));
+            }
+            SimEvent::AddSkillUnit {
+                entity_id,
+                unit_id,
+                position,
+            } => {
+                let Some(collision) = self.map_collision_data.as_ref() else {
+                    return;
+                };
+
+                match unit_id {
+                    UnitId::Firewall => {
+                        let Some(position) = collision.get_world_position(position) else {
+                            #[cfg(feature = "debug")]
+                            print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
+                            return;
+                        };
+
+                        let effect = self.effect_loader.get_or_load("firewall.str", &self.texture_loader).unwrap();
+                        let frame_timer = effect.new_frame_timer();
+
+                        self.effect_holder.add_unit(
+                            Box::new(EffectWithLight::new(
+                                effect,
+                                frame_timer,
+                                EffectCenter::Position(position),
+                                Vector3::new(0.0, 0.0, 0.0),
+                                PointLightId::new(unit_id as u32),
+                                Vector3::new(0.0, 6.0, 0.0),
+                                Color::rgb_u8(255, 30, 0),
+                                60.0,
+                                true,
+                            )),
+                            entity_id,
+                        );
+                    }
+                    UnitId::Pneuma => {
+                        let Some(position) = collision.get_world_position(position) else {
+                            #[cfg(feature = "debug")]
+                            print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
+                            return;
+                        };
+
+                        let effect = self.effect_loader.get_or_load("pneuma1.str", &self.texture_loader).unwrap();
+                        let frame_timer = effect.new_frame_timer();
+
+                        self.effect_holder.add_unit(
+                            Box::new(EffectWithLight::new(
+                                effect,
+                                frame_timer,
+                                EffectCenter::Position(position),
+                                Vector3::new(0.0, 0.0, 0.0),
+                                PointLightId::new(unit_id as u32),
+                                Vector3::new(0.0, 6.0, 0.0),
+                                Color::rgb_u8(83, 220, 108),
+                                40.0,
+                                false,
+                            )),
+                            entity_id,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            SimEvent::RemoveSkillUnit { entity_id } => {
+                self.effect_holder.remove_unit(entity_id);
+            }
+            SimEvent::EntityJobChanged { entity_id, job_id } => {
+                let client = self.client_state.follow_mut(client_state());
+                if let Some(entity) = client.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
+                    entity.set_job(&self.library, job_id);
+
+                    if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                        entity.get_entity_id(),
+                        entity.get_entity_type(),
+                        entity.get_entity_part_files(&self.library),
+                    ) {
+                        entity.set_animation_data(animation_data);
+                    }
+                }
+
+                // Reload skill tree layout if this is the player.
+                if self.client_state.try_follow(this_entity()).map(|e| e.get_entity_id()) == Some(entity_id) {
+                    let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
+                    *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
+                    self.client_state.follow_mut(client_state().skill_tree()).set_layout(layout);
+                    self.client_state
+                        .follow_mut(client_state().skill_tree_window().chosen_skill_level())
+                        .clear();
+                }
+            }
+            SimEvent::EntityHairChanged { entity_id, hair_id } => {
+                let client = self.client_state.follow_mut(client_state());
+                if let Some(entity) = client.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {
+                    entity.set_hair(hair_id as usize);
+
+                    if let Some(animation_data) = self.async_loader.request_animation_data_load(
+                        entity.get_entity_id(),
+                        entity.get_entity_type(),
+                        entity.get_entity_part_files(&self.library),
+                    ) {
+                        entity.set_animation_data(animation_data);
+                    }
+                }
+            }
+        }
     }
 
     #[cfg(feature = "debug")]
