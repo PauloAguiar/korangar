@@ -122,6 +122,11 @@ impl Client {
             self.process_sim_event(effect, client_tick);
         }
 
+        // Client tick sync -- apply from shared state.
+        if let Some((tick, received_at)) = snapshot.client_tick_sync {
+            self.game_timer.set_client_tick(tick, received_at);
+        }
+
         // Apply persistent state from SharedGameState. Only apply when changed.
         {
             let client = self.client_state.follow_mut(client_state());
@@ -350,31 +355,6 @@ impl Client {
             self.generations.ground_items = snapshot.ground_items_generation;
         }
 
-        // Client tick sync -- apply from shared state.
-        if let Some((tick, received_at)) = snapshot.client_tick_sync {
-            self.game_timer.set_client_tick(tick, received_at);
-        }
-
-        // Map change -- from shared state.
-        if let Some(map_change) = snapshot.pending_map_change {
-            // Sim thread already cleared its entities when it saw this event.
-            self.map = None;
-            self.map_collision_data = None;
-
-            self.particle_holder.clear();
-            self.effect_holder.clear();
-            self.point_light_manager.clear();
-            self.audio_engine.clear_ambient_sound();
-
-            // Only the player must stay alive between map changes.
-            self.client_state.follow_mut(client_state()).clear_for_map_change();
-
-            // Close any remaining dialogs.
-            self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
-
-            self.async_loader.request_map_load(map_change.map_name, Some(map_change.position));
-        }
-
         // Player resurrected -- close respawn window.
         if snapshot.player_resurrected {
             self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
@@ -419,6 +399,26 @@ impl Client {
                 SimInterfaceEffect::ShowError(msg) => InterfaceEffect::ShowError(msg),
             };
             self.interface_effects.push(mapped);
+        }
+
+        // Map change -- from shared state.
+        if let Some(map_change) = snapshot.pending_map_change {
+            // Sim thread already cleared its entities when it saw this event.
+            self.map = None;
+            self.map_collision_data = None;
+
+            self.particle_holder.clear();
+            self.effect_holder.clear();
+            self.point_light_manager.clear();
+            self.audio_engine.clear_ambient_sound();
+
+            // Only the player must stay alive between map changes.
+            self.client_state.follow_mut(client_state()).clear_for_map_change();
+
+            // Close any remaining dialogs.
+            self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
+
+            self.async_loader.request_map_load(map_change.map_name, Some(map_change.position));
         }
 
         if snapshot.return_to_lobby {

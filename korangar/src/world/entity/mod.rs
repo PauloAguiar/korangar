@@ -467,9 +467,9 @@ impl Common {
         }
     }
 
-    /// Interface-only update: animation frame lookup (needs camera) and sound events.
-    /// Runs on the main/interface thread after simulation update.
-    pub fn update_interface(&mut self, audio_engine: &AudioEngine<GameFileLoader>, camera: &dyn Camera, client_tick: ClientTick) {
+    /// Process animation-driven events (e.g. sound effects) for the current frame.
+    /// Needs the camera for frame selection and the audio engine for playback.
+    pub fn process_animation_events(&mut self, audio_engine: &AudioEngine<GameFileLoader>, camera: &dyn Camera, client_tick: ClientTick) {
         if let Some(animation_data) = self.animation_data.as_ref() {
             let frame = animation_data.get_frame(&self.animation_state, camera, self.direction);
 
@@ -1027,7 +1027,7 @@ impl Entity {
     }
 
     // Entity::update() removed -- sim thread drives positions,
-    // main thread calls update_animation_and_fade + update_interface separately.
+    // main thread calls update_animation_and_fade + process_animation_events separately.
 
     /// Update animation/fade only (movement handled by sim thread).
     pub fn update_animation_and_fade(
@@ -1037,9 +1037,9 @@ impl Entity {
         self.get_common_mut().update_animation_and_fade(client_tick);
     }
 
-    /// Interface-only update. See Common::update_interface.
-    pub fn update_interface(&mut self, audio_engine: &AudioEngine<GameFileLoader>, camera: &dyn Camera, client_tick: ClientTick) {
-        self.get_common_mut().update_interface(audio_engine, camera, client_tick);
+    /// Process animation-driven events. See Common::process_animation_events.
+    pub fn process_animation_events(&mut self, audio_engine: &AudioEngine<GameFileLoader>, camera: &dyn Camera, client_tick: ClientTick) {
+        self.get_common_mut().process_animation_events(audio_engine, camera, client_tick);
     }
 
     /// Extract lightweight simulation state for the sim thread.

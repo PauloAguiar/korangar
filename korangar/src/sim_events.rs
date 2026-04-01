@@ -195,7 +195,7 @@ impl Client {
                     if self.client_state.try_follow(this_entity()).map(|e| e.get_entity_id()) == Some(entity_id) {
                         let layout = self.async_loader.request_skill_tree_layout_load(job_id, client_tick);
                         *self.client_state.follow_mut(client_state().skill_tree_window().selected_tab()) = layout.tabs.len().saturating_sub(1);
-                        self.client_state.follow_mut(client_state()).skill_tree.set_layout(layout);
+                        self.client_state.follow_mut(client_state().skill_tree()).set_layout(layout);
                         self.client_state
                             .follow_mut(client_state().skill_tree_window().chosen_skill_level())
                             .clear();

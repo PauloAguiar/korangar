@@ -115,21 +115,17 @@ impl Client {
             client.cleanup_faded(client_tick);
         }
 
-        // Phase 2: Interface updates (need camera + audio).
-        // These stay on the main thread.
+        // Phase 2: Process animation-driven events (sound effects).
+        // Needs camera for frame selection and audio engine for playback.
         {
             let client = self.client_state.follow_mut(client_state());
 
             client.entities.iter_mut().for_each(|entity| {
-                entity.update_interface(&self.audio_engine, current_camera, client_tick);
+                entity.process_animation_events(&self.audio_engine, current_camera, client_tick);
             });
             client.dead_entities.iter_mut().for_each(|entity| {
-                entity.update_interface(&self.audio_engine, current_camera, client_tick);
+                entity.process_animation_events(&self.audio_engine, current_camera, client_tick);
             });
         }
-
-        // Buffered actions (attack/pickup after walk) are handled entirely
-        // by the sim thread. It detects when the player stops moving and
-        // executes the buffered action directly.
     }
 }

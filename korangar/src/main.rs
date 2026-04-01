@@ -965,6 +965,10 @@ impl Client {
         #[cfg(feature = "debug")]
         let network_event_measurement = Profiler::start_measurement("process ui effects");
 
+        // Apply persistent state (skills, inventory, hotbar, dialog, etc.)
+        // and process one-shot sim events (damage particles, entity
+        // animations) and interface effects (window open/close) from the
+        // simulation thread's frame output.
         self.apply_persistent_state(snapshot, client_tick);
 
         // Poll shared state for transitions AFTER SimEvents and persistent
@@ -973,6 +977,9 @@ impl Client {
         // re-application on the next frame.
         self.poll_lobby_state(client_tick);
 
+        // Drain accumulated interface effects (window open/close, sound
+        // effects, error dialogs) produced by sim event processing, lobby
+        // polling, and persistent state application above.
         self.process_interface_effects();
 
         #[cfg(feature = "debug")]
@@ -981,6 +988,9 @@ impl Client {
         #[cfg(feature = "debug")]
         let input_event_measurement = Profiler::start_measurement("process user events");
 
+        // Drain UI framework events (button clicks, focus changes, window
+        // interactions) and collect application-level events into
+        // input_event_buffer for game logic to process below.
         self.interface.process_events(&mut self.input_event_buffer);
         let interface_has_focus = self.interface.has_focus();
 
@@ -1049,9 +1059,6 @@ impl Client {
 
         let currently_playing = self.client_state.try_follow(this_player()).is_some();
 
-        // The sim thread computes its own tick from its GameTimer
-        // (synced via UpdateClientTick events). No Tick command needed.
-
         // Update entities (before borrowing map for rendering).
         if self.map.is_some() {
             #[cfg(feature = "debug")]
@@ -1070,8 +1077,6 @@ impl Client {
             #[cfg(feature = "debug")]
             update_entities_measurement.stop();
         }
-
-        // Entity positions already applied above (before network events).
 
         #[cfg(feature = "debug")]
         let overlay_command_buffer: Option<wgpu::CommandBuffer> = None;
