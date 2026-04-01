@@ -4531,7 +4531,6 @@ mod sim_state_tests {
         assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
         assert!(state.ready);
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
     }
 
     /// Warp during map mode: second ChangeMap while already on a map
@@ -6730,9 +6729,8 @@ mod sim_state_tests {
         // Both collision data and ready flag set in one command.
         assert!(state.collision_data.is_some());
         assert!(state.ready);
-        // Sends MapLoaded and RequestClientTick to server.
+        // Sends MapLoaded to server (RequestClientTick sent earlier on character selection).
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
     }
 
     #[test]
@@ -6806,7 +6804,6 @@ mod sim_state_tests {
         assert!(state.collision_data.is_some());
         assert_ne!(state.entities[0].position, cgmath::Point3::new(0.0, 0.0, 0.0));
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
     }
 
     #[test]
