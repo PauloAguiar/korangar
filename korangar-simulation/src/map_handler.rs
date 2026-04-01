@@ -613,7 +613,7 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::EntityPickUpItem { entity_id, item_entity_id } => {
-                if let Some(item_pos) = self.ground_items.iter().find(|i| i.entity_id == item_entity_id).map(|i| i.position) {
+                if let Some(item_pos) = self.ground_items.get(&item_entity_id).map(|i| i.position) {
                     sim_events.push(SimEvent::EntityPickingUpItem {
                         entity_id,
                         item_position: item_pos,
@@ -630,19 +630,22 @@ impl SimulationState {
                 x_offset,
                 y_offset,
             } => {
-                self.ground_items.push(crate::shared_state::SharedGroundItem {
+                self.ground_items.insert(
                     entity_id,
-                    item_id,
-                    is_identified,
-                    quantity,
-                    position,
-                    x_offset,
-                    y_offset,
-                });
+                    crate::shared_state::SharedGroundItem {
+                        entity_id,
+                        item_id,
+                        is_identified,
+                        quantity,
+                        position,
+                        x_offset,
+                        y_offset,
+                    },
+                );
                 return;
             }
             NetworkEvent::RemoveGroundItem { entity_id } => {
-                self.ground_items.retain(|i| i.entity_id != entity_id);
+                self.ground_items.remove(&entity_id);
                 if let Some(BufferedAction::PickUpItem { entity_id: id }) = &self.buffered_action {
                     if *id == entity_id {
                         self.buffered_action = None;
