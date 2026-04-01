@@ -21,17 +21,15 @@ pub enum BufferedAction {
 /// Commands sent from the main thread to the simulation thread.
 pub enum SimThreadCommand {
     // ── System commands (handled by SimulationState) ──────────
-    /// Update the collision data (when changing maps).
-    SetCollisionData(Arc<MapCollisionData>),
+    /// Map has finished loading. Sets collision data, corrects entity
+    /// positions, marks the sim as ready, and notifies the server.
+    /// Replaces the old separate SetCollisionData + MapReady commands.
+    MapLoaded {
+        collision_data: Arc<MapCollisionData>,
+    },
 
     /// Update the client tick.
     Tick(ClientTick),
-
-    /// Signal that the map has loaded and all entity/collision data is current.
-    /// The sim thread processes this after SetCollisionData and
-    /// SetPlayerEntity, guaranteeing it has fresh data before producing
-    /// output.
-    MapReady,
 
     /// Request to move the player to a tile position. The sim thread
     /// constructs the WorldPosition and sends the PlayerMove packet.
@@ -192,9 +190,8 @@ impl SimThreadCommand {
     pub(crate) fn is_sim_command(&self) -> bool {
         matches!(
             self,
-            SimThreadCommand::SetCollisionData(_)
+            SimThreadCommand::MapLoaded { .. }
                 | SimThreadCommand::Tick(_)
-                | SimThreadCommand::MapReady
                 | SimThreadCommand::PlayerMoveRequest { .. }
                 | SimThreadCommand::PlayerInteractRequest { .. }
                 | SimThreadCommand::PickUpItemRequest { .. }
@@ -475,9 +472,8 @@ pub(crate) fn dispatch_to_network(net: &mut impl crate::network_command::Network
         SimThreadCommand::SendRawToMapServer(bytes) => NetworkCommand::SendRawToMapServer(bytes),
 
         // System commands should never reach here.
-        SimThreadCommand::SetCollisionData(_)
+        SimThreadCommand::MapLoaded { .. }
         | SimThreadCommand::Tick(_)
-        | SimThreadCommand::MapReady
         | SimThreadCommand::PlayerMoveRequest { .. }
         | SimThreadCommand::PlayerInteractRequest { .. }
         | SimThreadCommand::PickUpItemRequest { .. }
