@@ -10,6 +10,7 @@ use ragnarok_packets::{
 use crate::entity_state::SimEntityState;
 use crate::orchestrator::LobbyState;
 use crate::sim_event::SimEvent;
+use crate::tracked::Tracked;
 
 /// A chat message with text and color.
 #[derive(Debug, Clone)]
@@ -32,10 +33,7 @@ pub struct MapTransitionData {
 /// read by the main thread to render login/character UI.
 pub struct SharedLobbyState {
     /// Current lobby phase and its data (server list, character list).
-    pub lobby: LobbyState,
-    /// Generation counter. Bumped on any lobby state change so the main
-    /// thread can detect transitions without notifications.
-    pub lobby_generation: u64,
+    pub lobby: Tracked<LobbyState>,
     /// Error messages for the user. Drained by the main thread each frame.
     pub errors: Vec<String>,
     /// Set when CharacterSelected transitions to map mode. The main thread
@@ -46,8 +44,7 @@ pub struct SharedLobbyState {
 impl Default for SharedLobbyState {
     fn default() -> Self {
         Self {
-            lobby: LobbyState::Disconnected,
-            lobby_generation: 0,
+            lobby: Tracked::new(LobbyState::Disconnected),
             errors: Vec::new(),
             map_transition: None,
         }
@@ -194,10 +191,8 @@ pub struct PendingMapChange {
 /// read by the main thread to render the game world and UI.
 pub struct SharedGameState {
     // ── Simulation output ──────────────────────────────────
-    pub entity_states: Vec<SimEntityState>,
-    pub entity_states_generation: u64,
-    pub ground_items: Vec<SharedGroundItem>,
-    pub ground_items_generation: u64,
+    pub entity_states: Tracked<Vec<SimEntityState>>,
+    pub ground_items: Tracked<Vec<SharedGroundItem>>,
     pub ready: bool,
     pub tick: u32,
     pub buffered_target: Option<EntityId>,
@@ -206,79 +201,51 @@ pub struct SharedGameState {
     pub is_map_server_connected: bool,
 
     // ── Player state ───────────────────────────────────────
-    pub inventory: Vec<InventoryItem<NoMetadata>>,
-    pub friend_list: Vec<Friend>,
+    pub inventory: Tracked<Vec<InventoryItem<NoMetadata>>>,
+    pub friend_list: Tracked<Vec<Friend>>,
     pub chat_messages: Vec<ChatMessage>,
 
     // ── Stats & skills (persistent, written by sim, read by main) ────
-    pub stat_costs: Option<StatCosts>,
-    pub stat_costs_generation: u64,
+    pub stat_costs: Tracked<Option<StatCosts>>,
     /// Current player stats. The sim thread replaces entries by discriminant
     /// (each StatType variant overwrites the previous value for that stat).
-    pub player_stats: Vec<StatType>,
+    pub player_stats: Tracked<Vec<StatType>>,
     /// Current skill tree. The sim thread applies UpdateSkill/RemoveSkill
     /// directly so this always reflects the latest state.
-    pub skill_tree: Vec<SkillInformation>,
-    /// Generation counter for skill_tree. Bumped on any mutation so the
-    /// main thread can detect changes without deep comparison.
-    pub skill_tree_generation: u64,
-    /// Generation counter for player_stats. Bumped on any mutation.
-    pub player_stats_generation: u64,
-    /// Generation counter for friend_list. Bumped on any mutation.
-    pub friend_list_generation: u64,
-
-    // ── Inventory generation (inventory data already in `inventory` field) ──
-    /// Bumped on SetInventory, IventoryItemAdded, InventoryItemRemoved,
-    /// UpdateEquippedPosition.
-    pub inventory_generation: u64,
+    pub skill_tree: Tracked<Vec<SkillInformation>>,
 
     // ── Hotbar ────────────────────────────────────────────────
-    pub hotbar_slots: Vec<HotkeyState>,
-    pub hotbar_generation: u64,
+    pub hotbar_slots: Tracked<Vec<HotkeyState>>,
 
     // ── Dialog ────────────────────────────────────────────────
-    pub dialog: SharedDialogState,
-    pub dialog_generation: u64,
+    pub dialog: Tracked<SharedDialogState>,
 
     // ── Shop ──────────────────────────────────────────────────
-    pub shop: SharedShopState,
-    pub shop_generation: u64,
+    pub shop: Tracked<SharedShopState>,
 
     // ── Status effects ─────────────────────────────────────────
-    pub status_effects: Vec<SharedStatusEffect>,
-    pub status_effects_generation: u64,
+    pub status_effects: Tracked<Vec<SharedStatusEffect>>,
 }
 
 impl Default for SharedGameState {
     fn default() -> Self {
         Self {
-            entity_states: Vec::new(),
-            entity_states_generation: 0,
-            ground_items: Vec::new(),
-            ground_items_generation: 0,
+            entity_states: Tracked::default(),
+            ground_items: Tracked::default(),
             ready: false,
             tick: 0,
             buffered_target: None,
             is_map_server_connected: false,
-            inventory: Vec::new(),
-            friend_list: Vec::new(),
+            inventory: Tracked::default(),
+            friend_list: Tracked::default(),
             chat_messages: Vec::new(),
-            stat_costs: None,
-            stat_costs_generation: 0,
-            player_stats: Vec::new(),
-            skill_tree: Vec::new(),
-            skill_tree_generation: 0,
-            player_stats_generation: 0,
-            friend_list_generation: 0,
-            inventory_generation: 0,
-            hotbar_slots: Vec::new(),
-            hotbar_generation: 0,
-            dialog: SharedDialogState::default(),
-            dialog_generation: 0,
-            shop: SharedShopState::default(),
-            shop_generation: 0,
-            status_effects: Vec::new(),
-            status_effects_generation: 0,
+            stat_costs: Tracked::default(),
+            player_stats: Tracked::default(),
+            skill_tree: Tracked::default(),
+            hotbar_slots: Tracked::default(),
+            dialog: Tracked::default(),
+            shop: Tracked::default(),
+            status_effects: Tracked::default(),
         }
     }
 }
