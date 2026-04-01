@@ -6995,4 +6995,118 @@ mod sim_state_tests {
         assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
         assert!(!net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
     }
+
+    // ══════════════════════════════════════════════════════════════
+    // Entity HashMap: O(1) lookup by EntityId
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn entity_hashmap_add_and_get_by_id() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
+
+        // Direct lookup by EntityId — O(1).
+        assert!(state.entities.get(&EntityId(42)).is_some());
+        assert_eq!(state.entities.get(&EntityId(42)).unwrap().tile_position, TilePosition { x: 1, y: 1 });
+        // Missing entity returns None.
+        assert!(state.entities.get(&EntityId(999)).is_none());
+    }
+
+    #[test]
+    fn entity_hashmap_remove_by_id() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
+        assert!(state.entities.contains_key(&EntityId(42)));
+
+        // RemoveEntity removes by key.
+        state.tick(vec![], vec![NetworkEvent::RemoveEntity {
+            entity_id: EntityId(42),
+            reason: ragnarok_packets::DisappearanceReason::OutOfSight,
+        }], &mut net);
+        assert!(!state.entities.contains_key(&EntityId(42)));
+    }
+
+    #[test]
+    fn entity_hashmap_multiple_entities_independent() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        state.tick(vec![], vec![
+            add_entity_event(EntityId(10), 0, 0, 150),
+            add_entity_event(EntityId(20), 2, 2, 200),
+            add_entity_event(EntityId(30), 4, 4, 100),
+        ], &mut net);
+
+        assert_eq!(state.entities.len(), 3);
+        assert_eq!(state.entities.get(&EntityId(10)).unwrap().movement_speed, 150);
+        assert_eq!(state.entities.get(&EntityId(20)).unwrap().movement_speed, 200);
+        assert_eq!(state.entities.get(&EntityId(30)).unwrap().movement_speed, 100);
+    }
+
+    #[test]
+    fn entity_hashmap_re_announce_updates_existing() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Add entity.
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
+        assert_eq!(state.entities.len(), 1);
+
+        // Re-announce same entity with destination (MovingEntityAppearPacket).
+        let entity_data = EntityData {
+            entity_id: EntityId(42),
+            movement_speed: 150,
+            job_id: JobId(1002),
+            head: 1,
+            position: WorldPosition { x: 1, y: 1, direction: ragnarok_packets::Direction::South },
+            destination: Some(WorldPosition { x: 3, y: 3, direction: ragnarok_packets::Direction::South }),
+            health_points: 100,
+            maximum_health_points: 100,
+            head_direction: 0,
+            sex: Sex::Male,
+        };
+        state.tick(vec![], vec![NetworkEvent::AddEntity { entity_data }], &mut net);
+
+        // Still only one entity, not duplicated.
+        assert_eq!(state.entities.len(), 1);
+        // Entity should be moving.
+        assert!(state.entities.get(&EntityId(42)).unwrap().movement.is_some());
+    }
+
+    #[test]
+    fn entity_hashmap_find_entity_mut_checks_player_first() {
+        let mut net = new_mock_net();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Add NPC with different ID.
+        state.tick(vec![], vec![add_entity_event(EntityId(42), 2, 2, 200)], &mut net);
+
+        // UpdateEntityHealth for player — should update player, not search entities.
+        state.tick(vec![], vec![NetworkEvent::UpdateEntityHealth {
+            entity_id: EntityId(1),
+            health_points: 50,
+            maximum_health_points: 100,
+        }], &mut net);
+
+        assert_eq!(state.player.as_ref().unwrap().health_points, 50);
+
+        // UpdateEntityHealth for NPC — should find in HashMap.
+        state.tick(vec![], vec![NetworkEvent::UpdateEntityHealth {
+            entity_id: EntityId(42),
+            health_points: 30,
+            maximum_health_points: 100,
+        }], &mut net);
+
+        assert_eq!(state.entities.get(&EntityId(42)).unwrap().health_points, 30);
+    }
 }
