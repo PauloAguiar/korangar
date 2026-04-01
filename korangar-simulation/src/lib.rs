@@ -41,3 +41,4 @@ pub use shared_state::{
 };
 pub use sim_event::SimEvent;
 pub use sim_thread::{BufferedAction, SimThreadCommand, SimThreadHandle};
+pub use tracked::Generational;

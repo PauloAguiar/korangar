@@ -30,7 +30,7 @@ pub(crate) fn process_lobby_events(
                     login_data,
                     character_servers,
                 };
-                lobby_shared.lobby.set(lobby_state.clone());
+                lobby_shared.lobby.replace(lobby_state.clone());
             }
             NetworkEvent::LoginServerConnectionFailed { message, .. } => {
                 *lobby_state = LobbyState::Disconnected;
@@ -42,7 +42,7 @@ pub(crate) fn process_lobby_events(
             NetworkEvent::LoginServerDisconnected { reason } => {
                 if reason != korangar_networking::DisconnectReason::ClosedByClient {
                     *lobby_state = LobbyState::Disconnected;
-                    lobby_shared.lobby.set(lobby_state.clone());
+                    lobby_shared.lobby.replace(lobby_state.clone());
                 }
             }
             NetworkEvent::CharacterServerConnected { normal_slot_count } => {
@@ -79,7 +79,7 @@ pub(crate) fn process_lobby_events(
                     // Intentional disconnect (user clicked Back on char screen).
                     net.send(crate::network_command::NetworkCommand::DisconnectFromLoginServer);
                 }
-                lobby_shared.lobby.set(lobby_state.clone());
+                lobby_shared.lobby.replace(lobby_state.clone());
             }
             NetworkEvent::AccountId { .. } => {
                 // Ignored.
@@ -88,13 +88,13 @@ pub(crate) fn process_lobby_events(
                 if let LobbyState::CharacterServer { characters: chars, .. } = lobby_state {
                     *chars = characters;
                 }
-                lobby_shared.lobby.set(lobby_state.clone());
+                lobby_shared.lobby.replace(lobby_state.clone());
             }
             NetworkEvent::CharacterCreated { character_information } => {
                 if let LobbyState::CharacterServer { characters, .. } = lobby_state {
                     characters.push(character_information);
                 }
-                lobby_shared.lobby.set(lobby_state.clone());
+                lobby_shared.lobby.replace(lobby_state.clone());
             }
             NetworkEvent::CharacterCreationFailed { message, .. } => {
                 lobby_shared.errors.push(message.to_owned());
@@ -105,16 +105,16 @@ pub(crate) fn process_lobby_events(
             NetworkEvent::CharacterDeleted => {
                 // TODO: Track which character is being deleted in LobbyState
                 // and remove it here. For now just signal the UI.
-                lobby_shared.lobby.set(lobby_state.clone());
+                lobby_shared.lobby.replace(lobby_state.clone());
             }
             NetworkEvent::CharacterDeletionFailed { message, .. } => {
                 lobby_shared.errors.push(message.to_owned());
             }
             NetworkEvent::CharacterSlotSwitched => {
-                lobby_shared.lobby.set(lobby_state.clone());
+                lobby_shared.lobby.replace(lobby_state.clone());
             }
             NetworkEvent::CharacterSlotSwitchFailed => {
-                lobby_shared.lobby.set(lobby_state.clone());
+                lobby_shared.lobby.replace(lobby_state.clone());
             }
             NetworkEvent::CharacterSelected {
                 login_data: char_login_data,

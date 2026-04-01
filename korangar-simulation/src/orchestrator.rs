@@ -149,7 +149,7 @@ impl SimOrchestrator {
                 // Always sync the lobby value so shared state is readable
                 // even before a generation-bumping event. The generation
                 // is only bumped inside lobby_handler at meaningful points.
-                lobby_shared.lobby.set_silent(lobby_state.clone());
+                lobby_shared.lobby.sync(lobby_state.clone());
 
                 // Extract player entity data before dropping the lock.
                 let player_entity = if matches!(result, crate::lobby_handler::LobbyResult::TransitionToMap) {
@@ -204,8 +204,8 @@ impl SimOrchestrator {
                 // Write persistent state to shared game state (read-only from main).
                 {
                     let mut shared = self.shared_game_state.write().unwrap();
-                    shared.entity_states.set(result.entity_states);
-                    shared.ground_items.set(state.ground_items.values().cloned().collect());
+                    shared.entity_states.replace(result.entity_states);
+                    shared.ground_items.replace(state.ground_items.values().cloned().collect());
                     shared.ready = result.ready;
                     shared.tick = state.current_tick.0;
                     shared.buffered_target = result.buffered_target;

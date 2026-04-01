@@ -71,7 +71,7 @@ impl Client {
                 self.interface.close_window_with_class(WindowClass::CharacterCreation);
 
                 // Reopen character selection from current lobby state.
-                let state = self.sim_thread.lock_lobby_state().lobby.get().clone();
+                let state = self.sim_thread.lock_lobby_state().lobby.read().clone();
                 if let korangar_simulation::LobbyState::CharacterServer {
                     characters,
                     normal_slot_count,

@@ -10,7 +10,7 @@ use ragnarok_packets::{
 use crate::entity_state::SimEntityState;
 use crate::orchestrator::LobbyState;
 use crate::sim_event::SimEvent;
-use crate::tracked::Tracked;
+use crate::tracked::Generational;
 
 /// A chat message with text and color.
 #[derive(Debug, Clone)]
@@ -33,7 +33,7 @@ pub struct MapTransitionData {
 /// read by the main thread to render login/character UI.
 pub struct SharedLobbyState {
     /// Current lobby phase and its data (server list, character list).
-    pub lobby: Tracked<LobbyState>,
+    pub lobby: Generational<LobbyState>,
     /// Error messages for the user. Drained by the main thread each frame.
     pub errors: Vec<String>,
     /// Set when CharacterSelected transitions to map mode. The main thread
@@ -44,7 +44,7 @@ pub struct SharedLobbyState {
 impl Default for SharedLobbyState {
     fn default() -> Self {
         Self {
-            lobby: Tracked::new(LobbyState::Disconnected),
+            lobby: Generational::new(LobbyState::Disconnected),
             errors: Vec::new(),
             map_transition: None,
         }
@@ -191,8 +191,8 @@ pub struct PendingMapChange {
 /// read by the main thread to render the game world and UI.
 pub struct SharedGameState {
     // ── Simulation output ──────────────────────────────────
-    pub entity_states: Tracked<Vec<SimEntityState>>,
-    pub ground_items: Tracked<Vec<SharedGroundItem>>,
+    pub entity_states: Generational<Vec<SimEntityState>>,
+    pub ground_items: Generational<Vec<SharedGroundItem>>,
     pub ready: bool,
     pub tick: u32,
     pub buffered_target: Option<EntityId>,
@@ -201,51 +201,51 @@ pub struct SharedGameState {
     pub is_map_server_connected: bool,
 
     // ── Player state ───────────────────────────────────────
-    pub inventory: Tracked<Vec<InventoryItem<NoMetadata>>>,
-    pub friend_list: Tracked<Vec<Friend>>,
+    pub inventory: Generational<Vec<InventoryItem<NoMetadata>>>,
+    pub friend_list: Generational<Vec<Friend>>,
     pub chat_messages: Vec<ChatMessage>,
 
     // ── Stats & skills (persistent, written by sim, read by main) ────
-    pub stat_costs: Tracked<Option<StatCosts>>,
+    pub stat_costs: Generational<Option<StatCosts>>,
     /// Current player stats. The sim thread replaces entries by discriminant
     /// (each StatType variant overwrites the previous value for that stat).
-    pub player_stats: Tracked<Vec<StatType>>,
+    pub player_stats: Generational<Vec<StatType>>,
     /// Current skill tree. The sim thread applies UpdateSkill/RemoveSkill
     /// directly so this always reflects the latest state.
-    pub skill_tree: Tracked<Vec<SkillInformation>>,
+    pub skill_tree: Generational<Vec<SkillInformation>>,
 
     // ── Hotbar ────────────────────────────────────────────────
-    pub hotbar_slots: Tracked<Vec<HotkeyState>>,
+    pub hotbar_slots: Generational<Vec<HotkeyState>>,
 
     // ── Dialog ────────────────────────────────────────────────
-    pub dialog: Tracked<SharedDialogState>,
+    pub dialog: Generational<SharedDialogState>,
 
     // ── Shop ──────────────────────────────────────────────────
-    pub shop: Tracked<SharedShopState>,
+    pub shop: Generational<SharedShopState>,
 
     // ── Status effects ─────────────────────────────────────────
-    pub status_effects: Tracked<Vec<SharedStatusEffect>>,
+    pub status_effects: Generational<Vec<SharedStatusEffect>>,
 }
 
 impl Default for SharedGameState {
     fn default() -> Self {
         Self {
-            entity_states: Tracked::default(),
-            ground_items: Tracked::default(),
+            entity_states: Generational::default(),
+            ground_items: Generational::default(),
             ready: false,
             tick: 0,
             buffered_target: None,
             is_map_server_connected: false,
-            inventory: Tracked::default(),
-            friend_list: Tracked::default(),
+            inventory: Generational::default(),
+            friend_list: Generational::default(),
             chat_messages: Vec::new(),
-            stat_costs: Tracked::default(),
-            player_stats: Tracked::default(),
-            skill_tree: Tracked::default(),
-            hotbar_slots: Tracked::default(),
-            dialog: Tracked::default(),
-            shop: Tracked::default(),
-            status_effects: Tracked::default(),
+            stat_costs: Generational::default(),
+            player_stats: Generational::default(),
+            skill_tree: Generational::default(),
+            hotbar_slots: Generational::default(),
+            dialog: Generational::default(),
+            shop: Generational::default(),
+            status_effects: Generational::default(),
         }
     }
 }

@@ -9,32 +9,32 @@ impl Client {
         let ready = sim_state.ready;
         let entity_states_generation = sim_state.entity_states.generation();
         let entity_states = if entity_states_generation != self.generations.entity_states {
-            Some(sim_state.entity_states.get().clone())
+            Some(sim_state.entity_states.read().clone())
         } else {
             None
         };
         let buffered_target = sim_state.buffered_target;
         let stat_costs_generation = sim_state.stat_costs.generation();
         let stat_costs = if stat_costs_generation != self.generations.stat_costs {
-            Some(sim_state.stat_costs.get().clone())
+            Some(sim_state.stat_costs.read().clone())
         } else {
             None
         };
         let player_stats_generation = sim_state.player_stats.generation();
         let player_stats = if player_stats_generation != self.generations.player_stats {
-            Some(sim_state.player_stats.get().clone())
+            Some(sim_state.player_stats.read().clone())
         } else {
             None
         };
         let skill_tree_generation = sim_state.skill_tree.generation();
         let skill_tree = if skill_tree_generation != self.generations.skill_tree {
-            Some(sim_state.skill_tree.get().clone())
+            Some(sim_state.skill_tree.read().clone())
         } else {
             None
         };
         let friend_list_generation = sim_state.friend_list.generation();
         let friend_list = if friend_list_generation != self.generations.friend_list {
-            Some(sim_state.friend_list.get().clone())
+            Some(sim_state.friend_list.read().clone())
         } else {
             None
         };
@@ -46,31 +46,31 @@ impl Client {
         };
         let inventory_generation = sim_state.inventory.generation();
         let inventory = if inventory_generation != self.generations.inventory {
-            Some(sim_state.inventory.get().clone())
+            Some(sim_state.inventory.read().clone())
         } else {
             None
         };
         let hotbar_generation = sim_state.hotbar_slots.generation();
         let hotbar = if hotbar_generation != self.generations.hotbar {
-            Some(sim_state.hotbar_slots.get().clone())
+            Some(sim_state.hotbar_slots.read().clone())
         } else {
             None
         };
         let dialog_generation = sim_state.dialog.generation();
         let dialog = if dialog_generation != self.generations.dialog {
-            Some(sim_state.dialog.get().clone())
+            Some(sim_state.dialog.read().clone())
         } else {
             None
         };
         let shop_generation = sim_state.shop.generation();
         let shop = if shop_generation != self.generations.shop {
-            Some(sim_state.shop.get().clone())
+            Some(sim_state.shop.read().clone())
         } else {
             None
         };
         let ground_items_generation = sim_state.ground_items.generation();
         let ground_items = if ground_items_generation != self.generations.ground_items {
-            Some(sim_state.ground_items.get().clone())
+            Some(sim_state.ground_items.read().clone())
         } else {
             None
         };

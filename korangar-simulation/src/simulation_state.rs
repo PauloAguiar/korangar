@@ -212,7 +212,7 @@ impl SimulationState {
     /// request.
     fn process_hotbar_activation(&mut self, slot: ragnarok_packets::HotbarSlot, net: &mut impl crate::network_command::NetworkSender) {
         let shared = self.shared_state.read().unwrap();
-        let hotkey = shared.hotbar_slots.get().get(slot.0 as usize);
+        let hotkey = shared.hotbar_slots.read().get(slot.0 as usize);
 
         let Some(korangar_networking::HotkeyState::Bound(hotkey_data)) = hotkey else {
             return;
@@ -224,7 +224,7 @@ impl SimulationState {
                 let skill_level = ragnarok_packets::SkillLevel(hotkey_data.quantity_or_skill_level);
 
                 // Look up the skill in the skill tree to get its type.
-                let Some(skill_info) = shared.skill_tree.get().iter().find(|s| s.skill_id == skill_id) else {
+                let Some(skill_info) = shared.skill_tree.read().iter().find(|s| s.skill_id == skill_id) else {
                     return; // Skill not learned.
                 };
 
@@ -281,7 +281,7 @@ impl SimulationState {
             ragnarok_packets::HotkeyType::Item => {
                 let item_id = ragnarok_packets::ItemId(hotkey_data.item_or_skill_id);
                 // Look up the item in inventory to get its index.
-                let Some(item) = shared.inventory.get().iter().find(|i| i.item_id == item_id) else {
+                let Some(item) = shared.inventory.read().iter().find(|i| i.item_id == item_id) else {
                     return; // Item not in inventory.
                 };
                 let index = item.index;
