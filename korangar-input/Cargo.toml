@@ -1,0 +1,12 @@
+[package]
+name = "korangar-input"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ragnarok-packets = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+
+[features]
+debug = []

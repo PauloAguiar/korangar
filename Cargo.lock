@@ -1867,6 +1867,7 @@ dependencies = [
  "korangar-components",
  "korangar-container",
  "korangar-debug",
+ "korangar-input",
  "korangar-interface",
  "korangar-loaders",
  "korangar-networking",
@@ -1948,6 +1949,15 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "debug-macros",
+]
+
+[[package]]
+name = "korangar-input"
+version = "0.1.0"
+dependencies = [
+ "ragnarok-packets",
+ "ron",
+ "serde",
 ]
 
 [[package]]

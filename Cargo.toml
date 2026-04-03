@@ -28,6 +28,7 @@ korangar-audio = { path = "korangar-audio" }
 korangar-collision = { path = "korangar-collision" }
 korangar-container = { path = "korangar-container" }
 korangar-debug = { path = "korangar-debug" }
+korangar-input = { path = "korangar-input" }
 korangar-interface = { path = "korangar-interface" }
 korangar-loaders = { path = "korangar-loaders" }
 korangar-networking = { path = "korangar-networking" }
