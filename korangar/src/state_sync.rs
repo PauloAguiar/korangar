@@ -1,5 +1,38 @@
 use super::*;
 
+/// Snapshot of data read from SharedGameState during the lock window.
+/// Passed to sub-methods to avoid a huge number of individual parameters.
+pub(crate) struct SharedStateSnapshot {
+    pub(crate) ready: bool,
+    pub(crate) entity_states: Option<Vec<korangar_simulation::SimEntityState>>,
+    pub(crate) entity_states_generation: u64,
+    pub(crate) buffered_target: Option<korangar_simulation::EntityId>,
+    pub(crate) sim_events: Vec<korangar_simulation::SimEvent>,
+    pub(crate) return_to_lobby: bool,
+    pub(crate) stat_costs: Option<Option<korangar_simulation::StatCosts>>,
+    pub(crate) stat_costs_generation: u64,
+    pub(crate) player_stats: Option<Vec<korangar_simulation::StatType>>,
+    pub(crate) player_stats_generation: u64,
+    pub(crate) skill_tree: Option<Vec<korangar_simulation::SkillInformation>>,
+    pub(crate) skill_tree_generation: u64,
+    pub(crate) friend_list: Option<Vec<korangar_simulation::Friend>>,
+    pub(crate) friend_list_generation: u64,
+    pub(crate) chat_count: usize,
+    pub(crate) new_chat_messages: Vec<korangar_simulation::shared_state::ChatMessage>,
+    pub(crate) inventory: Option<Vec<korangar_simulation::InventoryItem<korangar_simulation::NoMetadata>>>,
+    pub(crate) inventory_generation: u64,
+    pub(crate) hotbar: Option<Vec<korangar_simulation::HotkeyState>>,
+    pub(crate) hotbar_generation: u64,
+    pub(crate) dialog: Option<korangar_simulation::SharedDialogState>,
+    pub(crate) dialog_generation: u64,
+    pub(crate) shop: Option<korangar_simulation::SharedShopState>,
+    pub(crate) shop_generation: u64,
+    pub(crate) ground_items: Option<Vec<korangar_simulation::SharedGroundItem>>,
+    pub(crate) ground_items_generation: u64,
+    pub(crate) client_tick_sync: Option<(ClientTick, std::time::Instant)>,
+    pub(crate) pending_map_change: Option<korangar_simulation::PendingMapChange>,
+}
+
 /// Tracks the last-seen generation counters for shared state polling.
 /// Reset on map transitions to force re-application of all state.
 pub(crate) struct SharedStateGenerations {

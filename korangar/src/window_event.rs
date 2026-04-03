@@ -1,0 +1,183 @@
+use super::*;
+
+impl ApplicationHandler for Client {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // To be as portable as possible, winit recommends to initialize the window and
+        // graphics backend after the first resume event is received.
+        if self.window.is_none() {
+            time_phase!("create window", {
+                let reader = ImageReader::with_format(Cursor::new(ICON_DATA), ImageFormat::Png);
+                let image_buffer = reader.decode().unwrap().to_rgba8();
+                let image_data = image_buffer.as_bytes().to_vec();
+
+                assert_eq!(image_buffer.width(), image_buffer.height(), "icon must be square");
+                let icon = Icon::from_rgba(image_data, image_buffer.width(), image_buffer.height()).unwrap();
+
+                let window_attributes = Window::default_attributes()
+                    .with_inner_size(LogicalSize {
+                        width: INITIAL_SCREEN_SIZE.width,
+                        height: INITIAL_SCREEN_SIZE.height,
+                    })
+                    .with_title(CLIENT_NAME)
+                    .with_window_icon(Some(icon))
+                    .with_visible(false);
+                let window = Arc::new(event_loop.create_window(window_attributes).unwrap());
+
+                let backend_name = self.graphics_engine.get_backend_name();
+                let git_hash = option_env!("KORANGAR_GIT_HASH").unwrap_or("unknown");
+                window.set_title(&format!("{CLIENT_NAME} ({}) [{}]", str::to_uppercase(&backend_name), git_hash));
+                window.set_cursor_visible(false);
+
+                self.window = Some(window);
+
+                #[cfg(feature = "debug")]
+                print_debug!("created {}", "window".magenta());
+            });
+        }
+
+        // Android devices need to drop the surface on suspend, so we might need to
+        // re-create it.
+        if let Some(window) = self.window.as_ref() {
+            let path = client_state().graphics_settings();
+            let graphics_settings = self.client_state.follow(path);
+
+            self.graphics_engine.on_resume(
+                window.clone(),
+                graphics_settings.triple_buffering,
+                graphics_settings.vsync,
+                graphics_settings.limit_framerate,
+                graphics_settings.shadow_resolution,
+                graphics_settings.texture_filtering,
+                graphics_settings.msaa,
+                graphics_settings.ssaa,
+                graphics_settings.screen_space_anti_aliasing,
+                graphics_settings.high_quality_interface,
+            );
+
+            // Update graphics settings capabilities based on the new surface.
+            // We don't expect the capabilities to change on consecutive calls but we
+            // can't get the present mode info when initializing the client, so
+            // we do it here instead.
+            self.client_state
+                .follow_mut(client_state().graphics_settings_capabilities())
+                .update(
+                    self.graphics_engine.get_supported_msaa(),
+                    self.graphics_engine.get_present_mode_info(),
+                );
+
+            window.set_visible(true);
+        }
+
+        if *self.client_state.follow(client_state().audio_settings().mute_on_focus_loss()) {
+            self.audio_engine.mute(false);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
+        #[cfg(feature = "debug")]
+        let egui_wants_pointer = false;
+        #[cfg(feature = "debug")]
+        let egui_wants_keyboard = false;
+
+        match event {
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+            }
+            WindowEvent::Resized(screen_size) => {
+                let screen_size = screen_size.max(PhysicalSize::new(1, 1)).into();
+                *self.client_state.follow_mut(client_state().window_size()) = screen_size;
+                self.graphics_engine.on_resize(screen_size);
+                self.interface.update_window_size(screen_size);
+                self.interface_renderer.update_window_size(screen_size);
+                self.bottom_interface_renderer.update_window_size(screen_size);
+                self.middle_interface_renderer.update_window_size(screen_size);
+                self.top_interface_renderer.update_window_size(screen_size);
+                self.effect_renderer.update_window_size(screen_size);
+
+                if let Some(window) = self.window.as_ref() {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.input_system.reset();
+                }
+
+                if *self.client_state.follow(client_state().audio_settings().mute_on_focus_loss()) {
+                    if !focused {
+                        self.audio_engine.mute(true);
+                    } else {
+                        self.audio_engine.mute(false);
+                    }
+                }
+            }
+            WindowEvent::CursorLeft { .. } => self.mouse_cursor.hide(),
+            WindowEvent::CursorEntered { .. } => self.mouse_cursor.show(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.input_system.update_mouse_position(position);
+            }
+            WindowEvent::MouseInput { button, state, .. } => {
+                // Always update button state so press/release tracking
+                // stays consistent. Blocking releases causes stuck buttons.
+                self.input_system.update_mouse_buttons(button, state);
+
+                // But reset the input system when egui takes focus so the
+                // game doesn't act on clicks meant for the overlay.
+                #[cfg(feature = "debug")]
+                if egui_wants_pointer {
+                    self.input_system.reset();
+                    return;
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                #[cfg(feature = "debug")]
+                if egui_wants_pointer {
+                    return;
+                }
+                self.input_system.update_mouse_wheel(delta);
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                // Always update key state so the state machine stays
+                // consistent (no stuck keys from blocked releases).
+                if let PhysicalKey::Code(keycode) = event.physical_key {
+                    self.input_system.update_keyboard(keycode, event.state);
+                }
+
+                #[cfg(feature = "debug")]
+                if egui_wants_keyboard {
+                    self.input_system.reset();
+                    return;
+                }
+
+                // TODO: NHA We should also support IME in the long term (winit::event::Ime)
+                if let Some(text) = event.text
+                    && event.state.is_pressed()
+                {
+                    for char in text.chars() {
+                        self.input_system.buffer_character(char);
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.render_frame(event_loop);
+
+                if let Some(window) = self.window.as_mut() {
+                    window.request_redraw();
+                }
+            }
+            _ignored => {}
+        }
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.graphics_engine.on_suspended();
+
+        if let Some(window) = self.window.as_ref() {
+            window.set_visible(false);
+        }
+
+        if *self.client_state.follow(client_state().audio_settings().mute_on_focus_loss()) {
+            self.audio_engine.mute(true);
+        }
+    }
+}
