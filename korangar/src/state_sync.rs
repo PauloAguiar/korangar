@@ -117,7 +117,7 @@ impl Client {
         drop(sim_state);
 
         // Drain one-shot frame output from the separate Mutex.
-        let mut frame = self.sim_thread.take_frame_output();
+        let frame = self.sim_thread.take_frame_output();
 
         SharedStateSnapshot {
             ready,

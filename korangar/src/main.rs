@@ -54,7 +54,6 @@ mod sim_events;
 mod state_sync;
 mod ui_action;
 
-use std::collections::HashMap;
 use std::io::Cursor;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -73,15 +72,13 @@ use korangar_debug::profiling::Profiler;
 use korangar_interface::Interface;
 use korangar_interface::layout::MouseButton;
 use korangar_simulation::{
-    ClientTick, HotbarSlot, HotkeyState, HotkeyType, ItemId, MessageColor, SellItem, SkillId, SkillLevel, SupportedPacketVersion,
+    ClientTick, HotbarSlot, HotkeyState, HotkeyType, ItemId, MessageColor, SellItem, SkillId, SkillLevel,
     TilePosition, UnitId,
 };
 #[cfg(feature = "debug")]
 use networking::PacketHistory;
 use renderer::InterfaceRenderer;
 use rust_state::{ManuallyAssertExt, State};
-#[cfg(feature = "debug")]
-use rust_state::{VecIndexExt, VecLookupExt};
 use settings::{
     AudioSettings, AudioSettingsPathExt, GraphicsSettingsCapabilities, GraphicsSettingsPathExt, InterfaceSettings,
     InterfaceSettingsPathExt, OutputDeviceOption, OutputDeviceOptionId,
@@ -238,8 +235,6 @@ struct ActiveStatusEffect {
     values: [u32; 3],
 }
 
-/// Saved connection/login data for reconnecting to servers.
-
 use crate::rendering::FrameContext;
 use crate::state_sync::SharedStateGenerations;
 
@@ -334,8 +329,6 @@ struct Client {
 
     pub(crate) input_event_buffer: Vec<InputEvent>,
 
-    /// Simulation context: networking, connection state, path finder.
-    /// Will move to the simulation thread in a future phase.
     pub(crate) particle_holder: ParticleHolder,
     pub(crate) point_light_manager: PointLightManager,
     pub(crate) effect_holder: EffectHolder,
@@ -381,7 +374,6 @@ struct Client {
     /// Lightweight collision data extracted from the map for simulation.
     /// Updated whenever a new map is loaded.
     pub(crate) map_collision_data: Option<Arc<korangar_simulation::MapCollisionData>>,
-    /// Latest simulation snapshot. Produced each frame after entity updates.
     /// Simulation thread handle. Runs entity position updates at a fixed rate.
     pub(crate) sim_thread: korangar_simulation::SimThreadHandle,
     /// Last-seen generation counters for shared state polling.

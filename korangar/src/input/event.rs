@@ -317,7 +317,7 @@ pub enum GameEvent {
     StatUp { stat_type: StatUpType },
     /// Distribute skill points to meet all requirements for a given skill and
     /// put a single point into the provided skill. If the player does not
-    /// have enough skill points, this will skill as much of the
+    /// have enough skill points, this will level as many of the
     /// dependencies as possible.
     DistributePointsForSkill {
         /// Id of the skill to level up.
