@@ -12,7 +12,8 @@ use crate::renderer::MarkerRenderer;
 #[cfg(feature = "debug")]
 use crate::world::MarkerIdentifier;
 use crate::world::{Map, ObjectKey, PointShadowCamera, ResourceSetBuffer};
-use crate::{Camera, Color, NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS};
+use crate::rendering::NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS;
+use crate::{Camera, Color};
 
 pub trait LightSourceExt {
     fn offset(&mut self, offset: Vector3<f32>);

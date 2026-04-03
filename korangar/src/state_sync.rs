@@ -1,5 +1,45 @@
 use super::*;
 
+/// Tracks the last-seen generation counters for shared state polling.
+/// Reset on map transitions to force re-application of all state.
+pub(crate) struct SharedStateGenerations {
+    pub(crate) entity_states: u64,
+    pub(crate) stat_costs: u64,
+    pub(crate) player_stats: u64,
+    pub(crate) skill_tree: u64,
+    pub(crate) friend_list: u64,
+    pub(crate) inventory: u64,
+    pub(crate) hotbar: u64,
+    pub(crate) dialog: u64,
+    pub(crate) shop: u64,
+    pub(crate) ground_items: u64,
+    pub(crate) lobby: u64,
+    pub(crate) chat_count: usize,
+}
+
+impl SharedStateGenerations {
+    pub(crate) fn new() -> Self {
+        Self {
+            entity_states: 0,
+            stat_costs: 0,
+            player_stats: 0,
+            skill_tree: 0,
+            friend_list: 0,
+            inventory: 0,
+            hotbar: 0,
+            dialog: 0,
+            shop: 0,
+            ground_items: 0,
+            lobby: 0,
+            chat_count: 0,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
 impl Client {
     /// Read all fields from SharedGameState (read lock) and SimFrameOutput
     /// (mutex drain), then release both.

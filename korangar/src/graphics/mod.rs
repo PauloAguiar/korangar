@@ -48,7 +48,7 @@ pub use self::shader_compiler::ShaderCompiler;
 pub use self::surface::*;
 pub use self::texture::*;
 pub use self::vertices::*;
-use crate::NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS;
+use crate::rendering::NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS;
 use crate::graphics::sampler::{SamplerType, create_new_sampler};
 use crate::loaders::{ImageType, TextureLoader};
 

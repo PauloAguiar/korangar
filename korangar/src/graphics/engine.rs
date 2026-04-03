@@ -28,7 +28,8 @@ use crate::graphics::instruction::RenderInstruction;
 use crate::graphics::passes::*;
 use crate::graphics::shader_compiler::ShaderCompiler;
 use crate::loaders::TextureLoader;
-use crate::{NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS, init_tls_rand};
+use crate::init_tls_rand;
+use crate::rendering::NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS;
 
 pub struct GraphicsEngineDescriptor {
     pub capabilities: Capabilities,
