@@ -62,9 +62,7 @@ impl Client {
                             self.start_camera.set_focus_point(START_CAMERA_FOCUS_POINT);
                             self.directional_shadow_camera.set_level_bound(map.get_level_bound());
                             self.sim_thread
-                                .send(korangar_simulation::SimThreadCommand::Game(
-                                    korangar_simulation::GameCommand::MapLoaded { collision_data: cd },
-                                ));
+                                .send_game(korangar_simulation::GameCommand::MapLoaded { collision_data: cd });
                         }
                         false => {
                             // Normal map switch
@@ -83,9 +81,7 @@ impl Client {
 
                             self.directional_shadow_camera.set_level_bound(map.get_level_bound());
                             self.sim_thread
-                                .send(korangar_simulation::SimThreadCommand::Game(
-                                    korangar_simulation::GameCommand::MapLoaded { collision_data: cd },
-                                ));
+                                .send_game(korangar_simulation::GameCommand::MapLoaded { collision_data: cd });
                         }
                     }
                 }

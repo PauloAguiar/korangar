@@ -396,10 +396,7 @@ struct Client {
 }
 
 impl Client {
-    /// Send a command to the simulation thread.
-    fn send_command(&self, command: korangar_simulation::SimThreadCommand) {
-        self.sim_thread.send(command);
-    }
+
 
     fn init(sync_cache: bool) -> Option<Self> {
         time_phase!("load graphics settings", {
@@ -923,9 +920,7 @@ impl Client {
             && entity.are_details_unavailable()
         {
             self.sim_thread
-                .send(korangar_simulation::SimThreadCommand::Game(
-                    korangar_simulation::GameCommand::EntityDetails(entity_id),
-                ));
+                .send_game(korangar_simulation::GameCommand::EntityDetails(entity_id));
             entity.set_details_requested();
         }
 

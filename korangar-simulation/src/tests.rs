@@ -163,7 +163,7 @@ mod sim_state_tests {
     use crate::SimEvent;
     use crate::collision::MapCollisionData;
     use crate::shared_state::{SimInterfaceEffect, SimWindowClass, SkillTargetingRequest};
-    use crate::sim_thread::{BufferedAction, GameCommand, LobbyCommand, SimThreadCommand};
+    use crate::sim_thread::{BufferedAction, GameCommand, LobbyCommand};
     use crate::simulation_state::SimulationState;
 
     // ── Mock connection types ──────────────────────────────────
@@ -1000,10 +1000,10 @@ mod sim_state_tests {
         character: &mut MockCharacterConnection,
         map: &mut MockMapConnection,
     ) {
-        orch.pump(vec![], vec![login_connected_event()], login, character, map);
-        orch.pump(vec![], vec![char_server_connected_event()], login, character, map);
-        orch.pump(vec![], vec![character_list_event()], login, character, map);
-        orch.pump(vec![], vec![character_selected_event()], login, character, map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], login, character, map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], login, character, map);
+        orch.pump(vec![], vec![], vec![character_list_event()], login, character, map);
+        orch.pump(vec![], vec![], vec![character_selected_event()], login, character, map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
     }
 
@@ -1027,7 +1027,7 @@ mod sim_state_tests {
     fn lifecycle_login_connects() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
         // LoginServerConnected is consumed by the sim, not forwarded.
@@ -1039,6 +1039,7 @@ mod sim_state_tests {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::LoginServerConnectionFailed {
                 reason: korangar_networking::UnifiedLoginFailedReason::ServerClosed,
@@ -1056,11 +1057,11 @@ mod sim_state_tests {
     fn lifecycle_login_to_character_server() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         drain_sim_events(&orch);
 
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         assert!(drain_sim_events(&orch).is_empty());
@@ -1070,12 +1071,13 @@ mod sim_state_tests {
     fn lifecycle_char_server_disconnect_returns_to_login() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ClosedByClient,
@@ -1093,12 +1095,12 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Step 1: Connect to login server.
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // Step 2: Connect to character server.
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Step 3: Select character → transitions to Map.
@@ -1110,15 +1112,16 @@ mod sim_state_tests {
     fn lifecycle_map_disconnect_returns_to_lobby() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
         drain_sim_events(&orch);
 
         // Unexpected map server disconnect returns to lobby.
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::MapServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ConnectionError,
@@ -1134,14 +1137,15 @@ mod sim_state_tests {
     fn lifecycle_char_disconnect_during_map_stays_in_map() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
 
         // CharacterServerDisconnected is expected during char→map transition.
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ClosedByClient,
@@ -1161,7 +1165,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Map(_)));
         drain_sim_events(&orch);
 
-        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
     }
 
@@ -1177,7 +1181,7 @@ mod sim_state_tests {
             game_sys.state.ready = true;
             game_sys.state.set_tick(ragnarok_packets::ClientTick(1000));
         }
-        orch.pump(vec![], vec![add_entity_event(EntityId(100), 1, 1, 200)], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![add_entity_event(EntityId(100), 1, 1, 200)], &mut login, &mut character, &mut map);
 
         // Verify shared state has entities and is ready.
         {
@@ -1187,7 +1191,7 @@ mod sim_state_tests {
         }
 
         // Logout → shared state should be cleared by the map handler.
-        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
 
         {
             let shared = orch.shared_game_state().read().unwrap();
@@ -1207,10 +1211,11 @@ mod sim_state_tests {
             game_sys.state.ready = true;
             game_sys.state.set_tick(ragnarok_packets::ClientTick(1000));
         }
-        orch.pump(vec![], vec![add_entity_event(EntityId(100), 1, 1, 200)], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![add_entity_event(EntityId(100), 1, 1, 200)], &mut login, &mut character, &mut map);
 
         // Unexpected map server disconnect.
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::MapServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ConnectionError,
@@ -1236,21 +1241,21 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Login → CharacterServer → Map.
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
 
         // Logout → back to Lobby.
-        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         // Login again → Map again.
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
     }
@@ -1259,11 +1264,12 @@ mod sim_state_tests {
     fn lifecycle_char_server_connection_failed() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // Character server connection fails → back to Disconnected.
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterServerConnectionFailed {
                 message: "Connection refused",
@@ -1280,13 +1286,14 @@ mod sim_state_tests {
     fn lifecycle_char_selection_failed() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Character selection fails → stays in CharacterServer.
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterSelectionFailed {
                 message: "Rejected",
@@ -1303,11 +1310,12 @@ mod sim_state_tests {
     fn lifecycle_login_server_unexpected_disconnect() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // Unexpected disconnect → back to Disconnected.
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::LoginServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ConnectionError,
@@ -1326,14 +1334,14 @@ mod sim_state_tests {
 
         for _ in 0..3 {
             // Login → CharacterServer → Map.
-            orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-            orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-            orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+            orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+            orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+            orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
             enter_map(&mut orch, &mut login, &mut character, &mut map);
             assert!(matches!(orch.mode, SimMode::Map(_)));
 
             // Logout → Lobby.
-            orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
+            orch.pump(vec![], vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
             assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
         }
     }
@@ -1346,7 +1354,7 @@ mod sim_state_tests {
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         // Login → should increment lobby_generation.
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
     }
@@ -1357,18 +1365,18 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Login → increments lobby_generation.
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         let gen_after_login = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after_login > 0);
 
         // CharacterServerConnected → does NOT increment lobby_generation (waits for
         // CharacterList).
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
         let gen_after_char_server = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert_eq!(gen_after_char_server, gen_after_login);
 
         // CharacterList → NOW increments lobby_generation.
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         let gen_after_char_list = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after_char_list > gen_after_char_server);
     }
@@ -1379,9 +1387,9 @@ mod sim_state_tests {
     fn lifecycle_char_server_closed_by_client_emits_lobby_changed_and_disconnects_login() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Record generation before action and reset connection mocks.
@@ -1390,6 +1398,7 @@ mod sim_state_tests {
 
         // User clicks Back → ClosedByClient.
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ClosedByClient,
@@ -1416,9 +1425,9 @@ mod sim_state_tests {
     fn lifecycle_char_server_unexpected_disconnect_emits_lobby_changed() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -1426,6 +1435,7 @@ mod sim_state_tests {
 
         // Unexpected disconnect (connection error).
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ConnectionError,
@@ -1451,9 +1461,9 @@ mod sim_state_tests {
     fn lifecycle_character_created_adds_to_lobby() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         // Verify we start with 1 character.
         {
@@ -1470,6 +1480,7 @@ mod sim_state_tests {
         // Create a new character.
         let new_char = test_character_info(2, "NewChar", 1);
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterCreated {
                 character_information: new_char,
@@ -1501,13 +1512,13 @@ mod sim_state_tests {
     fn lifecycle_character_deleted_emits_lobby_changed() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
-        orch.pump(vec![], vec![NetworkEvent::CharacterDeleted], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![NetworkEvent::CharacterDeleted], &mut login, &mut character, &mut map);
 
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
@@ -1519,13 +1530,13 @@ mod sim_state_tests {
     fn lifecycle_character_slot_switched_emits_lobby_changed() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
-        orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitched], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![NetworkEvent::CharacterSlotSwitched], &mut login, &mut character, &mut map);
 
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
@@ -1537,12 +1548,13 @@ mod sim_state_tests {
     fn lifecycle_account_id_ignored() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::AccountId {
                 account_id: ragnarok_packets::AccountId(999),
@@ -1568,14 +1580,14 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Send a Login action while in Lobby mode.
-        let cmd = SimThreadCommand::Lobby(LobbyCommand::Login {
+        let cmd = LobbyCommand::Login {
             address: "127.0.0.1".to_string(),
             port: 6900,
             username: "test".to_string(),
             password: "pass".to_string(),
             packet_version: Some(20220406),
-        });
-        orch.pump(vec![cmd], vec![], &mut login, &mut character, &mut map);
+        };
+        orch.pump(vec![cmd], vec![], vec![], &mut login, &mut character, &mut map);
 
         assert!(!login.connect_calls.is_empty());
     }
@@ -1615,8 +1627,8 @@ mod sim_state_tests {
             };
         }
 
-        let cmd = SimThreadCommand::Lobby(LobbyCommand::SelectServer { server: server.clone() });
-        orch.pump(vec![cmd], vec![], &mut login, &mut character, &mut map);
+        let cmd = LobbyCommand::SelectServer { server: server.clone() };
+        orch.pump(vec![cmd], vec![], vec![], &mut login, &mut character, &mut map);
 
         assert!(orch.saved_connection.is_some());
         let saved = orch.saved_connection.as_ref().unwrap();
@@ -1660,8 +1672,8 @@ mod sim_state_tests {
         }
 
         // Populate saved_connection.
-        let cmd = SimThreadCommand::Lobby(LobbyCommand::SelectServer { server: server.clone() });
-        orch.pump(vec![cmd], vec![], &mut login, &mut character, &mut map);
+        let cmd = LobbyCommand::SelectServer { server: server.clone() };
+        orch.pump(vec![cmd], vec![], vec![], &mut login, &mut character, &mut map);
         assert!(orch.saved_connection.is_some());
 
         // Now go through the normal login flow to enter map.
@@ -1669,7 +1681,7 @@ mod sim_state_tests {
         assert!(matches!(orch.mode, SimMode::Map(_)));
 
         // Logout.
-        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         // After logout, the orchestrator should have sent ConnectToCharacterServer
@@ -1678,7 +1690,7 @@ mod sim_state_tests {
 
         // Now simulate the char server responding with CharacterServerConnected
         // from Disconnected state (reconnect flow).
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         // Should transition to CharacterServer state using saved login_data.
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
@@ -1699,8 +1711,8 @@ mod sim_state_tests {
     fn lifecycle_character_list_populates_shared_lobby_state() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         // Before CharacterList, shared state should have empty characters.
         {
@@ -1713,7 +1725,7 @@ mod sim_state_tests {
         }
 
         // Receive CharacterList.
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         // Shared state should now have the character.
         {
@@ -1752,7 +1764,7 @@ mod sim_state_tests {
                 unknown: [0; 128],
             }],
         };
-        orch.pump(vec![], vec![login_event], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_event], &mut login, &mut character, &mut map);
 
         // Verify shared lobby state has the login data and character servers.
         let shared = orch.shared_lobby_state().read().unwrap();
@@ -1989,7 +2001,7 @@ mod sim_state_tests {
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         // CharacterServerConnected arrives with no prior login and no saved_connection.
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         // Should stay Disconnected (the `continue` path).
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
@@ -2008,15 +2020,16 @@ mod sim_state_tests {
     fn lobby_character_creation_failed_emits_show_error() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Clear previous errors.
         orch.shared_lobby_state().write().unwrap().errors.clear();
 
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterCreationFailed {
                 message: "Name already used",
@@ -2049,13 +2062,14 @@ mod sim_state_tests {
     fn lobby_character_deletion_failed_emits_show_error() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         orch.shared_lobby_state().write().unwrap().errors.clear();
 
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterDeletionFailed {
                 message: "Not allowed",
@@ -2078,13 +2092,13 @@ mod sim_state_tests {
     fn lobby_character_slot_switch_failed_emits_lobby_changed() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
-        orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitchFailed], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![NetworkEvent::CharacterSlotSwitchFailed], &mut login, &mut character, &mut map);
 
         // State should remain CharacterServer.
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
@@ -2101,14 +2115,14 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Stay in LoginServer state (don't connect to char server).
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         character.disconnect_count = 0;
         map.connect_count = 0;
 
         // CharacterSelected arrives in LoginServer state → should be ignored.
-        orch.pump(vec![], vec![character_selected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_selected_event()], &mut login, &mut character, &mut map);
 
         // Should still be in LoginServer (no transition to map).
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
@@ -2127,7 +2141,7 @@ mod sim_state_tests {
     fn lobby_update_client_tick_is_ignored() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
         login.connect_calls.clear();
@@ -2135,6 +2149,7 @@ mod sim_state_tests {
         map.packets.clear();
 
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::UpdateClientTick {
                 client_tick: ragnarok_packets::ClientTick(5000),
@@ -2164,7 +2179,7 @@ mod sim_state_tests {
     fn lobby_unexpected_event_is_ignored() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
         login.connect_calls.clear();
@@ -2173,6 +2188,7 @@ mod sim_state_tests {
 
         // Send an event that only makes sense in map mode.
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::ChangeMap {
                 map_name: "prontera".to_string(),
@@ -2202,12 +2218,13 @@ mod sim_state_tests {
     fn lobby_login_server_disconnected_closed_by_client_ignored() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::LoginServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ClosedByClient,
@@ -2233,12 +2250,12 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Stay in LoginServer state.
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         // State should still be LoginServer (characters not stored anywhere).
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
@@ -2256,13 +2273,14 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Stay in LoginServer state.
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         let new_char = test_character_info(5, "Ghost", 0);
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterCreated {
                 character_information: new_char,
@@ -2285,11 +2303,11 @@ mod sim_state_tests {
     fn lobby_multiple_character_lists_replace_not_append() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         // First CharacterList with 1 character.
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         {
             let shared = orch.shared_lobby_state().read().unwrap();
             if let LobbyState::CharacterServer { characters, .. } = shared.lobby.read() {
@@ -2300,7 +2318,7 @@ mod sim_state_tests {
         }
 
         // Second CharacterList with 0 characters (should replace, not append).
-        orch.pump(vec![], vec![NetworkEvent::CharacterList { characters: vec![] }], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![NetworkEvent::CharacterList { characters: vec![] }], &mut login, &mut character, &mut map);
         {
             let shared = orch.shared_lobby_state().read().unwrap();
             if let LobbyState::CharacterServer { characters, .. } = shared.lobby.read() {
@@ -2317,15 +2335,15 @@ mod sim_state_tests {
     fn lobby_character_selected_emits_correct_commands_and_notification() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         character.disconnect_count = 0;
         map.connect_count = 0;
         map.packets.clear();
 
-        orch.pump(vec![], vec![character_selected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_selected_event()], &mut login, &mut character, &mut map);
 
         // Should transition to Map mode.
         assert!(matches!(orch.mode, SimMode::Map(_)));
@@ -2351,6 +2369,7 @@ mod sim_state_tests {
 
         orch.pump(
             vec![],
+            vec![],
             vec![NetworkEvent::LoginServerConnectionFailed {
                 reason: korangar_networking::UnifiedLoginFailedReason::ServerClosed,
                 message: "closed",
@@ -2370,11 +2389,12 @@ mod sim_state_tests {
     fn lobby_char_server_connection_failed_emits_show_error() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         orch.shared_lobby_state().write().unwrap().errors.clear();
 
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterServerConnectionFailed {
                 message: "Connection refused",
@@ -2402,10 +2422,10 @@ mod sim_state_tests {
     fn lobby_char_server_connected_sends_request_character_list() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         character.packets.clear();
 
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         assert!(character.packets.iter().any(|c| matches!(c, CharacterServerPacket::RequestCharacterList)));
     }
@@ -2415,13 +2435,14 @@ mod sim_state_tests {
     fn lobby_char_selection_failed_emits_show_error() {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         orch.shared_lobby_state().write().unwrap().errors.clear();
 
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::CharacterSelectionFailed {
                 message: "Rejected",
@@ -4723,10 +4744,10 @@ mod sim_state_tests {
         // Simulate a map load in progress: collision_data is still None.
         // (enter_map only transitions the mode, it doesn't set collision data.)
         // Defer some entity events to prove they're cleaned up.
-        orch.pump(vec![], vec![add_entity_event(EntityId(50), 1, 1, 150)], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![add_entity_event(EntityId(50), 1, 1, 150)], &mut login, &mut character, &mut map);
 
         // Logout while map is still loading.
-        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
 
         // Should be back in Lobby.
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
@@ -4747,10 +4768,11 @@ mod sim_state_tests {
         enter_map(&mut orch, &mut login, &mut character, &mut map);
 
         // Defer entity events (no collision data yet).
-        orch.pump(vec![], vec![add_entity_event(EntityId(50), 1, 1, 150)], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![add_entity_event(EntityId(50), 1, 1, 150)], &mut login, &mut character, &mut map);
 
         // Unexpected disconnect.
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::MapServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ConnectionError,
@@ -4768,7 +4790,7 @@ mod sim_state_tests {
     }
 
     // ══════════════════════════════════════════════════════════════
-    // SimThreadCommand coverage
+    // LobbyCommand / GameCommand coverage
     // ══════════════════════════════════════════════════════════════
 
     #[test]
@@ -4810,9 +4832,10 @@ mod sim_state_tests {
 
         // Send a PlayerMoveRequest — should clear the buffered action.
         orch.pump(
-            vec![SimThreadCommand::Game(GameCommand::PlayerMoveRequest {
+            vec![],
+            vec![GameCommand::PlayerMoveRequest {
                 destination: TilePosition { x: 5, y: 5 },
-            })],
+            }],
             vec![],
             &mut login,
             &mut character,
@@ -4838,15 +4861,16 @@ mod sim_state_tests {
         if let SimMode::Map(game_sys) = &mut orch.mode {
             game_sys.state.collision_data = Some(test_collision_5x5());
         }
-        orch.pump(vec![], vec![add_entity_event(monster_id, 2, 2, 150)], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![add_entity_event(monster_id, 2, 2, 150)], &mut login, &mut character, &mut map);
 
         // Send PlayerInteractRequest with auto_attack: true.
         map.packets.clear();
         orch.pump(
-            vec![SimThreadCommand::Game(GameCommand::PlayerInteractRequest {
+            vec![],
+            vec![GameCommand::PlayerInteractRequest {
                 entity_id: monster_id,
                 auto_attack: true,
-            })],
+            }],
             vec![],
             &mut login,
             &mut character,
@@ -5111,7 +5135,7 @@ mod sim_state_tests {
         map.packets.clear();
 
         // Send an Action while in Map mode.
-        orch.pump(vec![SimThreadCommand::Game(GameCommand::NextDialog(EntityId(42)))], vec![], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![GameCommand::NextDialog(EntityId(42))], vec![], &mut login, &mut character, &mut map);
 
         // Action should be translated and forwarded immediately.
         assert!(
@@ -5130,14 +5154,14 @@ mod sim_state_tests {
     // command → lobby state transition.
     // ══════════════════════════════════════════════════════════════
 
-    fn login_command(address: &str, port: u16, packet_version: Option<u64>) -> SimThreadCommand {
-        SimThreadCommand::Lobby(LobbyCommand::Login {
+    fn login_command(address: &str, port: u16, packet_version: Option<u64>) -> LobbyCommand {
+        LobbyCommand::Login {
             address: address.to_string(),
             port,
             username: "testuser".to_string(),
             password: "testpass".to_string(),
             packet_version,
-        })
+        }
     }
 
     #[test]
@@ -5146,7 +5170,7 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // 1. Send login command with valid version.
-        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut login, &mut character, &mut map);
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], vec![], &mut login, &mut character, &mut map);
 
         // Should forward connect to login server.
         assert!(!login.connect_calls.is_empty());
@@ -5154,7 +5178,7 @@ mod sim_state_tests {
 
         // 2. Network responds with login success.
         login.connect_calls.clear();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         // Should reach LoginServer state (server selection screen).
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
@@ -5165,7 +5189,7 @@ mod sim_state_tests {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
-        orch.pump(vec![login_command("127.0.0.1", 6900, Some(99999))], vec![], &mut login, &mut character, &mut map);
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(99999))], vec![], vec![], &mut login, &mut character, &mut map);
 
         // Should NOT send ConnectToLoginServer.
         assert!(login.connect_calls.is_empty());
@@ -5182,7 +5206,7 @@ mod sim_state_tests {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
-        orch.pump(vec![login_command("127.0.0.1", 6900, None)], vec![], &mut login, &mut character, &mut map);
+        orch.pump(vec![login_command("127.0.0.1", 6900, None)], vec![], vec![], &mut login, &mut character, &mut map);
 
         // Should send connect to login server with fallback version.
         assert!(!login.connect_calls.is_empty());
@@ -5197,6 +5221,7 @@ mod sim_state_tests {
 
         orch.pump(
             vec![login_command("login.my-server.com", 6900, Some(20220406))],
+            vec![],
             vec![],
             &mut login,
             &mut character,
@@ -5218,13 +5243,14 @@ mod sim_state_tests {
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         // 1. Send valid login.
-        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut login, &mut character, &mut map);
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], vec![], &mut login, &mut character, &mut map);
         assert!(!login.connect_calls.is_empty());
 
         // 2. Network reports connection failure (wrong password, server closed, etc).
         login.connect_calls.clear();
         login.disconnect_count = 0;
         orch.pump(
+            vec![],
             vec![],
             vec![NetworkEvent::LoginServerConnectionFailed {
                 reason: korangar_networking::UnifiedLoginFailedReason::ServerClosed,
@@ -5253,12 +5279,12 @@ mod sim_state_tests {
 
         // 3. Retry login — should work (not stuck).
         login.connect_calls.clear();
-        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut login, &mut character, &mut map);
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], vec![], &mut login, &mut character, &mut map);
         assert!(!login.connect_calls.is_empty());
 
         // 4. This time login succeeds.
         login.connect_calls.clear();
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
     }
 
@@ -6124,7 +6150,7 @@ mod sim_state_tests {
         let gen_before = orch.shared_game_state().read().unwrap().entity_states.generation();
 
         // Any pump in Map mode writes entity_states and bumps generation.
-        orch.pump(vec![], vec![], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![], &mut login, &mut character, &mut map);
         let gen_after = orch.shared_game_state().read().unwrap().entity_states.generation();
         assert!(gen_after > gen_before);
     }
@@ -7008,16 +7034,16 @@ mod sim_state_tests {
 
         // 2. Sim thread receives ChangeMap from map server.
         map.packets.clear();
-        orch.pump(vec![], vec![NetworkEvent::ChangeMap {
+        orch.pump(vec![], vec![], vec![NetworkEvent::ChangeMap {
             map_name: "prontera".to_string(),
             position: TilePosition { x: 150, y: 150 },
         }], &mut login, &mut character, &mut map);
 
         // 3. Main thread loads map data, sends MapLoaded.
         map.packets.clear();
-        orch.pump(vec![SimThreadCommand::Game(GameCommand::MapLoaded {
+        orch.pump(vec![], vec![GameCommand::MapLoaded {
             collision_data: test_collision_5x5(),
-        })], vec![], &mut login, &mut character, &mut map);
+        }], vec![], &mut login, &mut character, &mut map);
 
         // Game is now fully loaded — ready flag set, network notified.
         assert!(map.packets.iter().any(|c| matches!(c, MapServerPacket::MapLoaded)));
@@ -7083,13 +7109,13 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Full lobby sequence to character selection.
-        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
-        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         // Select character.
         map.packets.clear();
-        orch.pump(vec![], vec![character_selected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_selected_event()], &mut login, &mut character, &mut map);
 
         // RequestClientTick sent immediately on character selection,
         // before the map has loaded.
@@ -7305,5 +7331,431 @@ mod sim_state_tests {
             &mut net,
         );
         assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::PickUpItem(EntityId(99)))));
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Two-channel command routing tests
+    // ══════════════════════════════════════════════════════════════
+
+    /// Game commands sent while in lobby mode are silently dropped.
+    #[test]
+    fn game_commands_in_lobby_mode_are_dropped() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+
+        // We're in Lobby/Disconnected. Send game commands — they should be ignored.
+        orch.pump(
+            vec![],
+            vec![
+                GameCommand::PlayerMoveRequest { destination: TilePosition { x: 5, y: 5 } },
+                GameCommand::LogOut,
+                GameCommand::NextDialog(EntityId(1)),
+            ],
+            vec![],
+            &mut login,
+            &mut character,
+            &mut map,
+        );
+
+        // Still in lobby mode, no crash, no packets sent.
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
+        assert!(map.packets.is_empty());
+    }
+
+    /// Lobby commands sent while in map mode are silently dropped.
+    #[test]
+    fn lobby_commands_in_map_mode_are_dropped() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+
+        let login_connects_before = login.connect_calls.len();
+        let char_connects_before = character.connect_count;
+        character.packets.clear();
+
+        // Send lobby commands while in map mode — they should be ignored.
+        orch.pump(
+            vec![
+                LobbyCommand::Login {
+                    address: "127.0.0.1".to_string(),
+                    port: 6900,
+                    username: "user".to_string(),
+                    password: "pass".to_string(),
+                    packet_version: None,
+                },
+                LobbyCommand::SelectCharacter(0),
+                LobbyCommand::DisconnectFromLogin,
+            ],
+            vec![],
+            vec![],
+            &mut login,
+            &mut character,
+            &mut map,
+        );
+
+        // Still in map mode, no crash, no new connection attempts or packets.
+        assert!(matches!(orch.mode, SimMode::Map(_)));
+        assert_eq!(login.connect_calls.len(), login_connects_before);
+        assert_eq!(character.connect_count, char_connects_before);
+        assert!(character.packets.is_empty());
+    }
+
+    /// Both lobby and game command channels can be populated in the same
+    /// pump call. Only commands matching the current mode take effect.
+    #[test]
+    fn simultaneous_lobby_and_game_commands_only_routes_matching_mode() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+
+        // In lobby mode: lobby commands take effect, game commands are dropped.
+        orch.pump(
+            vec![],
+            vec![],
+            vec![login_connected_event()],
+            &mut login,
+            &mut character,
+            &mut map,
+        );
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
+
+        // Send both lobby and game commands simultaneously.
+        // The lobby disconnect should take effect; the game NextDialog should not.
+        let disconnect_before = login.disconnect_count;
+        map.packets.clear();
+        orch.pump(
+            vec![LobbyCommand::DisconnectFromLogin],
+            vec![GameCommand::NextDialog(EntityId(42))],
+            vec![],
+            &mut login,
+            &mut character,
+            &mut map,
+        );
+
+        // Lobby command took effect (disconnect was called).
+        assert_eq!(login.disconnect_count, disconnect_before + 1);
+        // Game command was dropped — no map packet sent.
+        assert!(map.packets.is_empty());
+    }
+
+    /// LobbySystem::pump can be called directly, independent of the
+    /// orchestrator, for isolated unit testing.
+    #[test]
+    fn lobby_system_pump_standalone() {
+        let shared_lobby = crate::shared_state::new_shared_lobby_state();
+        let mut lobby = crate::lobby_system::LobbySystem::new(shared_lobby);
+        let (mut login, mut character, mut map) = new_mock_connections();
+
+        // Start disconnected.
+        assert!(matches!(lobby.lobby_state, LobbyState::Disconnected));
+
+        // Pump a login connected event.
+        let result = lobby.pump(
+            vec![],
+            vec![login_connected_event()],
+            &mut login,
+            &mut character,
+            &mut map,
+        );
+        assert!(matches!(result, crate::lobby_system::LobbyPumpResult::Continue));
+        assert!(matches!(lobby.lobby_state, LobbyState::LoginServer { .. }));
+    }
+
+    /// GameSimSystem::pump can be called directly, independent of the
+    /// orchestrator, for isolated unit testing.
+    #[test]
+    fn game_sim_system_pump_standalone() {
+        let shared_game = crate::shared_state::new_shared_game_state();
+        let frame_output = crate::shared_state::new_sim_frame_output();
+        let sim_state = crate::simulation_state::SimulationState::new(
+            shared_game.clone(),
+            frame_output.clone(),
+        );
+        let mut game_sys = crate::game_sim_system::GameSimSystem::new(
+            sim_state,
+            shared_game,
+            frame_output,
+        );
+        let mut map = MockMapConnection::default();
+
+        // Pump with a Tick command — should not crash, should not return to lobby.
+        let result = game_sys.pump(
+            vec![GameCommand::Tick(ragnarok_packets::ClientTick(100))],
+            vec![],
+            &mut map,
+        );
+        assert!(!result.return_to_lobby);
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // dispatch_map_command coverage
+    // ══════════════════════════════════════════════════════════════
+
+    /// Helper: enter map mode and return the orchestrator with collision data set.
+    fn enter_map_with_collision(
+        orch: &mut SimOrchestrator,
+        login: &mut MockLoginConnection,
+        character: &mut MockCharacterConnection,
+        map: &mut MockMapConnection,
+    ) {
+        enter_map(orch, login, character, map);
+        if let SimMode::Map(game_sys) = &mut orch.mode {
+            game_sys.state.collision_data = Some(test_collision_5x5());
+        }
+        map.packets.clear();
+    }
+
+    /// Each non-sim GameCommand variant dispatches to the correct MapServerPacket.
+    #[test]
+    fn dispatch_map_command_dialog_commands() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        enter_map_with_collision(&mut orch, &mut login, &mut character, &mut map);
+
+        // NextDialog
+        orch.pump(vec![], vec![GameCommand::NextDialog(EntityId(10))], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::NextDialog(EntityId(10)))));
+
+        // CloseDialog
+        orch.pump(vec![], vec![GameCommand::CloseDialog(EntityId(11))], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::CloseDialog(EntityId(11)))));
+
+        // ChooseDialogOption
+        orch.pump(vec![], vec![GameCommand::ChooseDialogOption { npc_id: EntityId(12), option: 3 }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::ChooseDialogOption { npc_id: EntityId(12), option: 3 })));
+    }
+
+    #[test]
+    fn dispatch_map_command_shop_commands() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        enter_map_with_collision(&mut orch, &mut login, &mut character, &mut map);
+
+        orch.pump(vec![], vec![GameCommand::SelectBuyOrSell {
+            shop_id: ragnarok_packets::ShopId(1),
+            buy_or_sell: ragnarok_packets::BuyOrSellOption::Buy,
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::SelectBuyOrSell { .. })));
+
+        orch.pump(vec![], vec![GameCommand::PurchaseItems(vec![])], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::PurchaseItems(_))));
+
+        orch.pump(vec![], vec![GameCommand::SellItems(vec![])], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::SellItems(_))));
+
+        orch.pump(vec![], vec![GameCommand::CloseShop], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::CloseShop)));
+    }
+
+    #[test]
+    fn dispatch_map_command_inventory_commands() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        enter_map_with_collision(&mut orch, &mut login, &mut character, &mut map);
+
+        orch.pump(vec![], vec![GameCommand::EquipItem {
+            index: ragnarok_packets::InventoryIndex(5),
+            position: ragnarok_packets::EquipPosition::ARMOR,
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::EquipItem { .. })));
+
+        orch.pump(vec![], vec![GameCommand::UnequipItem(ragnarok_packets::InventoryIndex(5))], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::UnequipItem(_))));
+    }
+
+    #[test]
+    fn dispatch_map_command_skill_commands() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        enter_map_with_collision(&mut orch, &mut login, &mut character, &mut map);
+
+        orch.pump(vec![], vec![GameCommand::CastSkill {
+            skill_id: ragnarok_packets::SkillId(10),
+            skill_level: ragnarok_packets::SkillLevel(1),
+            target_id: EntityId(99),
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::CastSkill { .. })));
+
+        orch.pump(vec![], vec![GameCommand::CastGroundSkill {
+            skill_id: ragnarok_packets::SkillId(11),
+            skill_level: ragnarok_packets::SkillLevel(2),
+            target_position: TilePosition { x: 3, y: 4 },
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::CastGroundSkill { .. })));
+
+        orch.pump(vec![], vec![GameCommand::CastChannelingSkill {
+            skill_id: ragnarok_packets::SkillId(12),
+            skill_level: ragnarok_packets::SkillLevel(3),
+            target_id: EntityId(100),
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::CastChannelingSkill { .. })));
+
+        orch.pump(vec![], vec![GameCommand::StopChannelingSkill(ragnarok_packets::SkillId(12))], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::StopChannelingSkill(_))));
+
+        orch.pump(vec![], vec![GameCommand::LevelUpSkill(ragnarok_packets::SkillId(15))], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::LevelUpSkill(_))));
+
+        orch.pump(vec![], vec![GameCommand::RequestStatUp(ragnarok_packets::StatUpType::Strength { amount: 1 })], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::StatUp(_))));
+    }
+
+    #[test]
+    fn dispatch_map_command_hotbar_commands() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        enter_map_with_collision(&mut orch, &mut login, &mut character, &mut map);
+
+        orch.pump(vec![], vec![GameCommand::SetHotkeyData {
+            tab: ragnarok_packets::HotbarTab(0),
+            slot: ragnarok_packets::HotbarSlot(1),
+            hotkey_data: ragnarok_packets::HotkeyData {
+                hotkey_type: ragnarok_packets::HotkeyType::Skill,
+                item_or_skill_id: 5,
+                quantity_or_skill_level: 1,
+            },
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::SetHotkeyData { .. })));
+
+        orch.pump(vec![], vec![GameCommand::SetHotkeyRowShift {
+            tab: ragnarok_packets::HotbarTab(0),
+            rotate: 1,
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::SetHotkeyRowShift { .. })));
+    }
+
+    #[test]
+    fn dispatch_map_command_social_commands() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        enter_map_with_collision(&mut orch, &mut login, &mut character, &mut map);
+
+        orch.pump(vec![], vec![GameCommand::AddFriend("Alice".to_string())], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::AddFriend(_))));
+
+        orch.pump(vec![], vec![GameCommand::RemoveFriend {
+            account_id: ragnarok_packets::AccountId(10),
+            character_id: ragnarok_packets::CharacterId(20),
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::RemoveFriend { .. })));
+
+        orch.pump(vec![], vec![GameCommand::AcceptFriendRequest {
+            account_id: ragnarok_packets::AccountId(11),
+            character_id: ragnarok_packets::CharacterId(21),
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::AcceptFriendRequest { .. })));
+
+        orch.pump(vec![], vec![GameCommand::RejectFriendRequest {
+            account_id: ragnarok_packets::AccountId(12),
+            character_id: ragnarok_packets::CharacterId(22),
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::RejectFriendRequest { .. })));
+    }
+
+    #[test]
+    fn dispatch_map_command_chat_and_system_commands() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        enter_map_with_collision(&mut orch, &mut login, &mut character, &mut map);
+
+        orch.pump(vec![], vec![GameCommand::SendMessage {
+            player_name: "Player".to_string(),
+            text: "Hello".to_string(),
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::SendChatMessage { .. })));
+
+        orch.pump(vec![], vec![GameCommand::EntityDetails(EntityId(50))], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::EntityDetails(EntityId(50)))));
+
+        orch.pump(vec![], vec![GameCommand::Respawn], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::Respawn)));
+
+        orch.pump(vec![], vec![GameCommand::WarpToMap {
+            map_name: "prontera".to_string(),
+            position: TilePosition { x: 150, y: 180 },
+        }], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(map.packets.last(), Some(MapServerPacket::WarpToMap { .. })));
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // dispatch_lobby_command coverage
+    // ══════════════════════════════════════════════════════════════
+
+    /// Each lobby command dispatches to the correct connection call.
+    #[test]
+    fn dispatch_lobby_command_select_character() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        // Get to CharacterServer state first.
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        character.packets.clear();
+
+        orch.pump(vec![LobbyCommand::SelectCharacter(2)], vec![], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(character.packets.last(), Some(CharacterServerPacket::SelectCharacter(2))));
+    }
+
+    #[test]
+    fn dispatch_lobby_command_create_character() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        character.packets.clear();
+
+        orch.pump(vec![LobbyCommand::CreateCharacter { slot: 1, name: "TestChar".to_string() }], vec![], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(character.packets.last(), Some(CharacterServerPacket::CreateCharacter { slot: 1, .. })));
+    }
+
+    #[test]
+    fn dispatch_lobby_command_delete_character() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        character.packets.clear();
+
+        orch.pump(vec![LobbyCommand::DeleteCharacter(ragnarok_packets::CharacterId(42))], vec![], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(character.packets.last(), Some(CharacterServerPacket::DeleteCharacter(ragnarok_packets::CharacterId(42)))));
+    }
+
+    #[test]
+    fn dispatch_lobby_command_switch_character_slot() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        character.packets.clear();
+
+        orch.pump(vec![LobbyCommand::SwitchCharacterSlot { origin_slot: 0, destination_slot: 2 }], vec![], vec![], &mut login, &mut character, &mut map);
+        assert!(matches!(character.packets.last(), Some(CharacterServerPacket::SwitchCharacterSlot { origin: 0, destination: 2 })));
+    }
+
+    #[test]
+    fn dispatch_lobby_command_disconnect_from_login() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        let before = login.disconnect_count;
+
+        orch.pump(vec![LobbyCommand::DisconnectFromLogin], vec![], vec![], &mut login, &mut character, &mut map);
+        assert_eq!(login.disconnect_count, before + 1);
+    }
+
+    #[test]
+    fn dispatch_lobby_command_disconnect_from_character() {
+        let (mut login, mut character, mut map) = new_mock_connections();
+        let mut orch = new_orch();
+        orch.pump(vec![], vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        let before = character.disconnect_count;
+
+        orch.pump(vec![LobbyCommand::DisconnectFromCharacter], vec![], vec![], &mut login, &mut character, &mut map);
+        assert_eq!(character.disconnect_count, before + 1);
     }
 }

@@ -2,7 +2,7 @@ use korangar_networking::{CharacterConnectionSender, LoginConnectionSender, MapC
 
 use crate::game_sim_system::GameSimSystem;
 use crate::lobby_system::{LobbyPumpResult, LobbySystem};
-use crate::sim_thread::SimThreadCommand;
+use crate::sim_thread::{GameCommand, LobbyCommand};
 
 /// Connection lifecycle states before entering the map.
 /// Each state holds the data relevant to that phase.
@@ -95,7 +95,8 @@ impl SimOrchestrator {
     /// state.
     pub fn pump(
         &mut self,
-        commands: Vec<SimThreadCommand>,
+        lobby_commands: Vec<LobbyCommand>,
+        game_commands: Vec<GameCommand>,
         network_events: Vec<NetworkEvent>,
         login: &mut impl LoginConnectionSender,
         character: &mut impl CharacterConnectionSender,
@@ -103,14 +104,6 @@ impl SimOrchestrator {
     ) {
         match &mut self.mode {
             SimMode::Lobby(lobby_system) => {
-                // Extract lobby commands, ignoring game commands in lobby mode.
-                let lobby_commands = commands
-                    .into_iter()
-                    .filter_map(|cmd| match cmd {
-                        SimThreadCommand::Lobby(lobby_cmd) => Some(lobby_cmd),
-                        SimThreadCommand::Game(_) => None,
-                    })
-                    .collect();
 
                 let result = lobby_system.pump(lobby_commands, network_events, login, character, map);
 
@@ -130,15 +123,6 @@ impl SimOrchestrator {
                 }
             }
             SimMode::Map(game_system) => {
-                // Extract game commands, ignoring lobby commands in map mode.
-                let game_commands = commands
-                    .into_iter()
-                    .filter_map(|cmd| match cmd {
-                        SimThreadCommand::Game(game_cmd) => Some(game_cmd),
-                        SimThreadCommand::Lobby(_) => None,
-                    })
-                    .collect();
-
                 let result = game_system.pump(game_commands, network_events, map);
 
                 if result.return_to_lobby {

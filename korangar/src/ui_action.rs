@@ -58,9 +58,8 @@ impl Client {
             }
             UiEvent::ToggleShowInterface => self.show_interface = !self.show_interface,
             UiEvent::SelectCharacter { slot } => {
-                self.send_command(korangar_simulation::SimThreadCommand::Lobby(
-                    korangar_simulation::LobbyCommand::SelectCharacter(slot),
-                ));
+                self.sim_thread
+                    .send_lobby(korangar_simulation::LobbyCommand::SelectCharacter(slot));
             }
             UiEvent::OpenCharacterCreationWindow { slot } => {
                 // Clear the name before opening the window.

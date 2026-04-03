@@ -206,19 +206,13 @@ impl GameCommand {
     }
 }
 
-/// Commands sent from the main thread to the simulation thread.
-/// Wraps lobby and game commands into a single type for the shared channel.
-pub enum SimThreadCommand {
-    Lobby(LobbyCommand),
-    Game(GameCommand),
-}
-
 // SimEntityState is defined in entity_state.rs and used directly as shared
 // output.
 
 /// Handle to the simulation thread. Owned by the main thread.
 pub struct SimThreadHandle {
-    command_sender: mpsc::Sender<SimThreadCommand>,
+    lobby_sender: mpsc::Sender<LobbyCommand>,
+    game_sender: mpsc::Sender<GameCommand>,
     shared_game_state: crate::shared_state::SharedGameStateHandle,
     shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
     frame_output: crate::shared_state::SimFrameOutputHandle,
@@ -244,7 +238,8 @@ impl SimThreadHandle {
     {
         let (mut login, mut character, mut map) = korangar_networking::spawn_connections(callback);
 
-        let (command_sender, command_receiver) = mpsc::channel();
+        let (lobby_sender, lobby_receiver) = mpsc::channel();
+        let (game_sender, game_receiver) = mpsc::channel();
         let shutdown = Arc::new(AtomicBool::new(false));
         let frame_output = crate::shared_state::new_sim_frame_output();
 
@@ -258,7 +253,8 @@ impl SimThreadHandle {
             .name("simulation".into())
             .spawn(move || {
                 sim_thread_main(
-                    command_receiver,
+                    lobby_receiver,
+                    game_receiver,
                     thread_shutdown,
                     tick_duration,
                     &mut login,
@@ -272,7 +268,8 @@ impl SimThreadHandle {
             .expect("failed to spawn simulation thread");
 
         Self {
-            command_sender,
+            lobby_sender,
+            game_sender,
             shared_game_state,
             shared_lobby_state,
             frame_output,
@@ -281,9 +278,14 @@ impl SimThreadHandle {
         }
     }
 
-    /// Send a command to the simulation thread.
-    pub fn send(&self, command: SimThreadCommand) {
-        let _ = self.command_sender.send(command);
+    /// Send a lobby command to the simulation thread.
+    pub fn send_lobby(&self, command: LobbyCommand) {
+        let _ = self.lobby_sender.send(command);
+    }
+
+    /// Send a game command to the simulation thread.
+    pub fn send_game(&self, command: GameCommand) {
+        let _ = self.game_sender.send(command);
     }
 
     /// Lock shared game state for reading (persistent state only).
@@ -307,7 +309,7 @@ impl SimThreadHandle {
     /// Shut down the simulation thread and wait for it to finish.
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        let _ = self.command_sender.send(SimThreadCommand::Game(GameCommand::Shutdown));
+        let _ = self.game_sender.send(GameCommand::Shutdown);
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
         }
@@ -321,7 +323,8 @@ impl Drop for SimThreadHandle {
 }
 
 fn sim_thread_main<C: PacketCallback>(
-    command_receiver: mpsc::Receiver<SimThreadCommand>,
+    lobby_receiver: mpsc::Receiver<LobbyCommand>,
+    game_receiver: mpsc::Receiver<GameCommand>,
     shutdown: Arc<AtomicBool>,
     tick_duration: Duration,
     login: &mut korangar_networking::LoginConnection<C>,
@@ -340,8 +343,9 @@ fn sim_thread_main<C: PacketCallback>(
             break;
         }
 
-        // Drain commands.
-        let commands: Vec<SimThreadCommand> = command_receiver.try_iter().collect();
+        // Drain commands from both channels.
+        let lobby_commands: Vec<LobbyCommand> = lobby_receiver.try_iter().collect();
+        let game_commands: Vec<GameCommand> = game_receiver.try_iter().collect();
 
         // Pump network events from all three connections.
         let mut network_events: Vec<NetworkEvent> = Vec::new();
@@ -350,7 +354,7 @@ fn sim_thread_main<C: PacketCallback>(
         map.get_events(&mut network_events);
 
         // Run orchestrator: processes commands, events, updates state.
-        orchestrator.pump(commands, network_events, login, character, map);
+        orchestrator.pump(lobby_commands, game_commands, network_events, login, character, map);
 
         let elapsed = tick_start.elapsed();
         if elapsed < tick_duration {

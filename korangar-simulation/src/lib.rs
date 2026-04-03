@@ -40,5 +40,5 @@ pub use shared_state::{
     new_shared_game_state, new_shared_lobby_state, new_sim_frame_output,
 };
 pub use sim_event::SimEvent;
-pub use sim_thread::{BufferedAction, GameCommand, LobbyCommand, SimThreadCommand, SimThreadHandle};
+pub use sim_thread::{BufferedAction, GameCommand, LobbyCommand, SimThreadHandle};
 pub use tracked::Generational;
