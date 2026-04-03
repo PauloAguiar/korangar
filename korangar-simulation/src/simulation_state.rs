@@ -1,13 +1,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use korangar_networking::NetworkEvent;
+use korangar_networking::{MapConnectionSender, MapServerPacket, NetworkEvent};
 use ragnarok_packets::{ClientTick, EntityId, TilePosition};
 
 use crate::collision::MapCollisionData;
 use crate::entity_state::SimEntityState;
 use crate::game_timer::GameTimer;
-use crate::network_command::NetworkCommand;
 use crate::pathing::PathFinder;
 use crate::shared_state::{SharedGameStateHandle, SimFrameOutputHandle};
 use crate::sim_event::SimEvent;
@@ -91,7 +90,7 @@ impl SimulationState {
     pub fn process_commands(
         &mut self,
         commands: impl Iterator<Item = crate::sim_thread::SimThreadCommand>,
-        net: &mut impl crate::network_command::NetworkSender,
+        net: &mut impl MapConnectionSender,
     ) {
         use crate::sim_thread::SimThreadCommand;
 
@@ -116,7 +115,7 @@ impl SimulationState {
                     // Tell the server we're ready for map data.
                     // RequestClientTick is sent earlier (on CharacterSelected)
                     // so clock sync starts before the map finishes loading.
-                    net.send(crate::network_command::NetworkCommand::MapLoaded);
+                    net.send(MapServerPacket::MapLoaded);
                 }
                 SimThreadCommand::Tick(tick) => {
                     self.current_tick = tick;
@@ -127,21 +126,21 @@ impl SimulationState {
                         use crate::entity_state::EntityType;
                         match EntityType::from(entity.job_id) {
                             EntityType::Npc => {
-                                net.send(NetworkCommand::StartDialog(entity_id));
+                                net.send(MapServerPacket::StartDialog(entity_id));
                             }
                             EntityType::Monster => {
                                 if auto_attack {
                                     self.auto_attack = true;
                                     self.buffered_action = Some(BufferedAction::AttackEntity { entity_id });
-                                    net.send(NetworkCommand::PlayerContinuousAttack(entity_id));
+                                    net.send(MapServerPacket::PlayerContinuousAttack(entity_id));
                                 } else {
-                                    net.send(NetworkCommand::PlayerAttack(entity_id));
+                                    net.send(MapServerPacket::PlayerAttack(entity_id));
                                 }
                             }
                             EntityType::Warp => {
                                 let pos = entity.tile_position;
                                 self.buffered_action = None;
-                                net.send(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
+                                net.send(MapServerPacket::PlayerMove(ragnarok_packets::WorldPosition {
                                     x: pos.x,
                                     y: pos.y,
                                     direction: ragnarok_packets::Direction::North,
@@ -153,7 +152,7 @@ impl SimulationState {
                 }
                 SimThreadCommand::PlayerMoveRequest { destination } => {
                     self.buffered_action = None;
-                    net.send(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
+                    net.send(MapServerPacket::PlayerMove(ragnarok_packets::WorldPosition {
                         x: destination.x,
                         y: destination.y,
                         direction: ragnarok_packets::Direction::North,
@@ -166,14 +165,14 @@ impl SimulationState {
                         let pickup_range = ragnarok_packets::AttackRange(1);
 
                         if player_pos.x.abs_diff(item_pos.x).max(player_pos.y.abs_diff(item_pos.y)) <= pickup_range.0 {
-                            net.send(NetworkCommand::PickUpItem(entity_id));
+                            net.send(MapServerPacket::PickUpItem(entity_id));
                             self.buffered_action = None;
                         } else if let Some(path) =
                             self.path_finder
                                 .find_walkable_path_in_range(cd.as_ref(), player_pos, item_pos, pickup_range)
                         {
                             if let Some(nearest_tile) = path.last() {
-                                net.send(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
+                                net.send(MapServerPacket::PlayerMove(ragnarok_packets::WorldPosition {
                                     x: nearest_tile.x,
                                     y: nearest_tile.y,
                                     direction: ragnarok_packets::Direction::North,
@@ -196,7 +195,7 @@ impl SimulationState {
                 }
                 SimThreadCommand::UseItem(index) => {
                     let account_id = ragnarok_packets::AccountId(self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0));
-                    net.send(NetworkCommand::UseItem { index, account_id });
+                    net.send(MapServerPacket::UseItem { index, account_id });
                 }
                 SimThreadCommand::Shutdown => {}
                 // Network-bound user action commands are handled by the
@@ -210,7 +209,7 @@ impl SimulationState {
     /// state, determines the action (cast skill, request targeting, or use
     /// item), and either sends a network command or writes a targeting
     /// request.
-    fn process_hotbar_activation(&mut self, slot: ragnarok_packets::HotbarSlot, net: &mut impl crate::network_command::NetworkSender) {
+    fn process_hotbar_activation(&mut self, slot: ragnarok_packets::HotbarSlot, net: &mut impl MapConnectionSender) {
         let shared = self.shared_state.read().unwrap();
         let hotkey = shared.hotbar_slots.read().get(slot.0 as usize);
 
@@ -237,13 +236,13 @@ impl SimulationState {
                     ragnarok_packets::SkillType::SelfCast => {
                         drop(shared);
                         if skill_id == Self::ROLLING_CUTTER_ID {
-                            net.send(NetworkCommand::CastChannelingSkill {
+                            net.send(MapServerPacket::CastChannelingSkill {
                                 skill_id,
                                 skill_level,
                                 target_id: player_entity_id,
                             });
                         } else {
-                            net.send(NetworkCommand::CastSkill {
+                            net.send(MapServerPacket::CastSkill {
                                 skill_id,
                                 skill_level,
                                 target_id: player_entity_id,
@@ -287,7 +286,7 @@ impl SimulationState {
                 let index = item.index;
                 let account_id = ragnarok_packets::AccountId(self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0));
                 drop(shared);
-                net.send(NetworkCommand::UseItem { index, account_id });
+                net.send(MapServerPacket::UseItem { index, account_id });
             }
         }
     }
@@ -298,7 +297,7 @@ impl SimulationState {
         &mut self,
         target_entity: Option<EntityId>,
         target_position: Option<TilePosition>,
-        net: &mut impl crate::network_command::NetworkSender,
+        net: &mut impl MapConnectionSender,
     ) {
         let Some(request) = self.pending_skill_targeting.take() else {
             return;
@@ -313,14 +312,14 @@ impl SimulationState {
                 fallback_self_cast,
             } => {
                 if let Some(entity_id) = target_entity {
-                    net.send(NetworkCommand::CastSkill {
+                    net.send(MapServerPacket::CastSkill {
                         skill_id,
                         skill_level,
                         target_id: entity_id,
                     });
                 } else if fallback_self_cast {
                     let player_id = self.player.as_ref().map(|p| p.entity_id).unwrap_or(EntityId(0));
-                    net.send(NetworkCommand::CastSkill {
+                    net.send(MapServerPacket::CastSkill {
                         skill_id,
                         skill_level,
                         target_id: player_id,
@@ -329,7 +328,7 @@ impl SimulationState {
             }
             crate::shared_state::SkillTargetingRequest::Ground { skill_id, skill_level } => {
                 if let Some(position) = target_position {
-                    net.send(NetworkCommand::CastGroundSkill {
+                    net.send(MapServerPacket::CastGroundSkill {
                         skill_id,
                         skill_level,
                         target_position: position,
@@ -344,7 +343,7 @@ impl SimulationState {
     pub fn process_network_events(
         &mut self,
         events: Vec<NetworkEvent>,
-        net: &mut impl crate::network_command::NetworkSender,
+        net: &mut impl MapConnectionSender,
     ) -> (bool, Vec<SimEvent>) {
         let mut return_to_lobby = false;
         let mut sim_events = Vec::new();
@@ -366,7 +365,7 @@ impl SimulationState {
 
     /// Run one simulation update: advance tick, update entities, check buffered
     /// actions.
-    pub fn update(&mut self, net: &mut impl crate::network_command::NetworkSender) -> Vec<SimEntityState> {
+    pub fn update(&mut self, net: &mut impl MapConnectionSender) -> Vec<SimEntityState> {
         if self.game_timer.is_synced() {
             self.current_tick = self.game_timer.get_client_tick();
         }
@@ -392,15 +391,15 @@ impl SimulationState {
                     match action {
                         BufferedAction::AttackEntity { entity_id } => {
                             if self.auto_attack {
-                                net.send(NetworkCommand::PlayerContinuousAttack(entity_id));
+                                net.send(MapServerPacket::PlayerContinuousAttack(entity_id));
                                 self.buffered_action = Some(BufferedAction::AttackEntity { entity_id });
                             } else {
-                                net.send(NetworkCommand::PlayerAttack(entity_id));
+                                net.send(MapServerPacket::PlayerAttack(entity_id));
                             }
                         }
                         BufferedAction::PickUpItem { entity_id } => {
                             if self.ground_items.contains_key(&entity_id) {
-                                net.send(NetworkCommand::PickUpItem(entity_id));
+                                net.send(MapServerPacket::PickUpItem(entity_id));
                             }
                         }
                     }
@@ -433,7 +432,7 @@ impl SimulationState {
         &mut self,
         commands: Vec<crate::sim_thread::SimThreadCommand>,
         network_events: Vec<NetworkEvent>,
-        net: &mut impl crate::network_command::NetworkSender,
+        net: &mut impl MapConnectionSender,
     ) -> SimTickResult {
         self.process_commands(commands.into_iter(), net);
         let (return_to_lobby, sim_events) = self.process_network_events(network_events, net);

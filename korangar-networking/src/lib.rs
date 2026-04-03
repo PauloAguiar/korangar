@@ -1,52 +1,46 @@
 #![cfg_attr(feature = "interface", feature(impl_trait_in_assoc_type))]
 #![cfg_attr(feature = "interface", feature(negative_impls))]
 
+mod character_connection;
 mod entity;
 mod event;
 mod hotkey;
 mod items;
+mod login_connection;
+mod map_connection;
 mod message;
 mod packet_versions;
+pub mod packets;
 mod server;
 
-use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use event::{
-    CharacterServerDisconnectedEvent, DisconnectedEvent, LoginServerDisconnectedEvent, MapServerDisconnectedEvent, NetworkEventList,
-};
+use event::NetworkEventList;
 use ragnarok_bytes::encoding::UTF_8;
 use ragnarok_bytes::{ByteReader, ByteWriter, FromBytes};
-use ragnarok_packets::handler::{DuplicateHandlerError, HandlerResult, NoPacketCallback, PacketCallback, PacketHandler};
+use ragnarok_packets::handler::{DuplicateHandlerError, HandlerResult, PacketCallback, PacketHandler};
 use ragnarok_packets::*;
-use server::{ServerConnectCommand, ServerConnection};
+use server::ServerConnectCommand;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
+pub use self::character_connection::{CharacterConnection, CharacterConnectionSender};
 pub use self::entity::EntityData;
 pub use self::event::{DisconnectReason, NetworkEvent};
 pub use self::hotkey::HotkeyState;
 pub use self::items::{InventoryItem, InventoryItemDetails, ItemQuantity, NoMetadata, SellItem, ShopItem};
+pub use self::login_connection::{LoginConnection, LoginConnectionSender};
+pub use self::map_connection::{MapConnection, MapConnectionSender};
 pub use self::message::MessageColor;
 pub use self::packet_versions::SupportedPacketVersion;
+pub use self::packets::{CharacterServerPacket, MapServerPacket};
 pub use self::server::{
     CharacterServerLoginData, LoginServerLoginData, NotConnectedError, UnifiedCharacterSelectionFailedReason, UnifiedLoginFailedReason,
 };
 use crate::server::NetworkTaskError;
-
-/// Buffer for networking events. This struct exists to reduce heap allocations
-/// and is purely an optimization.
-pub struct NetworkEventBuffer(Vec<NetworkEvent>);
-
-impl NetworkEventBuffer {
-    pub fn drain(&mut self) -> std::vec::Drain<'_, NetworkEvent> {
-        self.0.drain(..)
-    }
-}
 
 /// Simple time synchronization using the Cristian's algorithm.
 struct TimeSynchronization {
@@ -83,879 +77,314 @@ impl TimeSynchronization {
     }
 }
 
-pub struct NetworkingSystem<Callback> {
-    command_sender: UnboundedSender<ServerConnectCommand>,
-    time_synchronization: Arc<Mutex<TimeSynchronization>>,
-    login_server_connection: ServerConnection,
-    character_server_connection: ServerConnection,
-    map_server_connection: ServerConnection,
+// ── Internal networking thread infrastructure ───────────────────────────
+
+fn spawn_networking_thread<Callback>(
     packet_callback: Callback,
-}
-
-impl NetworkingSystem<NoPacketCallback> {
-    pub fn spawn() -> (Self, NetworkEventBuffer) {
-        let (command_sender, time_synchronization) = Self::spawn_networking_thread(NoPacketCallback);
-        Self::inner_new(command_sender, time_synchronization, NoPacketCallback)
-    }
-}
-
-impl<Callback> NetworkingSystem<Callback>
+) -> (UnboundedSender<ServerConnectCommand>, Arc<Mutex<TimeSynchronization>>)
 where
-    Callback: PacketCallback + Send,
+    Callback: PacketCallback + Send + 'static,
 {
-    fn inner_new(
-        command_sender: UnboundedSender<ServerConnectCommand>,
-        time_synchronization: Arc<Mutex<TimeSynchronization>>,
-        packet_callback: Callback,
-    ) -> (Self, NetworkEventBuffer) {
-        let networking_system = Self {
-            command_sender,
-            time_synchronization,
-            login_server_connection: ServerConnection::Disconnected,
-            character_server_connection: ServerConnection::Disconnected,
-            map_server_connection: ServerConnection::Disconnected,
-            packet_callback,
-        };
-        let event_buffer = NetworkEventBuffer(Vec::new());
+    let (command_sender, mut command_receiver) = tokio::sync::mpsc::unbounded_channel::<ServerConnectCommand>();
+    let time_synchronization = Arc::new(Mutex::new(TimeSynchronization::new()));
+    let thread_time_synchronization = Arc::clone(&time_synchronization);
 
-        (networking_system, event_buffer)
-    }
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-    pub fn spawn_with_callback(packet_callback: Callback) -> (Self, NetworkEventBuffer) {
-        let (command_sender, time_synchronization) = Self::spawn_networking_thread(packet_callback.clone());
-        Self::inner_new(command_sender, time_synchronization, packet_callback)
-    }
+        let _guard = runtime.enter();
+        let local_set = tokio::task::LocalSet::new();
 
-    fn spawn_networking_thread(packet_callback: Callback) -> (UnboundedSender<ServerConnectCommand>, Arc<Mutex<TimeSynchronization>>) {
-        let (command_sender, mut command_receiver) = tokio::sync::mpsc::unbounded_channel::<ServerConnectCommand>();
-        let time_synchronization = Arc::new(Mutex::new(TimeSynchronization::new()));
-        let thread_time_synchronization = Arc::clone(&time_synchronization);
+        let mut login_server_task_handle: Option<JoinHandle<Result<(), NetworkTaskError>>> = None;
+        let mut character_server_task_handle: Option<JoinHandle<Result<(), NetworkTaskError>>> = None;
+        let mut map_server_task_handle: Option<JoinHandle<Result<(), NetworkTaskError>>> = None;
 
-        std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        local_set.block_on(&runtime, async {
+            while let Some(command) = command_receiver.recv().await {
+                match command {
+                    ServerConnectCommand::Login {
+                        address,
+                        action_receiver,
+                        event_sender,
+                        packet_version,
+                    } => {
+                        if let Some(handle) = login_server_task_handle.take() {
+                            let _ = handle.await.unwrap();
+                        }
 
-            let _guard = runtime.enter();
-            let local_set = tokio::task::LocalSet::new();
-
-            let mut login_server_task_handle: Option<JoinHandle<Result<(), NetworkTaskError>>> = None;
-            let mut character_server_task_handle: Option<JoinHandle<Result<(), NetworkTaskError>>> = None;
-            let mut map_server_task_handle: Option<JoinHandle<Result<(), NetworkTaskError>>> = None;
-
-            local_set.block_on(&runtime, async {
-                while let Some(command) = command_receiver.recv().await {
-                    match command {
-                        ServerConnectCommand::Login {
+                        let packet_handler = create_login_server_packet_handler(packet_callback.clone(), packet_version).unwrap();
+                        let handle = local_set.spawn_local(handle_server_connection(
                             address,
                             action_receiver,
                             event_sender,
-                            packet_version,
-                        } => {
-                            if let Some(handle) = login_server_task_handle.take() {
-                                // TODO: Maybe add a timeout here? Maybe handle Result?
-                                let _ = handle.await.unwrap();
-                            }
+                            packet_handler,
+                            |_| LoginServerKeepalivePacket::new(),
+                            Duration::from_secs(58),
+                            false,
+                            thread_time_synchronization.clone(),
+                        ));
 
-                            let packet_handler = Self::create_login_server_packet_handler(packet_callback.clone(), packet_version).unwrap();
-                            let handle = local_set.spawn_local(Self::handle_server_connection(
-                                address,
-                                action_receiver,
-                                event_sender,
-                                packet_handler,
-                                |_| LoginServerKeepalivePacket::new(),
-                                Duration::from_secs(58),
-                                false,
-                                thread_time_synchronization.clone(),
-                            ));
-
-                            login_server_task_handle = Some(handle);
+                        login_server_task_handle = Some(handle);
+                    }
+                    ServerConnectCommand::Character {
+                        address,
+                        action_receiver,
+                        event_sender,
+                        packet_version,
+                    } => {
+                        if let Some(handle) = character_server_task_handle.take() {
+                            let _ = handle.await.unwrap();
                         }
-                        ServerConnectCommand::Character {
+
+                        let packet_handler =
+                            create_character_server_packet_handler(packet_callback.clone(), packet_version).unwrap();
+                        let handle = local_set.spawn_local(handle_server_connection(
                             address,
                             action_receiver,
                             event_sender,
-                            packet_version,
-                        } => {
-                            if let Some(handle) = character_server_task_handle.take() {
-                                // TODO: Maybe add a timeout here? Maybe handle Result?
-                                let _ = handle.await.unwrap();
-                            }
+                            packet_handler,
+                            |_| CharacterServerKeepalivePacket::new(),
+                            Duration::from_secs(10),
+                            true,
+                            thread_time_synchronization.clone(),
+                        ));
 
-                            let packet_handler =
-                                Self::create_character_server_packet_handler(packet_callback.clone(), packet_version).unwrap();
-                            let handle = local_set.spawn_local(Self::handle_server_connection(
-                                address,
-                                action_receiver,
-                                event_sender,
-                                packet_handler,
-                                |_| CharacterServerKeepalivePacket::new(),
-                                Duration::from_secs(10),
-                                true,
-                                thread_time_synchronization.clone(),
-                            ));
-
-                            character_server_task_handle = Some(handle);
+                        character_server_task_handle = Some(handle);
+                    }
+                    ServerConnectCommand::Map {
+                        address,
+                        action_receiver,
+                        event_sender,
+                        packet_version,
+                    } => {
+                        if let Some(handle) = map_server_task_handle.take() {
+                            let _ = handle.await.unwrap();
                         }
-                        ServerConnectCommand::Map {
+
+                        let packet_handler = create_map_server_packet_handler(packet_callback.clone(), packet_version).unwrap();
+                        let handle = local_set.spawn_local(handle_server_connection(
                             address,
                             action_receiver,
                             event_sender,
-                            packet_version,
-                        } => {
-                            if let Some(handle) = map_server_task_handle.take() {
-                                // TODO: Maybe add a timeout here? Maybe handle Result?
-                                let _ = handle.await.unwrap();
-                            }
-
-                            let packet_handler = Self::create_map_server_packet_handler(packet_callback.clone(), packet_version).unwrap();
-                            let handle = local_set.spawn_local(Self::handle_server_connection(
-                                address,
-                                action_receiver,
-                                event_sender,
-                                packet_handler,
-                                |time_synchronization| match time_synchronization.lock() {
-                                    Ok(mut time_synchronization) => {
-                                        let client_tick = time_synchronization.request_client_tick();
-                                        RequestServerTickPacket::new(ClientTick(client_tick))
-                                    }
-                                    Err(_) => RequestServerTickPacket::new(ClientTick(100)),
-                                },
-                                Duration::from_secs(10),
-                                false,
-                                thread_time_synchronization.clone(),
-                            ));
-
-                            map_server_task_handle = Some(handle);
-                        }
-                    }
-                }
-            });
-        });
-
-        (command_sender, time_synchronization)
-    }
-
-    fn handle_connection<Event>(connection: &mut ServerConnection, event_buffer: &mut NetworkEventBuffer)
-    where
-        Event: DisconnectedEvent,
-    {
-        match connection.take() {
-            ServerConnection::Connected {
-                action_sender,
-                mut event_receiver,
-                packet_version,
-            } => loop {
-                match event_receiver.try_recv() {
-                    Ok(login_event) => {
-                        event_buffer.0.push(login_event);
-                    }
-                    Err(TryRecvError::Empty) => {
-                        *connection = ServerConnection::Connected {
-                            action_sender,
-                            event_receiver,
-                            packet_version,
-                        };
-                        break;
-                    }
-                    Err(..) => {
-                        event_buffer.0.push(Event::create_event(DisconnectReason::ConnectionError));
-                        *connection = ServerConnection::Disconnected;
-                        break;
-                    }
-                }
-            },
-            ServerConnection::ClosingManually => {
-                event_buffer.0.push(Event::create_event(DisconnectReason::ClosedByClient));
-                *connection = ServerConnection::Disconnected;
-            }
-            _ => (),
-        };
-    }
-
-    pub fn get_events(&mut self, events: &mut NetworkEventBuffer) {
-        Self::handle_connection::<LoginServerDisconnectedEvent>(&mut self.login_server_connection, events);
-        Self::handle_connection::<CharacterServerDisconnectedEvent>(&mut self.character_server_connection, events);
-        Self::handle_connection::<MapServerDisconnectedEvent>(&mut self.map_server_connection, events);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn handle_server_connection<PingPacket>(
-        address: impl tokio::net::ToSocketAddrs,
-        mut action_receiver: UnboundedReceiver<Vec<u8>>,
-        event_sender: UnboundedSender<NetworkEvent>,
-        mut packet_handler: PacketHandler<NetworkEventList, Callback>,
-        ping_factory: impl Fn(&Mutex<TimeSynchronization>) -> PingPacket,
-        ping_frequency: Duration,
-        // After logging in to the character server, it sends the account id without any packet.
-        // Since our packet handler has no way of working with this, we need to add some special
-        // logic.
-        mut read_account_id: bool,
-        time_synchronization: Arc<Mutex<TimeSynchronization>>,
-    ) -> Result<(), NetworkTaskError>
-    where
-        PingPacket: Packet + ClientPacket,
-        Callback: PacketCallback,
-    {
-        let mut stream = TcpStream::connect(address).await.map_err(|_| NetworkTaskError::FailedToConnect)?;
-        let mut interval = tokio::time::interval(ping_frequency);
-        let mut buffer = [0u8; 8192];
-        let mut cut_off_buffer_base = 0;
-        let mut events = Vec::new();
-        let mut byte_writer = ByteWriter::with_encoding(UTF_8);
-
-        loop {
-            tokio::select! {
-                // Send a packet to the server.
-                action = action_receiver.recv() => {
-                    let Some(action) = action else {
-                        // Channel was closed by the main thread.
-                        break Ok(());
-                    };
-
-                    stream.write_all(&action).await.map_err(|_| NetworkTaskError::ConnectionClosed)?;
-                }
-                // Receive some packets from the server.
-                received_bytes = stream.read(&mut buffer[cut_off_buffer_base..]) => {
-                    let Ok(received_bytes) = received_bytes else {
-                        // Channel was closed by the main thread.
-                        break Err(NetworkTaskError::ConnectionClosed);
-                    };
-
-                    if received_bytes == 0 {
-                        // Receiving Ok(0) means the stream was closed by the server, most
-                        // likely because the client sent an incorrect packet.
-                        break Err(NetworkTaskError::ConnectionClosed);
-                    }
-
-                    let data = &buffer[..cut_off_buffer_base + received_bytes];
-                    let mut byte_reader = ByteReader::without_metadata(data);
-                    byte_reader.set_encoding(UTF_8);
-
-                    if read_account_id {
-                        let account_id = AccountId::from_bytes(&mut byte_reader).unwrap();
-                        events.push(NetworkEvent::AccountId { account_id });
-                        read_account_id = false;
-                    }
-
-                    let mut all_consumed = true;
-
-                    while !byte_reader.is_empty() {
-                        match packet_handler.process_one(&mut byte_reader) {
-                            HandlerResult::Ok(packet_events) => events.extend(packet_events.0.into_iter()),
-                            HandlerResult::PacketCutOff => {
-                                let packet_start = byte_reader.get_offset();
-                                let packet_end = cut_off_buffer_base + received_bytes;
-
-                                if packet_start == 0 {
-                                    // If the packet_start is 0, that means the packet is allegidly bigger than the MTU of a TCP packet.
-                                    // We limit the size of a packet to the MTU, to avoid getting stuck on packets that are parsed incorrectly.
-                                    // TODO: Call the packet callback?
-                                    cut_off_buffer_base = 0;
-                                } else {
-                                    buffer.copy_within(packet_start..packet_end, 0);
-                                    cut_off_buffer_base = packet_end - packet_start;
+                            packet_handler,
+                            |time_synchronization| match time_synchronization.lock() {
+                                Ok(mut time_synchronization) => {
+                                    let client_tick = time_synchronization.request_client_tick();
+                                    RequestServerTickPacket::new(ClientTick(client_tick))
                                 }
-
-                                all_consumed = false;
-                                break;
+                                Err(_) => RequestServerTickPacket::new(ClientTick(100)),
                             },
-                            // The packet callback can take care of handling these properly.
-                            HandlerResult::UnhandledPacket => {
-                                cut_off_buffer_base = 0;
-                                all_consumed = false;
-                                break
-                            },
-                            HandlerResult::InternalError(..) => {
-                                cut_off_buffer_base = 0;
-                                all_consumed = false;
-                                break
-                            },
-                        }
-                    }
+                            Duration::from_secs(10),
+                            false,
+                            thread_time_synchronization.clone(),
+                        ));
 
-                    // If the loop consumed all bytes without breaking,
-                    // reset the cut-off base so the next read starts clean.
-                    if all_consumed {
-                        cut_off_buffer_base = 0;
-                    }
-
-                    for event in events.drain(..) {
-                        if let NetworkEvent::UpdateClientTick {client_tick,received_at} = &event && let Ok(mut time_synchronization) = time_synchronization.lock() {
-                            time_synchronization.estimated_client_tick(client_tick.0, *received_at);
-                        }
-
-                        event_sender.send(event).map_err(|_| NetworkTaskError::ConnectionClosed)?;
+                        map_server_task_handle = Some(handle);
                     }
                 }
-                // Send a keep-alive packet to the server.
-                _ = interval.tick() => {
-                    ping_factory(&time_synchronization).packet_to_bytes(&mut byte_writer).unwrap();
-                    stream.write_all(byte_writer.as_slice()).await.map_err(|_| NetworkTaskError::ConnectionClosed)?;
-                    byte_writer.clear();
+            }
+        });
+    });
+
+    (command_sender, time_synchronization)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_server_connection<Callback, PingPacket>(
+    address: impl tokio::net::ToSocketAddrs,
+    mut action_receiver: UnboundedReceiver<Vec<u8>>,
+    event_sender: UnboundedSender<NetworkEvent>,
+    mut packet_handler: PacketHandler<NetworkEventList, Callback>,
+    ping_factory: impl Fn(&Mutex<TimeSynchronization>) -> PingPacket,
+    ping_frequency: Duration,
+    // After logging in to the character server, it sends the account id without any packet.
+    // Since our packet handler has no way of working with this, we need to add some special
+    // logic.
+    mut read_account_id: bool,
+    time_synchronization: Arc<Mutex<TimeSynchronization>>,
+) -> Result<(), NetworkTaskError>
+where
+    PingPacket: Packet + ClientPacket,
+    Callback: PacketCallback,
+{
+    let mut stream = TcpStream::connect(address).await.map_err(|_| NetworkTaskError::FailedToConnect)?;
+    let mut interval = tokio::time::interval(ping_frequency);
+    let mut buffer = [0u8; 8192];
+    let mut cut_off_buffer_base = 0;
+    let mut events = Vec::new();
+    let mut byte_writer = ByteWriter::with_encoding(UTF_8);
+
+    loop {
+        tokio::select! {
+            // Send a packet to the server.
+            action = action_receiver.recv() => {
+                let Some(action) = action else {
+                    // Channel was closed by the main thread.
+                    break Ok(());
+                };
+
+                stream.write_all(&action).await.map_err(|_| NetworkTaskError::ConnectionClosed)?;
+            }
+            // Receive some packets from the server.
+            received_bytes = stream.read(&mut buffer[cut_off_buffer_base..]) => {
+                let Ok(received_bytes) = received_bytes else {
+                    // Channel was closed by the main thread.
+                    break Err(NetworkTaskError::ConnectionClosed);
+                };
+
+                if received_bytes == 0 {
+                    // Receiving Ok(0) means the stream was closed by the server, most
+                    // likely because the client sent an incorrect packet.
+                    break Err(NetworkTaskError::ConnectionClosed);
+                }
+
+                let data = &buffer[..cut_off_buffer_base + received_bytes];
+                let mut byte_reader = ByteReader::without_metadata(data);
+                byte_reader.set_encoding(UTF_8);
+
+                if read_account_id {
+                    let account_id = AccountId::from_bytes(&mut byte_reader).unwrap();
+                    events.push(NetworkEvent::AccountId { account_id });
+                    read_account_id = false;
+                }
+
+                let mut all_consumed = true;
+
+                while !byte_reader.is_empty() {
+                    match packet_handler.process_one(&mut byte_reader) {
+                        HandlerResult::Ok(packet_events) => events.extend(packet_events.0.into_iter()),
+                        HandlerResult::PacketCutOff => {
+                            let packet_start = byte_reader.get_offset();
+                            let packet_end = cut_off_buffer_base + received_bytes;
+
+                            if packet_start == 0 {
+                                cut_off_buffer_base = 0;
+                            } else {
+                                buffer.copy_within(packet_start..packet_end, 0);
+                                cut_off_buffer_base = packet_end - packet_start;
+                            }
+
+                            all_consumed = false;
+                            break;
+                        },
+                        HandlerResult::UnhandledPacket => {
+                            cut_off_buffer_base = 0;
+                            all_consumed = false;
+                            break
+                        },
+                        HandlerResult::InternalError(..) => {
+                            cut_off_buffer_base = 0;
+                            all_consumed = false;
+                            break
+                        },
+                    }
+                }
+
+                if all_consumed {
+                    cut_off_buffer_base = 0;
+                }
+
+                for event in events.drain(..) {
+                    if let NetworkEvent::UpdateClientTick {client_tick,received_at} = &event && let Ok(mut time_synchronization) = time_synchronization.lock() {
+                        time_synchronization.estimated_client_tick(client_tick.0, *received_at);
+                    }
+
+                    event_sender.send(event).map_err(|_| NetworkTaskError::ConnectionClosed)?;
                 }
             }
-        }
-    }
-
-    pub fn connect_to_login_server(
-        &mut self,
-        packet_version: SupportedPacketVersion,
-        address: String,
-        port: u16,
-        username: impl Into<String>,
-        password: impl Into<String>,
-    ) {
-        if !matches!(self.login_server_connection, ServerConnection::Disconnected) {
-            return;
-        }
-
-        let (action_sender, action_receiver) = tokio::sync::mpsc::unbounded_channel();
-        let (event_sender, event_receiver) = tokio::sync::mpsc::unbounded_channel();
-
-        let address_with_port = format!("{address}:{port}");
-        self.command_sender
-            .send(ServerConnectCommand::Login {
-                address: address_with_port,
-                action_receiver,
-                event_sender,
-                packet_version,
-            })
-            .expect("network thread dropped");
-
-        let login_packet = LoginServerLoginPacket::new(username.into(), password.into());
-
-        self.packet_callback.outgoing_packet(&login_packet);
-
-        let mut byte_writer = ByteWriter::with_encoding(UTF_8);
-        login_packet.packet_to_bytes(&mut byte_writer).unwrap();
-        action_sender
-            .send(byte_writer.into_inner())
-            .expect("action receiver instantly dropped");
-
-        self.login_server_connection = ServerConnection::Connected {
-            action_sender,
-            event_receiver,
-            packet_version,
-        };
-    }
-
-    pub fn connect_to_character_server(
-        &mut self,
-        packet_version: SupportedPacketVersion,
-        login_data: &LoginServerLoginData,
-        server: CharacterServerInformation,
-    ) {
-        if !matches!(self.character_server_connection, ServerConnection::Disconnected) {
-            return;
-        }
-
-        let (action_sender, action_receiver) = tokio::sync::mpsc::unbounded_channel();
-        let (event_sender, event_receiver) = tokio::sync::mpsc::unbounded_channel();
-
-        let address = SocketAddr::new(IpAddr::V4(server.server_ip.into()), server.server_port);
-
-        self.command_sender
-            .send(ServerConnectCommand::Character {
-                address,
-                action_receiver,
-                event_sender,
-                packet_version,
-            })
-            .expect("network thread dropped");
-
-        let login_packet = CharacterServerLoginPacket::new(
-            login_data.account_id,
-            login_data.login_id1,
-            login_data.login_id2,
-            login_data.sex,
-        );
-
-        self.packet_callback.outgoing_packet(&login_packet);
-
-        let mut byte_writer = ByteWriter::with_encoding(UTF_8);
-        login_packet.packet_to_bytes(&mut byte_writer).unwrap();
-        action_sender
-            .send(byte_writer.into_inner())
-            .expect("action receiver instantly dropped");
-
-        self.character_server_connection = ServerConnection::Connected {
-            action_sender,
-            event_receiver,
-            packet_version,
-        };
-    }
-
-    pub fn connect_to_map_server(
-        &mut self,
-        packet_version: SupportedPacketVersion,
-        login_server_login_data: &LoginServerLoginData,
-        character_server_login_data: CharacterServerLoginData,
-    ) {
-        if !matches!(self.map_server_connection, ServerConnection::Disconnected) {
-            return;
-        }
-
-        let (action_sender, action_receiver) = tokio::sync::mpsc::unbounded_channel();
-        let (event_sender, event_receiver) = tokio::sync::mpsc::unbounded_channel();
-
-        let address = SocketAddr::new(character_server_login_data.server_ip, character_server_login_data.server_port);
-
-        self.command_sender
-            .send(ServerConnectCommand::Map {
-                address,
-                action_receiver,
-                event_sender,
-                packet_version,
-            })
-            .expect("network thread dropped");
-
-        let login_packet = MapServerLoginPacket::new(
-            login_server_login_data.account_id,
-            character_server_login_data.character_id,
-            login_server_login_data.login_id1,
-            // Always passing 100 seems to work fine for now, but it might cause
-            // issues when connecting to something other than rAthena.
-            ClientTick(100),
-            login_server_login_data.sex,
-        );
-
-        self.packet_callback.outgoing_packet(&login_packet);
-
-        let mut byte_writer = ByteWriter::with_encoding(UTF_8);
-        login_packet.packet_to_bytes(&mut byte_writer).unwrap();
-        action_sender
-            .send(byte_writer.into_inner())
-            .expect("action receiver instantly dropped");
-
-        self.map_server_connection = ServerConnection::Connected {
-            action_sender,
-            event_receiver,
-            packet_version,
-        };
-    }
-
-    pub fn disconnect_from_login_server(&mut self) {
-        self.login_server_connection = ServerConnection::ClosingManually;
-    }
-
-    pub fn disconnect_from_character_server(&mut self) {
-        self.character_server_connection = ServerConnection::ClosingManually;
-    }
-
-    pub fn disconnect_from_map_server(&mut self) {
-        self.map_server_connection = ServerConnection::ClosingManually;
-    }
-
-    pub fn is_login_server_connected(&self) -> bool {
-        matches!(self.login_server_connection, ServerConnection::Connected { .. })
-    }
-
-    pub fn is_character_server_connected(&self) -> bool {
-        matches!(self.character_server_connection, ServerConnection::Connected { .. })
-    }
-
-    pub fn is_map_server_connected(&self) -> bool {
-        matches!(self.map_server_connection, ServerConnection::Connected { .. })
-    }
-
-    fn character_server_packet_version(&self) -> Result<SupportedPacketVersion, NotConnectedError> {
-        match &self.character_server_connection {
-            ServerConnection::Connected { packet_version, .. } => Ok(*packet_version),
-            _ => Err(NotConnectedError),
-        }
-    }
-
-    fn map_server_packet_version(&self) -> Result<SupportedPacketVersion, NotConnectedError> {
-        match &self.map_server_connection {
-            ServerConnection::Connected { packet_version, .. } => Ok(*packet_version),
-            _ => Err(NotConnectedError),
-        }
-    }
-
-    fn send_character_server_packet(&mut self, packet: impl CharacterServerPacket) -> Result<(), NotConnectedError> {
-        match &mut self.character_server_connection {
-            ServerConnection::Connected { action_sender, .. } => {
-                self.packet_callback.outgoing_packet(&packet);
-
-                // FIX: Don't unwrap.
-                let mut byte_writer = ByteWriter::with_encoding(UTF_8);
-                packet.packet_to_bytes(&mut byte_writer).unwrap();
-                action_sender.send(byte_writer.into_inner()).map_err(|_| NotConnectedError)
-            }
-            _ => Err(NotConnectedError),
-        }
-    }
-
-    fn send_map_server_packet(&mut self, packet: impl MapServerPacket) -> Result<(), NotConnectedError> {
-        match &mut self.map_server_connection {
-            ServerConnection::Connected { action_sender, .. } => {
-                self.packet_callback.outgoing_packet(&packet);
-
-                // FIX: Don't unwrap.
-                let mut byte_writer = ByteWriter::with_encoding(UTF_8);
-                packet.packet_to_bytes(&mut byte_writer).unwrap();
-                action_sender.send(byte_writer.into_inner()).map_err(|_| NotConnectedError)
-            }
-            _ => Err(NotConnectedError),
-        }
-    }
-
-    /// Send raw bytes to the map server without packet serialization.
-    /// Used by the debug packet crafter to inject arbitrary packets.
-    #[cfg(feature = "debug")]
-    pub fn send_raw_to_map_server(&mut self, bytes: Vec<u8>) -> Result<(), NotConnectedError> {
-        match &mut self.map_server_connection {
-            ServerConnection::Connected { action_sender, .. } => action_sender.send(bytes).map_err(|_| NotConnectedError),
-            _ => Err(NotConnectedError),
-        }
-    }
-
-    fn create_login_server_packet_handler(
-        packet_callback: Callback,
-        packet_version: SupportedPacketVersion,
-    ) -> Result<PacketHandler<NetworkEventList, Callback>, DuplicateHandlerError> {
-        let mut packet_handler = PacketHandler::<NetworkEventList, Callback>::with_callback(packet_callback);
-
-        match packet_version {
-            SupportedPacketVersion::_20220406 => packet_versions::version_20220406::register_login_server_packets(&mut packet_handler)?,
-        }
-
-        Ok(packet_handler)
-    }
-
-    fn create_character_server_packet_handler(
-        packet_callback: Callback,
-        packet_version: SupportedPacketVersion,
-    ) -> Result<PacketHandler<NetworkEventList, Callback>, DuplicateHandlerError> {
-        let mut packet_handler = PacketHandler::<NetworkEventList, Callback>::with_callback(packet_callback);
-
-        match packet_version {
-            SupportedPacketVersion::_20220406 => packet_versions::version_20220406::register_character_server_packets(&mut packet_handler)?,
-        }
-
-        Ok(packet_handler)
-    }
-
-    fn create_map_server_packet_handler(
-        packet_callback: Callback,
-        packet_version: SupportedPacketVersion,
-    ) -> Result<PacketHandler<NetworkEventList, Callback>, DuplicateHandlerError> {
-        let mut packet_handler = PacketHandler::<NetworkEventList, Callback>::with_callback(packet_callback);
-
-        match packet_version {
-            SupportedPacketVersion::_20220406 => packet_versions::version_20220406::register_map_server_packets(&mut packet_handler)?,
-        }
-
-        Ok(packet_handler)
-    }
-
-    pub fn request_character_list(&mut self) -> Result<(), NotConnectedError> {
-        match self.character_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_character_server_packet(RequestCharacterListPacket::default()),
-        }
-    }
-
-    pub fn select_character(&mut self, character_slot: usize) -> Result<(), NotConnectedError> {
-        match self.character_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_character_server_packet(SelectCharacterPacket::new(character_slot as u8)),
-        }
-    }
-
-    pub fn create_character(&mut self, slot: usize, name: String) -> Result<(), NotConnectedError> {
-        let hair_color = 0;
-        let hair_style = 0;
-        let start_job_id = JobId(0);
-        let sex = Sex::Male;
-
-        match self.character_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_character_server_packet(CreateCharacterPacket::new(
-                name,
-                slot as u8,
-                hair_color,
-                hair_style,
-                start_job_id,
-                sex,
-            )),
-        }
-    }
-
-    pub fn delete_character(&mut self, character_id: CharacterId) -> Result<(), NotConnectedError> {
-        let email = "a@a.com".to_string();
-
-        match self.character_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_character_server_packet(DeleteCharacterPacket::new(character_id, email)),
-        }
-    }
-
-    pub fn switch_character_slot(&mut self, origin_slot: usize, destination_slot: usize) -> Result<(), NotConnectedError> {
-        match self.character_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => {
-                self.send_character_server_packet(SwitchCharacterSlotPacket::new(origin_slot as u16, destination_slot as u16))
+            // Send a keep-alive packet to the server.
+            _ = interval.tick() => {
+                ping_factory(&time_synchronization).packet_to_bytes(&mut byte_writer).unwrap();
+                stream.write_all(byte_writer.as_slice()).await.map_err(|_| NetworkTaskError::ConnectionClosed)?;
+                byte_writer.clear();
             }
         }
     }
+}
 
-    pub fn map_loaded(&mut self) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(MapLoadedPacket::default()),
-        }
+fn create_login_server_packet_handler<Callback: PacketCallback>(
+    packet_callback: Callback,
+    packet_version: SupportedPacketVersion,
+) -> Result<PacketHandler<NetworkEventList, Callback>, DuplicateHandlerError> {
+    let mut packet_handler = PacketHandler::<NetworkEventList, Callback>::with_callback(packet_callback);
+
+    match packet_version {
+        SupportedPacketVersion::_20220406 => packet_versions::version_20220406::register_login_server_packets(&mut packet_handler)?,
     }
 
-    pub fn request_client_tick(&mut self) -> Result<(), NotConnectedError> {
-        let client_tick = self
-            .time_synchronization
-            .lock()
-            .map(|time_synchronization| time_synchronization.client_tick as u32)
-            .unwrap_or(100);
+    Ok(packet_handler)
+}
 
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RequestServerTickPacket::new(ClientTick(client_tick))),
-        }
+fn create_character_server_packet_handler<Callback: PacketCallback>(
+    packet_callback: Callback,
+    packet_version: SupportedPacketVersion,
+) -> Result<PacketHandler<NetworkEventList, Callback>, DuplicateHandlerError> {
+    let mut packet_handler = PacketHandler::<NetworkEventList, Callback>::with_callback(packet_callback);
+
+    match packet_version {
+        SupportedPacketVersion::_20220406 => packet_versions::version_20220406::register_character_server_packets(&mut packet_handler)?,
     }
 
-    pub fn respawn(&mut self) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RestartPacket::new(RestartType::Respawn)),
-        }
+    Ok(packet_handler)
+}
+
+fn create_map_server_packet_handler<Callback: PacketCallback>(
+    packet_callback: Callback,
+    packet_version: SupportedPacketVersion,
+) -> Result<PacketHandler<NetworkEventList, Callback>, DuplicateHandlerError> {
+    let mut packet_handler = PacketHandler::<NetworkEventList, Callback>::with_callback(packet_callback);
+
+    match packet_version {
+        SupportedPacketVersion::_20220406 => packet_versions::version_20220406::register_map_server_packets(&mut packet_handler)?,
     }
 
-    pub fn log_out(&mut self) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RestartPacket::new(RestartType::Disconnect)),
-        }
-    }
+    Ok(packet_handler)
+}
 
-    pub fn player_move(&mut self, position: WorldPosition) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RequestPlayerMovePacket::new(position)),
-        }
-    }
+// ── Public API ──────────────────────────────────────────────────────────
 
-    pub fn warp_to_map(&mut self, map_name: String, position: TilePosition) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RequestWarpToMapPacket::new(map_name, position)),
-        }
-    }
+/// Create three typed connection wrappers backed by a shared networking thread.
+/// Each connection manages its own server lifecycle (connect/disconnect/send).
+pub fn spawn_connections<Callback>(
+    packet_callback: Callback,
+) -> (
+    LoginConnection<Callback>,
+    CharacterConnection<Callback>,
+    MapConnection<Callback>,
+)
+where
+    Callback: PacketCallback + Send + Clone + 'static,
+{
+    let (command_sender, time_synchronization) = spawn_networking_thread(packet_callback.clone());
 
-    pub fn entity_details(&mut self, entity_id: EntityId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RequestDetailsPacket::new(entity_id)),
-        }
-    }
+    let login = LoginConnection::new(command_sender.clone(), packet_callback.clone());
+    let character = CharacterConnection::new(command_sender.clone(), packet_callback.clone());
+    let map = MapConnection::new(command_sender, packet_callback, time_synchronization);
 
-    pub fn player_attack(&mut self, entity_id: EntityId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RequestActionPacket::new(entity_id, Action::Attack)),
-        }
-    }
-
-    pub fn player_continuous_attack(&mut self, entity_id: EntityId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RequestActionPacket::new(entity_id, Action::ContinousAttack)),
-        }
-    }
-
-    pub fn pick_up_item(&mut self, entity_id: EntityId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(ItemPickupRequestPacket::new(entity_id)),
-        }
-    }
-
-    pub fn send_chat_message(&mut self, player_name: &str, text: &str) -> Result<(), NotConnectedError> {
-        let message = format!("{} : {}", player_name, text);
-
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(GlobalMessagePacket::new(message)),
-        }
-    }
-
-    pub fn start_dialog(&mut self, npc_id: EntityId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(StartDialogPacket::new(npc_id)),
-        }
-    }
-
-    pub fn next_dialog(&mut self, npc_id: EntityId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(NextDialogPacket::new(npc_id)),
-        }
-    }
-
-    pub fn close_dialog(&mut self, npc_id: EntityId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(CloseDialogPacket::new(npc_id)),
-        }
-    }
-
-    pub fn choose_dialog_option(&mut self, npc_id: EntityId, option: i8) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(ChooseDialogOptionPacket::new(npc_id, option)),
-        }
-    }
-
-    pub fn use_item(&mut self, item_index: InventoryIndex, account_id: AccountId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(UseItemPacket::new(item_index, account_id)),
-        }
-    }
-
-    pub fn request_item_equip(&mut self, item_index: InventoryIndex, equip_position: EquipPosition) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RequestEquipItemPacket::new(item_index, equip_position)),
-        }
-    }
-
-    pub fn request_item_unequip(&mut self, item_index: InventoryIndex) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RequestUnequipItemPacket::new(item_index)),
-        }
-    }
-
-    pub fn cast_skill(&mut self, skill_id: SkillId, skill_level: SkillLevel, entity_id: EntityId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(UseSkillAtIdPacket::new(skill_level, skill_id, entity_id)),
-        }
-    }
-
-    pub fn cast_ground_skill(
-        &mut self,
-        skill_id: SkillId,
-        skill_level: SkillLevel,
-        target_position: TilePosition,
-    ) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => {
-                self.send_map_server_packet(UseSkillOnGroundPacket::new(skill_level, skill_id, target_position))
-            }
-        }
-    }
-
-    pub fn cast_channeling_skill(
-        &mut self,
-        skill_id: SkillId,
-        skill_level: SkillLevel,
-        entity_id: EntityId,
-    ) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(StartUseSkillPacket::new(skill_id, skill_level, entity_id)),
-        }
-    }
-
-    pub fn stop_channeling_skill(&mut self, skill_id: SkillId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(EndUseSkillPacket::new(skill_id)),
-        }
-    }
-
-    pub fn add_friend(&mut self, name: String) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(AddFriendPacket::new(name)),
-        }
-    }
-
-    pub fn remove_friend(&mut self, account_id: AccountId, character_id: CharacterId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RemoveFriendPacket::new(account_id, character_id)),
-        }
-    }
-
-    pub fn reject_friend_request(&mut self, account_id: AccountId, character_id: CharacterId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(FriendRequestResponsePacket::new(
-                account_id,
-                character_id,
-                FriendRequestResponse::Reject,
-            )),
-        }
-    }
-
-    pub fn accept_friend_request(&mut self, account_id: AccountId, character_id: CharacterId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(FriendRequestResponsePacket::new(
-                account_id,
-                character_id,
-                FriendRequestResponse::Accept,
-            )),
-        }
-    }
-
-    pub fn set_hotkey_data(&mut self, tab: HotbarTab, index: HotbarSlot, hotkey_data: HotkeyData) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(SetHotkeyData2Packet::new(tab, index, hotkey_data)),
-        }
-    }
-
-    pub fn set_hotkey_row_shift(&mut self, tab: HotbarTab, row_shift: u8) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(HotkeyRowShiftPacket::new(tab, row_shift)),
-        }
-    }
-
-    pub fn select_buy_or_sell(&mut self, shop_id: ShopId, buy_or_sell: BuyOrSellOption) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(SelectBuyOrSellPacket::new(shop_id, buy_or_sell)),
-        }
-    }
-
-    pub fn purchase_items(&mut self, items: Vec<ShopItem<u32>>) -> Result<(), NotConnectedError> {
-        let item_information = items
-            .into_iter()
-            .map(|item| BuyShopItemInformation {
-                item_id: item.item_id,
-                amount: item.metadata,
-            })
-            .collect();
-
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(BuyShopItemsPacket::new(item_information)),
-        }
-    }
-
-    pub fn close_shop(&mut self) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(CloseShopPacket::new()),
-        }
-    }
-
-    pub fn sell_items(&mut self, items: Vec<SoldItemInformation>) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(SellItemsPacket { items }),
-        }
-    }
-
-    pub fn request_stat_up(&mut self, stat_type: StatUpType) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(RequestStatUpPacket::new(stat_type)),
-        }
-    }
-
-    pub fn level_up_skill(&mut self, skill_id: SkillId) -> Result<(), NotConnectedError> {
-        match self.map_server_packet_version()? {
-            SupportedPacketVersion::_20220406 => self.send_map_server_packet(LevelUpSkillPacket::new(skill_id)),
-        }
-    }
+    (login, character, map)
 }
 
 #[cfg(test)]
 mod packet_handlers {
     use ragnarok_packets::handler::NoPacketCallback;
 
-    use crate::{NetworkingSystem, SupportedPacketVersion};
+    use crate::SupportedPacketVersion;
 
     #[test]
     fn login_server() {
-        let result = NetworkingSystem::create_login_server_packet_handler(NoPacketCallback, SupportedPacketVersion::_20220406);
+        let result = super::create_login_server_packet_handler(NoPacketCallback, SupportedPacketVersion::_20220406);
         assert!(result.is_ok());
     }
 
     #[test]
     fn character_server() {
-        let result = NetworkingSystem::create_character_server_packet_handler(NoPacketCallback, SupportedPacketVersion::_20220406);
+        let result = super::create_character_server_packet_handler(NoPacketCallback, SupportedPacketVersion::_20220406);
         assert!(result.is_ok());
     }
 
     #[test]
     fn map_server() {
-        let result = NetworkingSystem::create_map_server_packet_handler(NoPacketCallback, SupportedPacketVersion::_20220406);
+        let result = super::create_map_server_packet_handler(NoPacketCallback, SupportedPacketVersion::_20220406);
         assert!(result.is_ok());
     }
 }

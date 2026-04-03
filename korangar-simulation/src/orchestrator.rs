@@ -1,6 +1,7 @@
-use korangar_networking::NetworkEvent;
+use korangar_networking::{
+    CharacterConnectionSender, CharacterServerPacket, LoginConnectionSender, MapConnectionSender, MapServerPacket, NetworkEvent,
+};
 
-use crate::network_command::NetworkSender;
 use crate::sim_thread::SimThreadCommand;
 
 /// Connection lifecycle states before entering the map.
@@ -83,10 +84,15 @@ impl SimOrchestrator {
     }
 
     /// Execute one iteration: process events, update state, write to shared
-    /// state. Returns only outgoing network commands (packets to send to
-    /// the server). Everything else is written to SharedGameState for the
-    /// main thread to read.
-    pub fn pump(&mut self, commands: Vec<SimThreadCommand>, network_events: Vec<NetworkEvent>, net: &mut impl NetworkSender) {
+    /// state.
+    pub fn pump(
+        &mut self,
+        commands: Vec<SimThreadCommand>,
+        network_events: Vec<NetworkEvent>,
+        login: &mut impl LoginConnectionSender,
+        character: &mut impl CharacterConnectionSender,
+        map: &mut impl MapConnectionSender,
+    ) {
         match &mut self.mode {
             SimMode::Lobby(lobby_state) => {
                 let mut lobby_shared = self.shared_lobby_state.write().unwrap();
@@ -113,38 +119,35 @@ impl SimOrchestrator {
                                 }
                             };
                             self.login_packet_version = version;
-                            net.send(crate::network_command::NetworkCommand::ConnectToLoginServer {
-                                address,
-                                port,
-                                username,
-                                password,
-                                version,
-                            });
+                            login.connect(version, address, port, username, password);
                         }
                         SimThreadCommand::SelectServer { server } => {
-                            // Build the full network command from orchestrator state.
+                            // Build the full connect from orchestrator state.
                             if let LobbyState::LoginServer { login_data, .. } = lobby_state {
                                 self.saved_connection = Some(SavedConnection {
                                     packet_version: self.login_packet_version,
                                     login_data: *login_data,
                                     character_server: server.clone(),
                                 });
-                                net.send(crate::network_command::NetworkCommand::ConnectToCharacterServer {
-                                    packet_version: self.login_packet_version,
-                                    login_data: *login_data,
-                                    server,
-                                });
+                                character.connect(self.login_packet_version, *login_data, server);
                             }
                         }
                         other if !other.is_sim_command() => {
-                            crate::sim_thread::dispatch_to_network(net, other);
+                            dispatch_lobby_command(login, character, other);
                         }
                         _ => {}
                     }
                 }
 
-                let result =
-                    crate::lobby_handler::process_lobby_events(lobby_state, network_events, net, &mut lobby_shared, &self.saved_connection);
+                let result = crate::lobby_handler::process_lobby_events(
+                    lobby_state,
+                    network_events,
+                    login,
+                    character,
+                    map,
+                    &mut lobby_shared,
+                    &self.saved_connection,
+                );
 
                 // Always sync the lobby value so shared state is readable
                 // even before a generation-bumping event. The generation
@@ -187,18 +190,17 @@ impl SimOrchestrator {
             }
             SimMode::Map(state) => {
                 // Route commands: sim commands go to SimulationState, the
-                // rest are network-bound user actions dispatched immediately.
-                // Some commands need orchestrator state and are handled here.
+                // rest are network-bound user actions dispatched to map server.
                 let mut sim_commands = Vec::new();
                 for cmd in commands {
                     if cmd.is_sim_command() {
                         sim_commands.push(cmd);
                     } else {
-                        crate::sim_thread::dispatch_to_network(net, cmd);
+                        dispatch_map_command(map, cmd);
                     }
                 }
 
-                let result = state.tick(sim_commands, network_events, net);
+                let result = state.tick(sim_commands, network_events, map);
 
                 let return_to_lobby = state.logged_out || result.return_to_lobby;
                 // Write persistent state to shared game state (read-only from main).
@@ -223,12 +225,8 @@ impl SimOrchestrator {
                     // Reconnect to character server if we have saved credentials.
                     if let Some(conn) = &self.saved_connection {
                         let conn = conn.clone();
-                        net.send(crate::network_command::NetworkCommand::DisconnectFromMapServer);
-                        net.send(crate::network_command::NetworkCommand::ConnectToCharacterServer {
-                            packet_version: conn.packet_version,
-                            login_data: conn.login_data,
-                            server: conn.character_server,
-                        });
+                        map.disconnect();
+                        character.connect(conn.packet_version, conn.login_data, conn.character_server);
                     }
                     self.mode = SimMode::Lobby(LobbyState::Disconnected);
                     *self.shared_lobby_state.write().unwrap() = crate::shared_state::SharedLobbyState::default();
@@ -236,4 +234,128 @@ impl SimOrchestrator {
             }
         }
     }
+}
+
+/// Dispatch a non-sim command to the appropriate lobby connection.
+/// Called in Lobby mode for commands that are not Login or SelectServer.
+fn dispatch_lobby_command(
+    login: &mut impl LoginConnectionSender,
+    character: &mut impl CharacterConnectionSender,
+    cmd: SimThreadCommand,
+) {
+    match cmd {
+        // Character management → character server
+        SimThreadCommand::SelectCharacter(slot) => {
+            character.send(CharacterServerPacket::SelectCharacter(slot as u8));
+        }
+        SimThreadCommand::CreateCharacter { slot, name } => {
+            character.send(CharacterServerPacket::CreateCharacter { slot: slot as u8, name });
+        }
+        SimThreadCommand::DeleteCharacter(id) => {
+            character.send(CharacterServerPacket::DeleteCharacter(id));
+        }
+        SimThreadCommand::SwitchCharacterSlot {
+            origin_slot,
+            destination_slot,
+        } => {
+            character.send(CharacterServerPacket::SwitchCharacterSlot {
+                origin: origin_slot as u16,
+                destination: destination_slot as u16,
+            });
+        }
+        // Connection lifecycle
+        SimThreadCommand::DisconnectFromLogin => login.disconnect(),
+        SimThreadCommand::DisconnectFromCharacter => character.disconnect(),
+        // These shouldn't reach lobby dispatch, but handle gracefully.
+        _ => {}
+    }
+}
+
+/// Dispatch a non-sim command to the map server.
+/// Called in Map mode for all commands that aren't handled by SimulationState.
+fn dispatch_map_command(map: &mut impl MapConnectionSender, cmd: SimThreadCommand) {
+    let packet = match cmd {
+        // Dialog
+        SimThreadCommand::NextDialog(npc_id) => MapServerPacket::NextDialog(npc_id),
+        SimThreadCommand::CloseDialog(npc_id) => MapServerPacket::CloseDialog(npc_id),
+        SimThreadCommand::ChooseDialogOption { npc_id, option } => MapServerPacket::ChooseDialogOption { npc_id, option },
+
+        // Shop
+        SimThreadCommand::SelectBuyOrSell { shop_id, buy_or_sell } => MapServerPacket::SelectBuyOrSell { shop_id, buy_or_sell },
+        SimThreadCommand::PurchaseItems(items) => MapServerPacket::PurchaseItems(items),
+        SimThreadCommand::SellItems(items) => MapServerPacket::SellItems(items),
+        SimThreadCommand::CloseShop => MapServerPacket::CloseShop,
+
+        // Inventory
+        SimThreadCommand::EquipItem { index, position } => MapServerPacket::EquipItem {
+            item_index: index,
+            equip_position: position,
+        },
+        SimThreadCommand::UnequipItem(index) => MapServerPacket::UnequipItem(index),
+
+        // Skills
+        SimThreadCommand::CastSkill {
+            skill_id,
+            skill_level,
+            target_id,
+        } => MapServerPacket::CastSkill {
+            skill_id,
+            skill_level,
+            target_id,
+        },
+        SimThreadCommand::CastGroundSkill {
+            skill_id,
+            skill_level,
+            target_position,
+        } => MapServerPacket::CastGroundSkill {
+            skill_id,
+            skill_level,
+            target_position,
+        },
+        SimThreadCommand::CastChannelingSkill {
+            skill_id,
+            skill_level,
+            target_id,
+        } => MapServerPacket::CastChannelingSkill {
+            skill_id,
+            skill_level,
+            target_id,
+        },
+        SimThreadCommand::StopChannelingSkill(skill_id) => MapServerPacket::StopChannelingSkill(skill_id),
+        SimThreadCommand::LevelUpSkill(skill_id) => MapServerPacket::LevelUpSkill(skill_id),
+        SimThreadCommand::RequestStatUp(stat_type) => MapServerPacket::StatUp(stat_type),
+
+        // Hotbar
+        SimThreadCommand::SetHotkeyData { tab, slot, hotkey_data } => MapServerPacket::SetHotkeyData { tab, slot, hotkey_data },
+        SimThreadCommand::SetHotkeyRowShift { tab, rotate } => MapServerPacket::SetHotkeyRowShift { tab, rotate },
+
+        // Social
+        SimThreadCommand::AddFriend(name) => MapServerPacket::AddFriend(name),
+        SimThreadCommand::RemoveFriend { account_id, character_id } => MapServerPacket::RemoveFriend { account_id, character_id },
+        SimThreadCommand::AcceptFriendRequest { account_id, character_id } => {
+            MapServerPacket::AcceptFriendRequest { account_id, character_id }
+        }
+        SimThreadCommand::RejectFriendRequest { account_id, character_id } => {
+            MapServerPacket::RejectFriendRequest { account_id, character_id }
+        }
+
+        // Chat
+        SimThreadCommand::SendMessage { player_name, text } => MapServerPacket::SendChatMessage { player_name, text },
+
+        // Query
+        SimThreadCommand::EntityDetails(entity_id) => MapServerPacket::EntityDetails(entity_id),
+
+        // System
+        SimThreadCommand::LogOut => MapServerPacket::LogOut,
+        SimThreadCommand::Respawn => MapServerPacket::Respawn,
+
+        // Debug
+        SimThreadCommand::WarpToMap { map_name, position } => MapServerPacket::WarpToMap { map_name, position },
+        #[cfg(feature = "debug")]
+        SimThreadCommand::SendRawToMapServer(bytes) => MapServerPacket::RawBytes(bytes),
+
+        // Sim commands and connection commands should never reach here.
+        _ => return,
+    };
+    map.send(packet);
 }

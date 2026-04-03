@@ -1,10 +1,12 @@
 use std::net::{IpAddr, SocketAddr};
 
 use ragnarok_packets::{AccountId, CharacterId, Sex};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::error::TryRecvError;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::SupportedPacketVersion;
-use crate::event::NetworkEvent;
+use crate::event::{DisconnectReason, DisconnectedEvent, NetworkEvent};
 
 #[derive(Debug, Clone, Copy)]
 pub struct LoginServerLoginData {
@@ -86,5 +88,39 @@ pub(crate) enum ServerConnection {
 impl ServerConnection {
     pub fn take(&mut self) -> Self {
         std::mem::replace(self, ServerConnection::Disconnected)
+    }
+
+    /// Drain pending events from this connection into `buffer`.
+    /// Handles disconnect transitions (ClosingManually → Disconnected).
+    pub(crate) fn drain_events<E: DisconnectedEvent>(&mut self, buffer: &mut Vec<NetworkEvent>) {
+        match self.take() {
+            ServerConnection::Connected {
+                action_sender,
+                mut event_receiver,
+                packet_version,
+            } => loop {
+                match event_receiver.try_recv() {
+                    Ok(event) => buffer.push(event),
+                    Err(TryRecvError::Empty) => {
+                        *self = ServerConnection::Connected {
+                            action_sender,
+                            event_receiver,
+                            packet_version,
+                        };
+                        break;
+                    }
+                    Err(..) => {
+                        buffer.push(E::create_event(DisconnectReason::ConnectionError));
+                        *self = ServerConnection::Disconnected;
+                        break;
+                    }
+                }
+            },
+            ServerConnection::ClosingManually => {
+                buffer.push(E::create_event(DisconnectReason::ClosedByClient));
+                *self = ServerConnection::Disconnected;
+            }
+            _ => (),
+        }
     }
 }

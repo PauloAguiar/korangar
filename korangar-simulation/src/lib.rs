@@ -3,7 +3,6 @@ pub mod entity_state;
 pub mod game_timer;
 mod lobby_handler;
 mod map_handler;
-pub(crate) mod network_command;
 pub mod orchestrator;
 pub mod pathing;
 pub mod shared_state;
@@ -25,7 +24,6 @@ pub use korangar_networking::{
     CharacterServerLoginData, EntityData, HotkeyState, InventoryItem, InventoryItemDetails, ItemQuantity, LoginServerLoginData,
     MessageColor, NoMetadata, SellItem, ShopItem, SupportedPacketVersion,
 };
-pub use network_command::NetworkSender;
 pub use orchestrator::{LobbyState, SimMode, SimOrchestrator};
 pub use ragnarok_packets::{
     AccountId, AttackRange, BuyOrSellOption, BuyShopItemsResult, CharacterId, CharacterInformation, CharacterInformationPathExt,

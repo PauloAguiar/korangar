@@ -1,9 +1,8 @@
 use cgmath::Point3;
-use korangar_networking::NetworkEvent;
+use korangar_networking::{MapConnectionSender, MapServerPacket, NetworkEvent};
 use ragnarok_packets::{Direction, EntityId};
 
 use crate::entity_state::SimEntityState;
-use crate::network_command::NetworkCommand;
 use crate::sim_event::SimEvent;
 use crate::sim_thread::BufferedAction;
 use crate::simulation_state::SimulationState;
@@ -42,7 +41,7 @@ impl SimulationState {
         event: NetworkEvent,
         return_to_lobby: &mut bool,
         sim_events: &mut Vec<SimEvent>,
-        net: &mut impl crate::network_command::NetworkSender,
+        net: &mut impl MapConnectionSender,
     ) {
         // Session events: clean up state if needed.
         match event {
@@ -50,7 +49,7 @@ impl SimulationState {
                 // Intentional logout: clean up map state, disconnect map server.
                 // The orchestrator will reconnect to the character server.
                 self.clear_map_state(true);
-                net.send(crate::network_command::NetworkCommand::DisconnectFromMapServer);
+                net.disconnect();
                 // Signal the orchestrator to transition to Lobby.
                 self.logged_out = true;
                 return;
@@ -155,7 +154,7 @@ impl SimulationState {
                 if *skill_type != ragnarok_packets::SkillType::Passive {
                     // Item-triggered skill: cast immediately on self.
                     if let Some(player) = self.player.as_ref() {
-                        net.send(NetworkCommand::CastSkill {
+                        net.send(MapServerPacket::CastSkill {
                             skill_id: *skill_id,
                             skill_level: *skill_level,
                             target_id: player.entity_id,
@@ -335,7 +334,7 @@ impl SimulationState {
         &mut self,
         event: NetworkEvent,
         sim_events: &mut Vec<SimEvent>,
-        net: &mut impl crate::network_command::NetworkSender,
+        net: &mut impl MapConnectionSender,
     ) {
         // UI-only events: don't need collision data, process immediately.
         match event {
@@ -421,7 +420,7 @@ impl SimulationState {
                     BuyShopItemsResult::Success => {
                         let mut state = self.shared_state.write().unwrap();
                         state.shop.replace(crate::shared_state::SharedShopState::Closed);
-                        net.send(NetworkCommand::CloseShop);
+                        net.send(MapServerPacket::CloseShop);
                         let mut frame = self.frame_output.lock().unwrap();
                         frame
                             .interface_effects
@@ -469,7 +468,7 @@ impl SimulationState {
                     SellItemsResult::Success => {
                         let mut state = self.shared_state.write().unwrap();
                         state.shop.replace(crate::shared_state::SharedShopState::Closed);
-                        net.send(NetworkCommand::CloseShop);
+                        net.send(MapServerPacket::CloseShop);
                         let mut frame = self.frame_output.lock().unwrap();
                         frame
                             .interface_effects
@@ -816,7 +815,7 @@ impl SimulationState {
                             .find_walkable_path_in_range(cd.as_ref(), player_position, target_position, attack_range)
                     {
                         if let Some(nearest_tile) = path.last() {
-                            net.send(NetworkCommand::PlayerMove(ragnarok_packets::WorldPosition {
+                            net.send(MapServerPacket::PlayerMove(ragnarok_packets::WorldPosition {
                                 x: nearest_tile.x,
                                 y: nearest_tile.y,
                                 direction: ragnarok_packets::Direction::North,

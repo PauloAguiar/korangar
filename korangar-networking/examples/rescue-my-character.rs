@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use clap::Parser;
 use korangar_debug::logging::Colorize;
-use korangar_networking::{DisconnectReason, NetworkEvent, NetworkingSystem, SupportedPacketVersion};
+use korangar_networking::{
+    CharacterConnectionSender, CharacterServerPacket, DisconnectReason, LoginConnectionSender, MapConnectionSender, MapServerPacket,
+    NetworkEvent, SupportedPacketVersion,
+};
 use ragnarok_packets::TilePosition;
 
 #[derive(Parser, Debug)]
@@ -33,19 +36,29 @@ async fn main() -> ExitCode {
 
     let arguments = Arguments::parse();
 
-    // Create the networking system.
-    let (mut networking_system, mut network_event_buffer) = NetworkingSystem::spawn();
+    // Create the three typed connections.
+    let (mut login, mut character, mut map) =
+        korangar_networking::spawn_connections(ragnarok_packets::handler::NoPacketCallback);
 
     // Persistent data.
     let mut saved_login_data = None;
 
-    // Kick of the login flow by connecting to the login server.
-    networking_system.connect_to_login_server(PACKET_VERSION, SERVER_ADDR, arguments.username, arguments.password);
+    // Kick off the login flow by connecting to the login server.
+    login.connect(
+        PACKET_VERSION,
+        SERVER_ADDR.ip().to_string(),
+        SERVER_ADDR.port(),
+        arguments.username,
+        arguments.password,
+    );
 
     loop {
-        networking_system.get_events(&mut network_event_buffer);
+        let mut events = Vec::new();
+        login.get_events(&mut events);
+        character.get_events(&mut events);
+        map.get_events(&mut events);
 
-        for event in network_event_buffer.drain() {
+        for event in events {
             match event {
                 NetworkEvent::LoginServerConnected {
                     character_servers,
@@ -53,8 +66,8 @@ async fn main() -> ExitCode {
                 } => {
                     println!("[{}] Successfully connected to login server", "Setup".green());
 
-                    networking_system.disconnect_from_login_server();
-                    networking_system.connect_to_character_server(PACKET_VERSION, &login_data, character_servers[0].clone());
+                    login.disconnect();
+                    character.connect(PACKET_VERSION, login_data, character_servers[0].clone());
 
                     saved_login_data = Some(login_data);
                 }
@@ -71,7 +84,7 @@ async fn main() -> ExitCode {
                 NetworkEvent::CharacterServerConnected { .. } => {
                     println!("[{}] Successfully connected to character server", "Setup".green());
 
-                    networking_system.request_character_list().expect("Character server disconnected");
+                    character.send(CharacterServerPacket::RequestCharacterList);
                 }
                 NetworkEvent::CharacterServerConnectionFailed { message, .. } => {
                     println!("[{}] Failed to connect to character server: {}", "Error".red(), message);
@@ -94,7 +107,7 @@ async fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
                 NetworkEvent::CharacterList { characters } => {
-                    let Some(character_slot) = characters.iter().find(|character| character.name == arguments.character) else {
+                    let Some(character_info) = characters.iter().find(|c| c.name == arguments.character) else {
                         println!(
                             "[{}] Character with name \"{}\" not found for this user",
                             "Error".red(),
@@ -106,24 +119,22 @@ async fn main() -> ExitCode {
                     println!(
                         "[{}] Using character in slot: {}",
                         "Setup".green(),
-                        character_slot.character_number.green()
+                        character_info.character_number.green()
                     );
 
-                    networking_system
-                        .select_character(character_slot.character_number as usize)
-                        .expect("Character server disconnected");
+                    character.send(CharacterServerPacket::SelectCharacter(character_info.character_number as u8));
                 }
                 NetworkEvent::CharacterSelected { login_data, .. } => {
                     let login_login_data = saved_login_data.as_ref().unwrap();
 
-                    networking_system.disconnect_from_character_server();
-                    networking_system.connect_to_map_server(PACKET_VERSION, login_login_data, login_data);
+                    character.disconnect();
+                    map.connect(PACKET_VERSION, *login_login_data, login_data);
 
-                    networking_system.map_loaded().expect("Map server disconnected");
-
-                    networking_system
-                        .warp_to_map(SAFE_MAP.to_owned(), SAFE_POSITION)
-                        .expect("Map server disconnected");
+                    map.send(MapServerPacket::MapLoaded);
+                    map.send(MapServerPacket::WarpToMap {
+                        map_name: SAFE_MAP.to_owned(),
+                        position: SAFE_POSITION,
+                    });
                 }
                 NetworkEvent::ChangeMap { .. } => {
                     println!("[{}] Successfully rescued character", "Success".green());

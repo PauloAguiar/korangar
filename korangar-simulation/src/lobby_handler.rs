@@ -1,6 +1,7 @@
-use korangar_networking::NetworkEvent;
+use korangar_networking::{
+    CharacterConnectionSender, CharacterServerPacket, LoginConnectionSender, MapConnectionSender, MapServerPacket, NetworkEvent,
+};
 
-use crate::network_command::NetworkSender;
 use crate::orchestrator::{LobbyState, SavedConnection};
 use crate::shared_state::{MapTransitionData, SharedLobbyState};
 
@@ -14,7 +15,9 @@ pub(crate) enum LobbyResult {
 pub(crate) fn process_lobby_events(
     lobby_state: &mut LobbyState,
     network_events: Vec<NetworkEvent>,
-    net: &mut impl NetworkSender,
+    login: &mut impl LoginConnectionSender,
+    character: &mut impl CharacterConnectionSender,
+    map: &mut impl MapConnectionSender,
     lobby_shared: &mut SharedLobbyState,
     saved_connection: &Option<SavedConnection>,
 ) -> LobbyResult {
@@ -37,7 +40,7 @@ pub(crate) fn process_lobby_events(
                 lobby_shared.errors.push(message.to_owned());
                 // Disconnect so the networking module cleans up the old
                 // connection and will accept a new connect_to_login_server.
-                net.send(crate::network_command::NetworkCommand::DisconnectFromLoginServer);
+                login.disconnect();
             }
             NetworkEvent::LoginServerDisconnected { reason } => {
                 if reason != korangar_networking::DisconnectReason::ClosedByClient {
@@ -67,7 +70,7 @@ pub(crate) fn process_lobby_events(
                 };
                 // Don't bump generation yet -- wait for CharacterList to arrive
                 // so the UI opens with characters already populated (avoids flicker).
-                net.send(crate::network_command::NetworkCommand::RequestCharacterList);
+                character.send(CharacterServerPacket::RequestCharacterList);
             }
             NetworkEvent::CharacterServerConnectionFailed { message, .. } => {
                 *lobby_state = LobbyState::Disconnected;
@@ -77,7 +80,7 @@ pub(crate) fn process_lobby_events(
                 *lobby_state = LobbyState::Disconnected;
                 if reason == korangar_networking::DisconnectReason::ClosedByClient {
                     // Intentional disconnect (user clicked Back on char screen).
-                    net.send(crate::network_command::NetworkCommand::DisconnectFromLoginServer);
+                    login.disconnect();
                 }
                 lobby_shared.lobby.replace(lobby_state.clone());
             }
@@ -126,13 +129,13 @@ pub(crate) fn process_lobby_events(
                 } = lobby_state
                 {
                     let login_server_data = *login_server_data;
-                    net.send(crate::network_command::NetworkCommand::DisconnectFromCharacterServer);
-                    net.send(crate::network_command::NetworkCommand::ConnectToMapServer {
-                        packet_version: korangar_networking::SupportedPacketVersion::_20220406,
-                        login_server_login_data: login_server_data,
-                        character_server_login_data: char_login_data,
-                    });
-                    net.send(crate::network_command::NetworkCommand::RequestClientTick);
+                    character.disconnect();
+                    map.connect(
+                        korangar_networking::SupportedPacketVersion::_20220406,
+                        login_server_data,
+                        char_login_data,
+                    );
+                    map.send(MapServerPacket::RequestClientTick);
 
                     if let Some(char_info) = characters.iter().find(|c| c.character_id == char_login_data.character_id).cloned() {
                         lobby_shared.map_transition = Some(MapTransitionData {

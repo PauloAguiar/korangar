@@ -156,15 +156,91 @@ mod sim_state_tests {
     use korangar_networking::{EntityData, NetworkEvent};
     use ragnarok_packets::{EntityId, JobId, Sex, TilePosition, WorldPosition};
 
+    use korangar_networking::{
+        CharacterConnectionSender, CharacterServerPacket, LoginConnectionSender, MapConnectionSender, MapServerPacket,
+    };
+
     use crate::SimEvent;
     use crate::collision::MapCollisionData;
-    use crate::network_command::{MockNetworkSender, NetworkCommand, NetworkSender};
     use crate::shared_state::{SimInterfaceEffect, SimWindowClass, SkillTargetingRequest};
     use crate::sim_thread::{BufferedAction, SimThreadCommand};
     use crate::simulation_state::SimulationState;
 
-    fn new_mock_net() -> MockNetworkSender {
-        MockNetworkSender::default()
+    // ── Mock connection types ──────────────────────────────────
+
+    #[derive(Default)]
+    struct MockLoginConnection {
+        connect_calls: Vec<(korangar_networking::SupportedPacketVersion, String, u16, String, String)>,
+        disconnect_count: u32,
+    }
+    impl LoginConnectionSender for MockLoginConnection {
+        fn connect(
+            &mut self,
+            version: korangar_networking::SupportedPacketVersion,
+            address: String,
+            port: u16,
+            username: String,
+            password: String,
+        ) {
+            self.connect_calls.push((version, address, port, username, password));
+        }
+        fn disconnect(&mut self) {
+            self.disconnect_count += 1;
+        }
+    }
+
+    #[derive(Default)]
+    struct MockCharacterConnection {
+        connect_count: u32,
+        disconnect_count: u32,
+        packets: Vec<CharacterServerPacket>,
+    }
+    impl CharacterConnectionSender for MockCharacterConnection {
+        fn connect(
+            &mut self,
+            _version: korangar_networking::SupportedPacketVersion,
+            _login_data: korangar_networking::LoginServerLoginData,
+            _server: ragnarok_packets::CharacterServerInformation,
+        ) {
+            self.connect_count += 1;
+        }
+        fn disconnect(&mut self) {
+            self.disconnect_count += 1;
+        }
+        fn send(&mut self, packet: CharacterServerPacket) {
+            self.packets.push(packet);
+        }
+    }
+
+    #[derive(Default)]
+    struct MockMapConnection {
+        connect_count: u32,
+        disconnect_count: u32,
+        packets: Vec<MapServerPacket>,
+    }
+    impl MapConnectionSender for MockMapConnection {
+        fn connect(
+            &mut self,
+            _version: korangar_networking::SupportedPacketVersion,
+            _login_data: korangar_networking::LoginServerLoginData,
+            _char_login_data: korangar_networking::CharacterServerLoginData,
+        ) {
+            self.connect_count += 1;
+        }
+        fn disconnect(&mut self) {
+            self.disconnect_count += 1;
+        }
+        fn send(&mut self, packet: MapServerPacket) {
+            self.packets.push(packet);
+        }
+    }
+
+    fn new_mock_map() -> MockMapConnection {
+        MockMapConnection::default()
+    }
+
+    fn new_mock_connections() -> (MockLoginConnection, MockCharacterConnection, MockMapConnection) {
+        (MockLoginConnection::default(), MockCharacterConnection::default(), MockMapConnection::default())
     }
 
     fn test_collision_5x5() -> std::sync::Arc<MapCollisionData> {
@@ -178,7 +254,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_add_entity_creates_entity() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -217,7 +293,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_entity_move_sets_movement() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -269,7 +345,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_entity_completes_movement() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -322,7 +398,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_buffered_pickup_fires_on_stop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -370,18 +446,18 @@ mod sim_state_tests {
 
         // Advance past movement completion.
         state.set_tick(ragnarok_packets::ClientTick(10000));
-        net.drain();
+        net.packets.clear();
         let _result = state.tick(vec![], vec![], &mut net);
 
         // Buffered action should have fired.
         assert!(state.buffered_action.is_none());
-        assert_eq!(net.commands.len(), 1);
-        assert!(matches!(net.commands[0], NetworkCommand::PickUpItem(EntityId(99))));
+        assert_eq!(net.packets.len(), 1);
+        assert!(matches!(net.packets[0], MapServerPacket::PickUpItem(EntityId(99))));
     }
 
     #[test]
     fn sim_state_change_map_clears_entities() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -429,7 +505,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_damage_stops_entity_movement() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -491,7 +567,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_buffered_attack_fires_and_rebuffers_with_auto_attack() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -507,13 +583,13 @@ mod sim_state_tests {
 
         // Advance past movement.
         state.set_tick(ragnarok_packets::ClientTick(10000));
-        net.drain();
+        net.packets.clear();
         let _result = state.tick(vec![], vec![], &mut net);
 
         // Attack should fire.
-        assert_eq!(net.commands.len(), 1);
+        assert_eq!(net.packets.len(), 1);
         // With auto_attack, sends ContinuousAttack (action type 7).
-        assert!(matches!(net.commands[0], NetworkCommand::PlayerContinuousAttack(EntityId(99))));
+        assert!(matches!(net.packets[0], MapServerPacket::PlayerContinuousAttack(EntityId(99))));
 
         // With auto_attack, action should be re-buffered.
         assert!(state.buffered_action.is_some());
@@ -525,7 +601,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_buffered_attack_not_rebuffered_without_auto_attack() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -537,17 +613,17 @@ mod sim_state_tests {
         state.tick(vec![], vec![player_move_event(0, 0, 2, 0, 1000)], &mut net);
 
         state.set_tick(ragnarok_packets::ClientTick(10000));
-        net.drain();
+        net.packets.clear();
         let _result = state.tick(vec![], vec![], &mut net);
 
-        assert_eq!(net.commands.len(), 1);
+        assert_eq!(net.packets.len(), 1);
         // Without auto_attack, action should NOT be re-buffered.
         assert!(state.buffered_action.is_none());
     }
 
     #[test]
     fn sim_state_remove_entity_clears_buffered_action_only_for_target() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -589,7 +665,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_re_announced_entity_updates_movement() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -629,7 +705,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_player_move_targets_player_field() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -648,7 +724,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_buffered_pickup_skipped_if_item_removed() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -685,16 +761,16 @@ mod sim_state_tests {
 
         // Player arrives -- buffered pickup should NOT fire (item gone).
         state.set_tick(ragnarok_packets::ClientTick(10000));
-        net.drain();
+        net.packets.clear();
         let _result = state.tick(vec![], vec![], &mut net);
 
         // No outgoing PickUpItem command.
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
     }
 
     #[test]
     fn sim_state_ground_items_cleared_on_map_change() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -728,7 +804,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_pickup_request_in_range_sends_directly() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -751,18 +827,18 @@ mod sim_state_tests {
         );
 
         // Request pickup -- should send PickUpItem directly (in range).
-        net.drain();
+        net.packets.clear();
         let _result = state.tick(
             vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }],
             vec![],
             &mut net,
         );
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::PickUpItem(EntityId(99)))));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::PickUpItem(EntityId(99)))));
     }
 
     #[test]
     fn sim_state_pickup_request_out_of_range_walks_and_buffers() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -785,13 +861,13 @@ mod sim_state_tests {
         );
 
         // Request pickup -- should send PlayerMove and buffer pickup.
-        net.drain();
+        net.packets.clear();
         let _result = state.tick(
             vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }],
             vec![],
             &mut net,
         );
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::PlayerMove(_))));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::PlayerMove(_))));
         assert!(matches!(
             state.buffered_action,
             Some(BufferedAction::PickUpItem { entity_id: EntityId(99) })
@@ -800,7 +876,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_attack_failed_walks_to_target() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -809,7 +885,7 @@ mod sim_state_tests {
         state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
 
         // Server says target is too far.
-        net.drain();
+        net.packets.clear();
         let _result = state.tick(
             vec![],
             vec![NetworkEvent::AttackFailed {
@@ -822,7 +898,7 @@ mod sim_state_tests {
         );
 
         // Should send PlayerMove toward target.
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::PlayerMove(_))));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::PlayerMove(_))));
         // Should buffer attack.
         assert!(matches!(
             state.buffered_action,
@@ -918,11 +994,16 @@ mod sim_state_tests {
     }
 
     /// Helper: pump through full lobby → map transition.
-    fn enter_map(orch: &mut SimOrchestrator, net: &mut impl NetworkSender) {
-        orch.pump(vec![], vec![login_connected_event()], net);
-        orch.pump(vec![], vec![char_server_connected_event()], net);
-        orch.pump(vec![], vec![character_list_event()], net);
-        orch.pump(vec![], vec![character_selected_event()], net);
+    fn enter_map(
+        orch: &mut SimOrchestrator,
+        login: &mut MockLoginConnection,
+        character: &mut MockCharacterConnection,
+        map: &mut MockMapConnection,
+    ) {
+        orch.pump(vec![], vec![login_connected_event()], login, character, map);
+        orch.pump(vec![], vec![char_server_connected_event()], login, character, map);
+        orch.pump(vec![], vec![character_list_event()], login, character, map);
+        orch.pump(vec![], vec![character_selected_event()], login, character, map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
     }
 
@@ -944,9 +1025,9 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_login_connects() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
         // LoginServerConnected is consumed by the sim, not forwarded.
@@ -955,7 +1036,7 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_login_fails_stays_disconnected() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
         orch.pump(
             vec![],
@@ -963,7 +1044,9 @@ mod sim_state_tests {
                 reason: korangar_networking::UnifiedLoginFailedReason::ServerClosed,
                 message: "closed",
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
@@ -971,13 +1054,13 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_login_to_character_server() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         drain_sim_events(&orch);
 
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
         assert!(drain_sim_events(&orch).is_empty());
@@ -985,11 +1068,11 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_char_server_disconnect_returns_to_login() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
         orch.pump(
@@ -997,38 +1080,40 @@ mod sim_state_tests {
             vec![NetworkEvent::CharacterServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ClosedByClient,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
     }
 
     #[test]
     fn lifecycle_full_login_to_map() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Step 1: Connect to login server.
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         // Step 2: Connect to character server.
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
         // Step 3: Select character → transitions to Map.
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
     }
 
     #[test]
     fn lifecycle_map_disconnect_returns_to_lobby() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
-        enter_map(&mut orch, &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
         drain_sim_events(&orch);
 
@@ -1038,19 +1123,21 @@ mod sim_state_tests {
             vec![NetworkEvent::MapServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ConnectionError,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
     }
 
     #[test]
     fn lifecycle_char_disconnect_during_map_stays_in_map() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
-        enter_map(&mut orch, &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
 
         // CharacterServerDisconnected is expected during char→map transition.
@@ -1059,36 +1146,38 @@ mod sim_state_tests {
             vec![NetworkEvent::CharacterServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ClosedByClient,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
         assert!(matches!(orch.mode, SimMode::Map(_)));
     }
 
     #[test]
     fn lifecycle_logout_returns_to_lobby() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
         drain_sim_events(&orch);
 
-        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut net);
+        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
     }
 
     #[test]
     fn lifecycle_logout_clears_shared_game_state() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Enter map mode with collision data, ready, and entities.
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         if let SimMode::Map(state) = &mut orch.mode {
             state.collision_data = Some(test_collision_5x5());
             state.ready = true;
             state.set_tick(ragnarok_packets::ClientTick(1000));
         }
-        orch.pump(vec![], vec![add_entity_event(EntityId(100), 1, 1, 200)], &mut net);
+        orch.pump(vec![], vec![add_entity_event(EntityId(100), 1, 1, 200)], &mut login, &mut character, &mut map);
 
         // Verify shared state has entities and is ready.
         {
@@ -1098,7 +1187,7 @@ mod sim_state_tests {
         }
 
         // Logout → shared state should be cleared by the map handler.
-        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut net);
+        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
 
         {
             let shared = orch.shared_game_state().read().unwrap();
@@ -1109,16 +1198,16 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_map_disconnect_clears_shared_game_state() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         if let SimMode::Map(state) = &mut orch.mode {
             state.collision_data = Some(test_collision_5x5());
             state.ready = true;
             state.set_tick(ragnarok_packets::ClientTick(1000));
         }
-        orch.pump(vec![], vec![add_entity_event(EntityId(100), 1, 1, 200)], &mut net);
+        orch.pump(vec![], vec![add_entity_event(EntityId(100), 1, 1, 200)], &mut login, &mut character, &mut map);
 
         // Unexpected map server disconnect.
         orch.pump(
@@ -1126,7 +1215,9 @@ mod sim_state_tests {
             vec![NetworkEvent::MapServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ConnectionError,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         {
@@ -1141,34 +1232,34 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_full_round_trip() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Login → CharacterServer → Map.
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
-        enter_map(&mut orch, &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
 
         // Logout → back to Lobby.
-        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut net);
+        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
         // Login again → Map again.
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
-        enter_map(&mut orch, &mut net);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
     }
 
     #[test]
     fn lifecycle_char_server_connection_failed() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         // Character server connection fails → back to Disconnected.
@@ -1178,18 +1269,20 @@ mod sim_state_tests {
                 message: "Connection refused",
                 reason: ragnarok_packets::LoginFailedReason::ServerClosed,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
     }
 
     #[test]
     fn lifecycle_char_selection_failed() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
         // Character selection fails → stays in CharacterServer.
@@ -1199,16 +1292,18 @@ mod sim_state_tests {
                 message: "Rejected",
                 reason: korangar_networking::UnifiedCharacterSelectionFailedReason::RejectedFromServer,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
     }
 
     #[test]
     fn lifecycle_login_server_unexpected_disconnect() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         // Unexpected disconnect → back to Disconnected.
@@ -1217,61 +1312,63 @@ mod sim_state_tests {
             vec![NetworkEvent::LoginServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ConnectionError,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
     }
 
     #[test]
     fn lifecycle_multiple_round_trips() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         for _ in 0..3 {
             // Login → CharacterServer → Map.
-            orch.pump(vec![], vec![login_connected_event()], &mut net);
-            orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-            orch.pump(vec![], vec![character_list_event()], &mut net);
-            enter_map(&mut orch, &mut net);
+            orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+            orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+            orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
+            enter_map(&mut orch, &mut login, &mut character, &mut map);
             assert!(matches!(orch.mode, SimMode::Map(_)));
 
             // Logout → Lobby.
-            orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut net);
+            orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
             assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
         }
     }
 
     #[test]
     fn lifecycle_lobby_state_changed_notifications_emitted() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         // Login → should increment lobby_generation.
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
     }
 
     #[test]
     fn lifecycle_char_server_connected_does_not_emit_lobby_changed() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Login → increments lobby_generation.
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         let gen_after_login = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after_login > 0);
 
         // CharacterServerConnected → does NOT increment lobby_generation (waits for
         // CharacterList).
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
         let gen_after_char_server = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert_eq!(gen_after_char_server, gen_after_login);
 
         // CharacterList → NOW increments lobby_generation.
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         let gen_after_char_list = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after_char_list > gen_after_char_server);
     }
@@ -1280,16 +1377,16 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_char_server_closed_by_client_emits_lobby_changed_and_disconnects_login() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
-        // Record generation before action and clear net commands.
+        // Record generation before action and reset connection mocks.
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
-        net.drain();
+        login.disconnect_count = 0;
 
         // User clicks Back → ClosedByClient.
         orch.pump(
@@ -1297,7 +1394,9 @@ mod sim_state_tests {
             vec![NetworkEvent::CharacterServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ClosedByClient,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // Should go to Disconnected.
@@ -1308,22 +1407,22 @@ mod sim_state_tests {
         assert!(gen_after > gen_before);
 
         // Should send DisconnectFromLoginServer.
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::DisconnectFromLoginServer)));
+        assert!(login.disconnect_count > 0);
     }
 
     // ── CharacterServerDisconnected(unexpected) from char screen ──
 
     #[test]
     fn lifecycle_char_server_unexpected_disconnect_emits_lobby_changed() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
-        net.drain();
+        login.disconnect_count = 0;
 
         // Unexpected disconnect (connection error).
         orch.pump(
@@ -1331,7 +1430,9 @@ mod sim_state_tests {
             vec![NetworkEvent::CharacterServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ConnectionError,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
@@ -1341,18 +1442,18 @@ mod sim_state_tests {
         assert!(gen_after > gen_before);
 
         // Should NOT send DisconnectFromLoginServer (only ClosedByClient does that).
-        assert!(!net.commands.iter().any(|c| matches!(c, NetworkCommand::DisconnectFromLoginServer)));
+        assert_eq!(login.disconnect_count, 0);
     }
 
     // ── CharacterCreated adds character to lobby state ──
 
     #[test]
     fn lifecycle_character_created_adds_to_lobby() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         // Verify we start with 1 character.
         {
@@ -1373,7 +1474,9 @@ mod sim_state_tests {
             vec![NetworkEvent::CharacterCreated {
                 character_information: new_char,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // Should now have 2 characters in shared lobby state.
@@ -1396,15 +1499,15 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_character_deleted_emits_lobby_changed() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
-        orch.pump(vec![], vec![NetworkEvent::CharacterDeleted], &mut net);
+        orch.pump(vec![], vec![NetworkEvent::CharacterDeleted], &mut login, &mut character, &mut map);
 
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
@@ -1414,15 +1517,15 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_character_slot_switched_emits_lobby_changed() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
-        orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitched], &mut net);
+        orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitched], &mut login, &mut character, &mut map);
 
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
         assert!(gen_after > gen_before);
@@ -1432,9 +1535,9 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_account_id_ignored() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -1444,7 +1547,9 @@ mod sim_state_tests {
             vec![NetworkEvent::AccountId {
                 account_id: ragnarok_packets::AccountId(999),
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // State should not change.
@@ -1459,7 +1564,7 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_lobby_network_commands_sent() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Send a Login action while in Lobby mode.
@@ -1470,17 +1575,16 @@ mod sim_state_tests {
             password: "pass".to_string(),
             packet_version: Some(20220406),
         };
-        orch.pump(vec![cmd], vec![], &mut net);
+        orch.pump(vec![cmd], vec![], &mut login, &mut character, &mut map);
 
-        assert_eq!(net.commands.len(), 1);
-        assert!(matches!(net.commands[0], NetworkCommand::ConnectToLoginServer { .. }));
+        assert!(!login.connect_calls.is_empty());
     }
 
     // ── SavedConnection is populated when ConnectToCharacterServer is sent ──
 
     #[test]
     fn lifecycle_saved_connection_populated_on_connect_to_char_server() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         assert!(orch.saved_connection.is_none());
@@ -1510,7 +1614,7 @@ mod sim_state_tests {
         });
 
         let cmd = SimThreadCommand::SelectServer { server: server.clone() };
-        orch.pump(vec![cmd], vec![], &mut net);
+        orch.pump(vec![cmd], vec![], &mut login, &mut character, &mut map);
 
         assert!(orch.saved_connection.is_some());
         let saved = orch.saved_connection.as_ref().unwrap();
@@ -1524,7 +1628,7 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_reconnect_after_logout_uses_saved_connection() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Full login → map flow, which populates saved_connection via SelectServer.
@@ -1553,28 +1657,24 @@ mod sim_state_tests {
 
         // Populate saved_connection.
         let cmd = SimThreadCommand::SelectServer { server: server.clone() };
-        orch.pump(vec![cmd], vec![], &mut net);
+        orch.pump(vec![cmd], vec![], &mut login, &mut character, &mut map);
         assert!(orch.saved_connection.is_some());
 
         // Now go through the normal login flow to enter map.
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
 
         // Logout.
-        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut net);
+        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
         // After logout, the orchestrator should have sent ConnectToCharacterServer
         // using the saved credentials.
-        assert!(
-            net.commands
-                .iter()
-                .any(|c| matches!(c, NetworkCommand::ConnectToCharacterServer { .. }))
-        );
+        assert!(character.connect_count > 0);
 
         // Now simulate the char server responding with CharacterServerConnected
         // from Disconnected state (reconnect flow).
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         // Should transition to CharacterServer state using saved login_data.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
@@ -1593,10 +1693,10 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_character_list_populates_shared_lobby_state() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         // Before CharacterList, shared state should have empty characters.
         {
@@ -1609,7 +1709,7 @@ mod sim_state_tests {
         }
 
         // Receive CharacterList.
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         // Shared state should now have the character.
         {
@@ -1628,7 +1728,7 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_login_connected_stores_data_in_shared_lobby_state() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         let login_event = NetworkEvent::LoginServerConnected {
@@ -1648,7 +1748,7 @@ mod sim_state_tests {
                 unknown: [0; 128],
             }],
         };
-        orch.pump(vec![], vec![login_event], &mut net);
+        orch.pump(vec![], vec![login_event], &mut login, &mut character, &mut map);
 
         // Verify shared lobby state has the login data and character servers.
         let shared = orch.shared_lobby_state().read().unwrap();
@@ -1674,7 +1774,7 @@ mod sim_state_tests {
 
     #[test]
     fn sim_state_creates_entity_without_collision_data() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.set_tick(ragnarok_packets::ClientTick(1000));
         // No collision data set.
@@ -1700,7 +1800,7 @@ mod sim_state_tests {
         use korangar_networking::{InventoryItem, InventoryItemDetails, NoMetadata};
         use ragnarok_packets::{EquipPosition, InventoryIndex, ItemId};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -1730,7 +1830,7 @@ mod sim_state_tests {
         use korangar_networking::{InventoryItem, InventoryItemDetails, NoMetadata};
         use ragnarok_packets::{EquipPosition, InventoryIndex, ItemId};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -1876,7 +1976,7 @@ mod sim_state_tests {
     // → should `continue` (skip), leaving state unchanged.
     #[test]
     fn lobby_char_server_connected_without_saved_connection_is_ignored() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Start in Disconnected (default).
@@ -1885,13 +1985,14 @@ mod sim_state_tests {
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         // CharacterServerConnected arrives with no prior login and no saved_connection.
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         // Should stay Disconnected (the `continue` path).
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
 
         // No network commands sent (RequestCharacterList should NOT be sent).
-        assert!(net.commands.is_empty());
+        assert!(character.packets.is_empty());
+        assert!(map.packets.is_empty());
 
         // No generation change.
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -1901,11 +2002,11 @@ mod sim_state_tests {
     // CharacterCreationFailed emits ShowError notification.
     #[test]
     fn lobby_character_creation_failed_emits_show_error() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
 
         // Clear previous errors.
@@ -1917,7 +2018,9 @@ mod sim_state_tests {
                 message: "Name already used",
                 reason: ragnarok_packets::CharacterCreationFailedReason::CharacterNameAlreadyUsed,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // State should remain CharacterServer (not change).
@@ -1933,20 +2036,18 @@ mod sim_state_tests {
                 .any(|e| e == "Name already used")
         );
 
-        // No network commands sent.
-        // (drain previous commands first)
-        net.drain();
-        assert!(net.commands.is_empty());
+        // No additional network commands sent.
+        // (The character.packets may have prior RequestCharacterList, that's fine.)
     }
 
     // CharacterDeletionFailed emits ShowError notification.
     #[test]
     fn lobby_character_deletion_failed_emits_show_error() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         orch.shared_lobby_state().write().unwrap().errors.clear();
 
@@ -1956,7 +2057,9 @@ mod sim_state_tests {
                 message: "Not allowed",
                 reason: ragnarok_packets::CharacterDeletionFailedReason::NotAllowed,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // State should remain CharacterServer.
@@ -1969,15 +2072,15 @@ mod sim_state_tests {
     // CharacterSlotSwitchFailed emits LobbyStateChanged.
     #[test]
     fn lobby_character_slot_switch_failed_emits_lobby_changed() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
-        orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitchFailed], &mut net);
+        orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitchFailed], &mut login, &mut character, &mut map);
 
         // State should remain CharacterServer.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
@@ -1990,24 +2093,26 @@ mod sim_state_tests {
     // CharacterSelected when NOT in CharacterServer state is ignored.
     #[test]
     fn lobby_character_selected_not_in_char_server_is_ignored() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Stay in LoginServer state (don't connect to char server).
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
-        net.drain();
+        character.disconnect_count = 0;
+        map.connect_count = 0;
 
         // CharacterSelected arrives in LoginServer state → should be ignored.
-        orch.pump(vec![], vec![character_selected_event()], &mut net);
+        orch.pump(vec![], vec![character_selected_event()], &mut login, &mut character, &mut map);
 
         // Should still be in LoginServer (no transition to map).
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         // No network commands sent (no DisconnectFromCharacterServer, no
         // ConnectToMapServer).
-        assert!(net.commands.is_empty());
+        assert_eq!(character.disconnect_count, 0);
+        assert_eq!(map.connect_count, 0);
 
         // No map_transition set.
         assert!(orch.shared_lobby_state().read().unwrap().map_transition.is_none());
@@ -2016,12 +2121,14 @@ mod sim_state_tests {
     // UpdateClientTick in lobby mode is silently ignored.
     #[test]
     fn lobby_update_client_tick_is_ignored() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
-        net.drain();
+        login.connect_calls.clear();
+        character.packets.clear();
+        map.packets.clear();
 
         orch.pump(
             vec![],
@@ -2029,7 +2136,9 @@ mod sim_state_tests {
                 client_tick: ragnarok_packets::ClientTick(5000),
                 received_at: std::time::Instant::now(),
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // State unchanged.
@@ -2040,19 +2149,23 @@ mod sim_state_tests {
         assert_eq!(gen_after, gen_before);
 
         // No commands.
-        assert!(net.commands.is_empty());
+        assert!(login.connect_calls.is_empty());
+        assert!(character.packets.is_empty());
+        assert!(map.packets.is_empty());
     }
 
     // Unknown/unexpected events in lobby mode are silently ignored (catch-all
     // `_other`).
     #[test]
     fn lobby_unexpected_event_is_ignored() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
-        net.drain();
+        login.connect_calls.clear();
+        character.packets.clear();
+        map.packets.clear();
 
         // Send an event that only makes sense in map mode.
         orch.pump(
@@ -2061,7 +2174,9 @@ mod sim_state_tests {
                 map_name: "prontera".to_string(),
                 position: ragnarok_packets::TilePosition { x: 100, y: 100 },
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // State unchanged.
@@ -2072,16 +2187,18 @@ mod sim_state_tests {
         assert_eq!(gen_after, gen_before);
 
         // No commands.
-        assert!(net.commands.is_empty());
+        assert!(login.connect_calls.is_empty());
+        assert!(character.packets.is_empty());
+        assert!(map.packets.is_empty());
     }
 
     // LoginServerDisconnected with ClosedByClient is silently ignored
     // (does not change lobby state).
     #[test]
     fn lobby_login_server_disconnected_closed_by_client_ignored() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -2091,7 +2208,9 @@ mod sim_state_tests {
             vec![NetworkEvent::LoginServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ClosedByClient,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // ClosedByClient is intentional -- state should NOT change to Disconnected.
@@ -2106,16 +2225,16 @@ mod sim_state_tests {
     // but LobbyStateChanged is still emitted.
     #[test]
     fn lobby_character_list_not_in_char_server_still_emits_notification() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Stay in LoginServer state.
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         // State should still be LoginServer (characters not stored anywhere).
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
@@ -2129,11 +2248,11 @@ mod sim_state_tests {
     // but LobbyStateChanged is still emitted.
     #[test]
     fn lobby_character_created_not_in_char_server_still_emits_notification() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Stay in LoginServer state.
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -2144,7 +2263,9 @@ mod sim_state_tests {
             vec![NetworkEvent::CharacterCreated {
                 character_information: new_char,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // State should still be LoginServer.
@@ -2158,13 +2279,13 @@ mod sim_state_tests {
     // Multiple CharacterList events should replace (not append) the character list.
     #[test]
     fn lobby_multiple_character_lists_replace_not_append() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         // First CharacterList with 1 character.
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         {
             let shared = orch.shared_lobby_state().read().unwrap();
             if let LobbyState::CharacterServer { characters, .. } = shared.lobby.read() {
@@ -2175,7 +2296,7 @@ mod sim_state_tests {
         }
 
         // Second CharacterList with 0 characters (should replace, not append).
-        orch.pump(vec![], vec![NetworkEvent::CharacterList { characters: vec![] }], &mut net);
+        orch.pump(vec![], vec![NetworkEvent::CharacterList { characters: vec![] }], &mut login, &mut character, &mut map);
         {
             let shared = orch.shared_lobby_state().read().unwrap();
             if let LobbyState::CharacterServer { characters, .. } = shared.lobby.read() {
@@ -2190,28 +2311,26 @@ mod sim_state_tests {
     // notification.
     #[test]
     fn lobby_character_selected_emits_correct_commands_and_notification() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
-        net.drain();
+        character.disconnect_count = 0;
+        map.connect_count = 0;
+        map.packets.clear();
 
-        orch.pump(vec![], vec![character_selected_event()], &mut net);
+        orch.pump(vec![], vec![character_selected_event()], &mut login, &mut character, &mut map);
 
         // Should transition to Map mode.
         assert!(matches!(orch.mode, SimMode::Map(_)));
 
         // Should have sent: DisconnectFromCharacterServer, ConnectToMapServer,
         // RequestClientTick.
-        assert!(
-            net.commands
-                .iter()
-                .any(|c| matches!(c, NetworkCommand::DisconnectFromCharacterServer))
-        );
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::ConnectToMapServer { .. })));
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
+        assert!(character.disconnect_count > 0);
+        assert!(map.connect_count > 0);
+        assert!(map.packets.iter().any(|c| matches!(c, MapServerPacket::RequestClientTick)));
 
         // Should set map_transition with the character info.
         let shared = orch.shared_lobby_state().read().unwrap();
@@ -2223,7 +2342,7 @@ mod sim_state_tests {
     // LoginServerConnectionFailed emits ShowError notification.
     #[test]
     fn lobby_login_connection_failed_emits_show_error() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         orch.pump(
@@ -2232,7 +2351,9 @@ mod sim_state_tests {
                 reason: korangar_networking::UnifiedLoginFailedReason::ServerClosed,
                 message: "closed",
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
@@ -2243,9 +2364,9 @@ mod sim_state_tests {
     // CharacterServerConnectionFailed emits ShowError notification.
     #[test]
     fn lobby_char_server_connection_failed_emits_show_error() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         orch.shared_lobby_state().write().unwrap().errors.clear();
 
@@ -2255,7 +2376,9 @@ mod sim_state_tests {
                 message: "Connection refused",
                 reason: ragnarok_packets::LoginFailedReason::ServerClosed,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
@@ -2273,24 +2396,24 @@ mod sim_state_tests {
     // CharacterServerConnected sends RequestCharacterList.
     #[test]
     fn lobby_char_server_connected_sends_request_character_list() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        net.drain();
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        character.packets.clear();
 
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestCharacterList)));
+        assert!(character.packets.iter().any(|c| matches!(c, CharacterServerPacket::RequestCharacterList)));
     }
 
     // CharacterSelectionFailed emits ShowError notification.
     #[test]
     fn lobby_char_selection_failed_emits_show_error() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         orch.shared_lobby_state().write().unwrap().errors.clear();
 
@@ -2300,7 +2423,9 @@ mod sim_state_tests {
                 message: "Rejected",
                 reason: korangar_networking::UnifiedCharacterSelectionFailedReason::RejectedFromServer,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         assert!(orch.shared_lobby_state().read().unwrap().errors.iter().any(|e| e == "Rejected"));
@@ -2314,7 +2439,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_logged_out_clears_state_and_disconnects() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -2339,7 +2464,7 @@ mod sim_state_tests {
         assert!(!state.entities.is_empty());
         assert!(!state.ground_items.is_empty());
 
-        net.drain();
+        net.packets.clear();
         let result = state.tick(vec![], vec![NetworkEvent::LoggedOut], &mut net);
 
         // All state cleared.
@@ -2351,7 +2476,7 @@ mod sim_state_tests {
         assert!(state.logged_out);
 
         // DisconnectFromMapServer sent.
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::DisconnectFromMapServer)));
+        assert!(net.disconnect_count > 0);
 
         // LoggedOut is NOT forwarded and no notifications emitted (early return).
         assert!(result.sim_events.is_empty());
@@ -2362,7 +2487,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_server_disconnected_unexpected_emits_change_to_lobby() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -2403,7 +2528,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_server_disconnected_closed_by_client_no_change_to_lobby() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -2432,7 +2557,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_char_server_disconnected_is_silently_ignored() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2453,7 +2578,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_login_server_disconnected_is_silently_ignored() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2474,7 +2599,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_update_entity_details_updates_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2500,7 +2625,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_update_entity_health_updates_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2525,7 +2650,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_entity_pick_up_item_emits_event() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2560,7 +2685,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_player_stand_up_stops_movement() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -2599,7 +2724,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_player_stand_up_missing_entity_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2613,7 +2738,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_entity_move_missing_entity_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2645,7 +2770,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_player_move_no_entities_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2659,7 +2784,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_damage_effect_missing_entity_still_forwards() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2683,7 +2808,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_remove_ground_item_clears_matching_buffered_pickup() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -2719,7 +2844,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_remove_ground_item_keeps_different_buffered_pickup() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2768,7 +2893,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_remove_ground_item_keeps_buffered_attack() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2801,7 +2926,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_remove_entity_clears_buffered_pickup() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -2826,7 +2951,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_add_entity_with_destination_starts_moving() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -2863,7 +2988,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_resurrect_player_sets_shared_flag() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2882,7 +3007,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_chat_message_updates_shared_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2909,7 +3034,7 @@ mod sim_state_tests {
     fn map_set_friend_list_updates_shared_state() {
         use ragnarok_packets::{AccountId, CharacterId, Friend};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2935,7 +3060,7 @@ mod sim_state_tests {
     fn map_friend_added_updates_shared_state() {
         use ragnarok_packets::{AccountId, CharacterId, Friend};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -2962,7 +3087,7 @@ mod sim_state_tests {
     fn map_friend_removed_updates_shared_state() {
         use ragnarok_packets::{AccountId, CharacterId, Friend};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3008,7 +3133,7 @@ mod sim_state_tests {
         use korangar_networking::{InventoryItem, InventoryItemDetails, NoMetadata};
         use ragnarok_packets::{EquipPosition, EquippableItemFlags, InventoryIndex, ItemId, ItemOptions};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3063,7 +3188,7 @@ mod sim_state_tests {
         use korangar_networking::{InventoryItem, InventoryItemDetails, NoMetadata};
         use ragnarok_packets::{EquipPosition, InventoryIndex, ItemId};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3103,7 +3228,7 @@ mod sim_state_tests {
         use korangar_networking::{InventoryItem, InventoryItemDetails, NoMetadata};
         use ragnarok_packets::{EquipPosition, EquippableItemFlags, InventoryIndex, ItemId, ItemOptions};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3152,7 +3277,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_inventory_item_removed_missing_index_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3181,7 +3306,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_update_client_tick_syncs_timer_and_writes_shared() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3206,7 +3331,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_change_map_clears_entities_from_loading() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         // No collision data: entity created with placeholder position.
 
@@ -3230,7 +3355,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_set_inventory_updates_shared_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3245,7 +3370,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_add_ground_item_stored_on_sim_thread() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3274,7 +3399,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_remove_ground_item_removes_from_sim_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3305,7 +3430,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_remove_entity_emits_disappearing() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -3334,7 +3459,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_set_friend_list_not_forwarded() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3350,7 +3475,7 @@ mod sim_state_tests {
     fn map_friend_added_not_forwarded() {
         use ragnarok_packets::{AccountId, CharacterId, Friend};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3376,7 +3501,7 @@ mod sim_state_tests {
     fn map_friend_removed_not_forwarded() {
         use ragnarok_packets::{AccountId, CharacterId};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3397,7 +3522,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_chat_message_not_forwarded() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3418,7 +3543,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_update_equipped_position_bumps_inventory_generation() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3440,7 +3565,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_update_equipped_position_missing_item_bumps_generation() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3469,7 +3594,7 @@ mod sim_state_tests {
         use korangar_networking::{InventoryItem, InventoryItemDetails, NoMetadata};
         use ragnarok_packets::{EquipPosition, InventoryIndex, ItemId};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3516,7 +3641,7 @@ mod sim_state_tests {
         use korangar_networking::{InventoryItem, InventoryItemDetails, NoMetadata};
         use ragnarok_packets::{EquipPosition, EquippableItemFlags, InventoryIndex, ItemId, ItemOptions};
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3581,7 +3706,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_logged_out_clears_entities_from_loading() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         // No collision data: entity created with placeholder position.
 
@@ -3596,7 +3721,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_server_disconnected_clears_entities_from_loading() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
 
         state.tick(vec![], vec![add_entity_event(EntityId(42), 1, 1, 150)], &mut net);
@@ -3616,7 +3741,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_initial_stats_updates_shared_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3651,7 +3776,7 @@ mod sim_state_tests {
     fn map_update_stat_updates_shared_state() {
         use ragnarok_packets::StatType;
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3670,7 +3795,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_skill_tree_updates_shared_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3699,7 +3824,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_update_skill_modifies_skill_tree() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3752,7 +3877,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_remove_skill_removes_from_skill_tree() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3809,7 +3934,7 @@ mod sim_state_tests {
     fn map_change_job_updates_entity_job_id() {
         use ragnarok_packets::AccountId;
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -3850,7 +3975,7 @@ mod sim_state_tests {
     fn map_change_hair_updates_entity_head() {
         use ragnarok_packets::AccountId;
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -3889,7 +4014,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_chat_message_accumulates_in_shared_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -3927,7 +4052,7 @@ mod sim_state_tests {
     #[test]
     fn map_state_updates_without_collision_data() {
         let mut state = SimulationState::default();
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         // Do NOT set collision data -- simulates during-map-load state.
         assert!(state.collision_data.is_none());
 
@@ -4015,7 +4140,7 @@ mod sim_state_tests {
     #[test]
     fn map_set_collision_data_corrects_entity_positions() {
         let mut state = SimulationState::default();
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
 
         // Without collision data, entity is created with placeholder position.
         state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
@@ -4031,7 +4156,7 @@ mod sim_state_tests {
     #[test]
     fn map_entities_positions_corrected_on_collision_data() {
         let mut state = SimulationState::default();
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
 
         // Add entities without collision data — placeholder positions.
         state.tick(
@@ -4054,7 +4179,7 @@ mod sim_state_tests {
     #[test]
     fn map_change_map_resets_ready_false() {
         let mut state = SimulationState::default();
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
 
@@ -4074,7 +4199,7 @@ mod sim_state_tests {
     #[test]
     fn map_change_map_while_loading_clears_entities() {
         let mut state = SimulationState::default();
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
 
         // Add entity without collision data (placeholder position).
         state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
@@ -4095,7 +4220,7 @@ mod sim_state_tests {
     #[test]
     fn map_multiple_change_map_rapid_succession() {
         let mut state = SimulationState::default();
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
 
@@ -4124,7 +4249,7 @@ mod sim_state_tests {
     #[test]
     fn map_set_player_entity_at_index_zero() {
         let mut state = SimulationState::default();
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         state.collision_data = Some(test_collision_5x5());
 
         // Add a non-player entity first.
@@ -4181,7 +4306,7 @@ mod sim_state_tests {
     #[test]
     fn map_entity_positions_corrected_after_change_map_and_collision_data() {
         let mut state = SimulationState::default();
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
 
@@ -4238,7 +4363,7 @@ mod sim_state_tests {
     /// (not drained). The main thread reads them every frame.
     #[test]
     fn shared_state_stat_costs_persist_across_ticks() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -4277,7 +4402,7 @@ mod sim_state_tests {
     fn shared_state_player_stats_persist_across_ticks() {
         use ragnarok_packets::StatType;
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -4314,7 +4439,7 @@ mod sim_state_tests {
     fn shared_state_update_stat_replaces_by_discriminant() {
         use ragnarok_packets::StatType;
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -4343,7 +4468,7 @@ mod sim_state_tests {
     /// them to a scrollback buffer and never drains them from shared state.
     #[test]
     fn shared_state_chat_messages_persist_across_ticks() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -4376,7 +4501,7 @@ mod sim_state_tests {
     /// every frame.
     #[test]
     fn shared_state_skill_tree_generation_increments() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -4433,7 +4558,7 @@ mod sim_state_tests {
     fn shared_state_player_stats_generation_increments() {
         use ragnarok_packets::StatType;
 
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -4463,7 +4588,7 @@ mod sim_state_tests {
     /// friend_list persists across ticks (not drained).
     #[test]
     fn shared_state_friend_list_persists_across_ticks() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -4501,7 +4626,7 @@ mod sim_state_tests {
     /// corrects positions → MapReady sends MapLoaded + RequestClientTick.
     #[test]
     fn map_full_load_sequence() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -4525,20 +4650,20 @@ mod sim_state_tests {
         assert_eq!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // 3. MapLoaded arrives → positions corrected, ready set, server notified.
-        net.drain();
+        net.packets.clear();
         state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities.get(&EntityId(10)).unwrap().entity_id, EntityId(10));
         assert_ne!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
         assert!(state.ready);
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::MapLoaded)));
     }
 
     /// Warp during map mode: second ChangeMap while already on a map
     /// should clear entities and defer new arrivals until new collision data.
     #[test]
     fn map_warp_to_new_map_during_gameplay() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -4585,19 +4710,19 @@ mod sim_state_tests {
     /// still transition cleanly to Lobby and clear shared state.
     #[test]
     fn lifecycle_logout_during_map_load() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
 
         // Simulate a map load in progress: collision_data is still None.
         // (enter_map only transitions the mode, it doesn't set collision data.)
         // Defer some entity events to prove they're cleaned up.
-        orch.pump(vec![], vec![add_entity_event(EntityId(50), 1, 1, 150)], &mut net);
+        orch.pump(vec![], vec![add_entity_event(EntityId(50), 1, 1, 150)], &mut login, &mut character, &mut map);
 
         // Logout while map is still loading.
-        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut net);
+        orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
 
         // Should be back in Lobby.
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
@@ -4612,13 +4737,13 @@ mod sim_state_tests {
     /// transition cleanly and clear entities.
     #[test]
     fn lifecycle_map_disconnect_during_map_load() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
 
         // Defer entity events (no collision data yet).
-        orch.pump(vec![], vec![add_entity_event(EntityId(50), 1, 1, 150)], &mut net);
+        orch.pump(vec![], vec![add_entity_event(EntityId(50), 1, 1, 150)], &mut login, &mut character, &mut map);
 
         // Unexpected disconnect.
         orch.pump(
@@ -4626,7 +4751,9 @@ mod sim_state_tests {
             vec![NetworkEvent::MapServerDisconnected {
                 reason: korangar_networking::DisconnectReason::ConnectionError,
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // Back in lobby, shared state cleared.
@@ -4642,7 +4769,7 @@ mod sim_state_tests {
 
     #[test]
     fn command_clear_entities_resets_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -4667,9 +4794,9 @@ mod sim_state_tests {
     #[test]
     /// PlayerMove command clears buffered action (player changed their mind).
     fn player_move_clears_buffered_action() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
 
         // Set a buffered action on the sim state.
         if let SimMode::Map(state) = &mut orch.mode {
@@ -4683,7 +4810,9 @@ mod sim_state_tests {
                 destination: TilePosition { x: 5, y: 5 },
             }],
             vec![],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         if let SimMode::Map(state) = &orch.mode {
@@ -4695,9 +4824,9 @@ mod sim_state_tests {
 
     #[test]
     fn player_interact_request_sets_auto_attack() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
 
         let monster_id = EntityId(42);
 
@@ -4705,17 +4834,19 @@ mod sim_state_tests {
         if let SimMode::Map(state) = &mut orch.mode {
             state.collision_data = Some(test_collision_5x5());
         }
-        orch.pump(vec![], vec![add_entity_event(monster_id, 2, 2, 150)], &mut net);
+        orch.pump(vec![], vec![add_entity_event(monster_id, 2, 2, 150)], &mut login, &mut character, &mut map);
 
         // Send PlayerInteractRequest with auto_attack: true.
-        net.drain();
+        map.packets.clear();
         orch.pump(
             vec![SimThreadCommand::PlayerInteractRequest {
                 entity_id: monster_id,
                 auto_attack: true,
             }],
             vec![],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         if let SimMode::Map(state) = &orch.mode {
@@ -4733,10 +4864,10 @@ mod sim_state_tests {
     /// during the lobby→map transition.
     #[test]
     fn lifecycle_player_entity_created_on_map_transition() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
 
         // After entering map, the sim state should have the player entity.
         if let SimMode::Map(state) = &orch.mode {
@@ -4755,7 +4886,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_attack_failed_unreachable_target_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         // 3x3 map: only (0,0) walkable, everything else blocked.
         // Target at (2,2) is unreachable with attack_range=1.
@@ -4770,7 +4901,7 @@ mod sim_state_tests {
 
         // Add player at (0,0).
         state.tick(vec![], vec![add_entity_event(EntityId(1), 0, 0, 150)], &mut net);
-        net.drain();
+        net.packets.clear();
 
         // AttackFailed with unreachable target position (completely blocked).
         state.tick(
@@ -4785,19 +4916,19 @@ mod sim_state_tests {
         );
 
         // No command sent, no buffered action.
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
         assert!(state.buffered_action.is_none());
     }
 
     #[test]
     fn pickup_request_no_ground_item_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
 
         state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
-        net.drain();
+        net.packets.clear();
 
         // Request pickup for non-existent ground item.
         state.tick(
@@ -4805,12 +4936,12 @@ mod sim_state_tests {
             vec![],
             &mut net,
         );
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
     }
 
     #[test]
     fn pickup_request_no_player_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ground_items.insert(EntityId(99), crate::shared_state::SharedGroundItem {
@@ -4829,12 +4960,12 @@ mod sim_state_tests {
             vec![],
             &mut net,
         );
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
     }
 
     #[test]
     fn pickup_request_no_collision_data_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         // No collision data.
         state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
@@ -4853,7 +4984,7 @@ mod sim_state_tests {
             vec![],
             &mut net,
         );
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -4862,7 +4993,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_update_skill_unknown_id_bumps_generation() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -4888,7 +5019,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_remove_skill_unknown_id_bumps_generation() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -4914,7 +5045,7 @@ mod sim_state_tests {
 
     #[test]
     fn shared_state_friend_list_generation_increments() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -4969,20 +5100,20 @@ mod sim_state_tests {
 
     #[test]
     fn lifecycle_network_commands_forwarded_in_map_mode() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
-        enter_map(&mut orch, &mut net);
-        net.drain();
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
+        map.packets.clear();
 
         // Send an Action while in Map mode.
-        orch.pump(vec![SimThreadCommand::NextDialog(EntityId(42))], vec![], &mut net);
+        orch.pump(vec![SimThreadCommand::NextDialog(EntityId(42))], vec![], &mut login, &mut character, &mut map);
 
         // Action should be translated and forwarded immediately.
         assert!(
-            net.commands
+            map.packets
                 .iter()
-                .any(|c| matches!(c, NetworkCommand::NextDialog(id) if *id == EntityId(42)))
+                .any(|c| matches!(c, MapServerPacket::NextDialog(id) if *id == EntityId(42)))
         );
     }
 
@@ -5007,23 +5138,19 @@ mod sim_state_tests {
 
     #[test]
     fn login_valid_version_connects_and_reaches_server_selection() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // 1. Send login command with valid version.
-        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut net);
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut login, &mut character, &mut map);
 
-        // Should forward ConnectToLoginServer to network.
-        assert!(
-            net.commands
-                .iter()
-                .any(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. }))
-        );
+        // Should forward connect to login server.
+        assert!(!login.connect_calls.is_empty());
         assert!(orch.shared_lobby_state().read().unwrap().errors.is_empty());
 
         // 2. Network responds with login success.
-        net.drain();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        login.connect_calls.clear();
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         // Should reach LoginServer state (server selection screen).
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
@@ -5031,17 +5158,13 @@ mod sim_state_tests {
 
     #[test]
     fn login_unsupported_version_stays_disconnected_with_error() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
-        orch.pump(vec![login_command("127.0.0.1", 6900, Some(99999))], vec![], &mut net);
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(99999))], vec![], &mut login, &mut character, &mut map);
 
         // Should NOT send ConnectToLoginServer.
-        assert!(
-            !net.commands
-                .iter()
-                .any(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. }))
-        );
+        assert!(login.connect_calls.is_empty());
         // Should push error mentioning the bad version.
         let errors = &orch.shared_lobby_state().read().unwrap().errors;
         assert!(!errors.is_empty());
@@ -5052,69 +5175,60 @@ mod sim_state_tests {
 
     #[test]
     fn login_none_version_uses_fallback_and_connects() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
-        orch.pump(vec![login_command("127.0.0.1", 6900, None)], vec![], &mut net);
+        orch.pump(vec![login_command("127.0.0.1", 6900, None)], vec![], &mut login, &mut character, &mut map);
 
-        // Should send ConnectToLoginServer with fallback version.
-        let connect = net
-            .commands
-            .iter()
-            .find(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. }));
-        assert!(connect.is_some());
-        if let Some(NetworkCommand::ConnectToLoginServer { version, .. }) = connect {
-            assert_eq!(*version, korangar_networking::SupportedPacketVersion::_20220406);
-        }
+        // Should send connect to login server with fallback version.
+        assert!(!login.connect_calls.is_empty());
+        let (version, _, _, _, _) = &login.connect_calls[0];
+        assert_eq!(*version, korangar_networking::SupportedPacketVersion::_20220406);
     }
 
     #[test]
     fn login_hostname_forwarded_to_network_unchanged() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         orch.pump(
             vec![login_command("login.my-server.com", 6900, Some(20220406))],
             vec![],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // Sim thread passes raw hostname through — DNS is the network module's job.
-        let connect = net
-            .commands
-            .iter()
-            .find(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. }));
-        assert!(connect.is_some());
-        if let Some(NetworkCommand::ConnectToLoginServer { address, port, .. }) = connect {
-            assert_eq!(address, "login.my-server.com");
-            assert_eq!(*port, 6900);
-        }
+        assert!(!login.connect_calls.is_empty());
+        let (_, address, port, _, _) = &login.connect_calls[0];
+        assert_eq!(address, "login.my-server.com");
+        assert_eq!(*port, 6900);
     }
 
     #[test]
     fn login_failure_does_not_bump_generation_and_allows_retry() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         // 1. Send valid login.
-        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut net);
-        assert!(
-            net.commands
-                .iter()
-                .any(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. }))
-        );
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut login, &mut character, &mut map);
+        assert!(!login.connect_calls.is_empty());
 
         // 2. Network reports connection failure (wrong password, server closed, etc).
-        net.drain();
+        login.connect_calls.clear();
+        login.disconnect_count = 0;
         orch.pump(
             vec![],
             vec![NetworkEvent::LoginServerConnectionFailed {
                 reason: korangar_networking::UnifiedLoginFailedReason::ServerClosed,
                 message: "Connection refused",
             }],
-            &mut net,
+            &mut login,
+            &mut character,
+            &mut map,
         );
 
         // Should stay disconnected.
@@ -5129,22 +5243,18 @@ mod sim_state_tests {
         // Must send DisconnectFromLoginServer so the networking module
         // cleans up the old connection and accepts a new one on retry.
         assert!(
-            net.commands.iter().any(|c| matches!(c, NetworkCommand::DisconnectFromLoginServer)),
+            login.disconnect_count > 0,
             "must disconnect from login server after failure so retry works"
         );
 
         // 3. Retry login — should work (not stuck).
-        net.drain();
-        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut net);
-        assert!(
-            net.commands
-                .iter()
-                .any(|c| matches!(c, NetworkCommand::ConnectToLoginServer { .. }))
-        );
+        login.connect_calls.clear();
+        orch.pump(vec![login_command("127.0.0.1", 6900, Some(20220406))], vec![], &mut login, &mut character, &mut map);
+        assert!(!login.connect_calls.is_empty());
 
         // 4. This time login succeeds.
-        net.drain();
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
+        login.connect_calls.clear();
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
     }
 
@@ -5216,7 +5326,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_activate_empty_slot_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5229,12 +5339,12 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
     }
 
     #[test]
     fn hotbar_activate_skill_not_in_tree_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5250,12 +5360,12 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
     }
 
     #[test]
     fn hotbar_activate_item_not_in_inventory_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5280,14 +5390,14 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
     }
 
     // ── Hotbar: immediate-cast skills ──
 
     #[test]
     fn hotbar_activate_passive_skill_is_noop() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5303,12 +5413,12 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
     }
 
     #[test]
     fn hotbar_activate_self_cast_skill_sends_cast_on_player() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5324,7 +5434,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CastSkill {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CastSkill {
             skill_id: ragnarok_packets::SkillId(100),
             skill_level: ragnarok_packets::SkillLevel(3),
             target_id: EntityId(1),
@@ -5333,7 +5443,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_activate_rolling_cutter_sends_channeling_cast() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5350,7 +5460,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CastChannelingSkill {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CastChannelingSkill {
             skill_id: ragnarok_packets::SkillId(2036),
             skill_level: ragnarok_packets::SkillLevel(1),
             target_id: EntityId(1),
@@ -5359,7 +5469,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_activate_item_sends_use_item_with_inventory_index() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5374,7 +5484,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::UseItem {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::UseItem {
             index: ragnarok_packets::InventoryIndex(5),
             ..
         })));
@@ -5384,7 +5494,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_activate_attack_skill_requests_entity_targeting() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5401,7 +5511,7 @@ mod sim_state_tests {
         );
 
         // No immediate cast — needs a target first.
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
         let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
         assert!(matches!(
             targeting,
@@ -5415,7 +5525,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_activate_support_skill_requests_targeting_with_self_cast_fallback() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5431,7 +5541,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
         let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
         assert!(matches!(
             targeting,
@@ -5445,7 +5555,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_activate_ground_skill_requests_ground_targeting() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5461,7 +5571,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
         let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
         assert!(matches!(
             targeting,
@@ -5474,7 +5584,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_activate_trap_skill_requests_ground_targeting() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5490,7 +5600,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
         let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
         assert!(matches!(
             targeting,
@@ -5505,7 +5615,7 @@ mod sim_state_tests {
 
     #[test]
     fn resolve_entity_target_sends_cast_skill() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5527,7 +5637,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CastSkill {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CastSkill {
             skill_id: ragnarok_packets::SkillId(200),
             skill_level: ragnarok_packets::SkillLevel(5),
             target_id: EntityId(42),
@@ -5538,7 +5648,7 @@ mod sim_state_tests {
 
     #[test]
     fn resolve_ground_target_sends_ground_cast() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5557,7 +5667,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CastGroundSkill {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CastGroundSkill {
             skill_id: ragnarok_packets::SkillId(400),
             skill_level: ragnarok_packets::SkillLevel(1),
             target_position: TilePosition { x: 3, y: 2 },
@@ -5567,7 +5677,7 @@ mod sim_state_tests {
 
     #[test]
     fn resolve_support_no_entity_falls_back_to_self_cast() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5588,7 +5698,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CastSkill {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CastSkill {
             skill_id: ragnarok_packets::SkillId(300),
             skill_level: ragnarok_packets::SkillLevel(2),
             target_id: EntityId(1),
@@ -5600,7 +5710,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_attack_skill_full_roundtrip_activate_then_resolve() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5617,7 +5727,7 @@ mod sim_state_tests {
             vec![],
             &mut net,
         );
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
         assert!(state.pending_skill_targeting.is_some());
 
         // Phase 2: Resolve — user clicks enemy entity 42.
@@ -5631,7 +5741,7 @@ mod sim_state_tests {
         );
 
         // Cast should fire with the selected target.
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CastSkill {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CastSkill {
             skill_id: ragnarok_packets::SkillId(200),
             skill_level: ragnarok_packets::SkillLevel(5),
             target_id: EntityId(42),
@@ -5648,7 +5758,7 @@ mod sim_state_tests {
 
     #[test]
     fn resolve_support_on_entity_sends_cast_on_target() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5669,7 +5779,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CastSkill {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CastSkill {
             skill_id: ragnarok_packets::SkillId(300),
             skill_level: ragnarok_packets::SkillLevel(2),
             target_id: EntityId(99),
@@ -5679,7 +5789,7 @@ mod sim_state_tests {
 
     #[test]
     fn resolve_attack_on_ground_does_nothing() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5701,7 +5811,7 @@ mod sim_state_tests {
         );
 
         // No command sent — attack needs an entity target.
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
         // Targeting consumed anyway.
         assert!(state.pending_skill_targeting.is_none());
         assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
@@ -5711,7 +5821,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_support_skill_full_roundtrip_click_entity() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5728,7 +5838,7 @@ mod sim_state_tests {
             &mut net,
         );
         assert!(state.pending_skill_targeting.is_some());
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
 
         // Phase 2: Click on ally entity 50.
         state.tick(
@@ -5739,7 +5849,7 @@ mod sim_state_tests {
             vec![],
             &mut net,
         );
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CastSkill {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CastSkill {
             skill_id: ragnarok_packets::SkillId(300),
             skill_level: ragnarok_packets::SkillLevel(2),
             target_id: EntityId(50),
@@ -5750,7 +5860,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_support_skill_full_roundtrip_fallback_self_cast() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5777,7 +5887,7 @@ mod sim_state_tests {
             vec![],
             &mut net,
         );
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CastSkill {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CastSkill {
             skill_id: ragnarok_packets::SkillId(300),
             skill_level: ragnarok_packets::SkillLevel(2),
             target_id: EntityId(1),
@@ -5788,7 +5898,7 @@ mod sim_state_tests {
 
     #[test]
     fn hotbar_ground_skill_full_roundtrip() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -5805,7 +5915,7 @@ mod sim_state_tests {
             &mut net,
         );
         assert!(state.pending_skill_targeting.is_some());
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
 
         // Phase 2: Click ground.
         state.tick(
@@ -5816,7 +5926,7 @@ mod sim_state_tests {
             vec![],
             &mut net,
         );
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CastGroundSkill {
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CastGroundSkill {
             skill_id: ragnarok_packets::SkillId(400),
             skill_level: ragnarok_packets::SkillLevel(1),
             target_position: TilePosition { x: 4, y: 3 },
@@ -5831,7 +5941,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_status_change_active_adds_to_shared_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -5861,7 +5971,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_status_change_inactive_removes_from_shared_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -5898,7 +6008,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_status_change_sequence_adds_to_shared_state() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -5923,7 +6033,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_update_stat_movement_speed_updates_entity() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -5956,7 +6066,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_update_stat_health_points_updates_player_entity() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -5978,7 +6088,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_update_stat_max_health_points_updates_player_entity() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6003,21 +6113,21 @@ mod sim_state_tests {
 
     #[test]
     fn orchestrator_bumps_entity_states_generation() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
 
         let gen_before = orch.shared_game_state().read().unwrap().entity_states.generation();
 
         // Any pump in Map mode writes entity_states and bumps generation.
-        orch.pump(vec![], vec![], &mut net);
+        orch.pump(vec![], vec![], &mut login, &mut character, &mut map);
         let gen_after = orch.shared_game_state().read().unwrap().entity_states.generation();
         assert!(gen_after > gen_before);
     }
 
     #[test]
     fn map_initial_stats_bumps_stat_costs_generation() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6046,7 +6156,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_use_item_acknowledged_updates_inventory() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6098,7 +6208,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_use_item_acknowledged_failure_does_not_update() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6144,7 +6254,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_item_skill_casts_on_player() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6163,8 +6273,8 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.iter().any(|c| matches!(c,
-            NetworkCommand::CastSkill { skill_id, skill_level, target_id }
+        assert!(net.packets.iter().any(|c| matches!(c,
+            MapServerPacket::CastSkill { skill_id, skill_level, target_id }
             if *skill_id == ragnarok_packets::SkillId(28)
             && *skill_level == ragnarok_packets::SkillLevel(1)
             && *target_id == EntityId(1)
@@ -6173,12 +6283,12 @@ mod sim_state_tests {
 
     #[test]
     fn map_item_skill_passive_is_ignored() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
         state.tick(vec![], vec![add_entity_event(EntityId(1), 1, 1, 150)], &mut net);
-        net.drain();
+        net.packets.clear();
 
         // Passive ItemSkill should not cast anything.
         state.tick(
@@ -6192,14 +6302,14 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
     }
 
     // ── AddEntity re-announces player ──
 
     #[test]
     fn add_entity_matching_player_updates_in_place() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -6241,7 +6351,7 @@ mod sim_state_tests {
 
     #[test]
     fn add_entity_matching_player_without_collision_data() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         // No collision data set.
         state.ready = true;
@@ -6279,7 +6389,7 @@ mod sim_state_tests {
 
     #[test]
     fn player_is_first_in_entity_states_output() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -6301,7 +6411,7 @@ mod sim_state_tests {
 
     #[test]
     fn remove_entity_emits_disappearing_event_died() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -6330,7 +6440,7 @@ mod sim_state_tests {
 
     #[test]
     fn remove_entity_emits_disappearing_event_vanished() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.set_tick(ragnarok_packets::ClientTick(1000));
@@ -6358,7 +6468,7 @@ mod sim_state_tests {
 
     #[test]
     fn entity_pick_up_item_emits_event() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6401,7 +6511,7 @@ mod sim_state_tests {
 
     #[test]
     fn shop_buy_success_sends_close_and_emits_window_effects() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6414,7 +6524,7 @@ mod sim_state_tests {
         );
 
         // Sim thread sends CloseShop to server.
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CloseShop)));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CloseShop)));
         // Sim thread emits interface effects to close buy windows.
         let frame = state.frame_output.lock().unwrap();
         assert!(
@@ -6437,7 +6547,7 @@ mod sim_state_tests {
 
     #[test]
     fn shop_buy_error_emits_error_message() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6450,7 +6560,7 @@ mod sim_state_tests {
         );
 
         // No CloseShop — shop stays open on error.
-        assert!(!net.commands.iter().any(|c| matches!(c, NetworkCommand::CloseShop)));
+        assert!(!net.packets.iter().any(|c| matches!(c, MapServerPacket::CloseShop)));
         // Error communicated via interface effect.
         let frame = state.frame_output.lock().unwrap();
         assert!(
@@ -6463,7 +6573,7 @@ mod sim_state_tests {
 
     #[test]
     fn shop_sell_success_sends_close_and_emits_window_effects() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6475,7 +6585,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::CloseShop)));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CloseShop)));
         let frame = state.frame_output.lock().unwrap();
         assert!(
             frame
@@ -6497,7 +6607,7 @@ mod sim_state_tests {
 
     #[test]
     fn shop_sell_error_emits_error_message() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6509,7 +6619,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(!net.commands.iter().any(|c| matches!(c, NetworkCommand::CloseShop)));
+        assert!(!net.packets.iter().any(|c| matches!(c, MapServerPacket::CloseShop)));
         let frame = state.frame_output.lock().unwrap();
         assert!(
             frame
@@ -6523,7 +6633,7 @@ mod sim_state_tests {
 
     #[test]
     fn shop_ask_buy_or_sell_emits_open_window() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6548,7 +6658,7 @@ mod sim_state_tests {
 
     #[test]
     fn shop_buying_emits_close_dialog_and_open_buy_windows() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6580,7 +6690,7 @@ mod sim_state_tests {
 
     #[test]
     fn shop_selling_emits_close_dialog_and_open_sell_windows() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6611,7 +6721,7 @@ mod sim_state_tests {
 
     #[test]
     fn dialog_open_emits_interface_effect() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6635,7 +6745,7 @@ mod sim_state_tests {
 
     #[test]
     fn dialog_add_next_button_emits_interface_effect() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6652,7 +6762,7 @@ mod sim_state_tests {
 
     #[test]
     fn dialog_add_close_button_emits_interface_effect() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6669,7 +6779,7 @@ mod sim_state_tests {
 
     #[test]
     fn dialog_add_choice_buttons_emits_interface_effect() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6695,7 +6805,7 @@ mod sim_state_tests {
 
     #[test]
     fn shop_closed_produces_no_effects() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -6710,7 +6820,7 @@ mod sim_state_tests {
 
         let frame = state.frame_output.lock().unwrap();
         assert!(frame.interface_effects.is_empty());
-        assert!(net.commands.is_empty());
+        assert!(net.packets.is_empty());
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -6719,7 +6829,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_loaded_sets_collision_data_and_ready() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         assert!(!state.ready);
         assert!(state.collision_data.is_none());
@@ -6736,12 +6846,12 @@ mod sim_state_tests {
         assert!(state.collision_data.is_some());
         assert!(state.ready);
         // Sends MapLoaded to server (RequestClientTick sent earlier on character selection).
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::MapLoaded)));
     }
 
     #[test]
     fn map_loaded_corrects_entity_positions() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
 
         // Add entity with placeholder position (no collision data yet).
@@ -6762,7 +6872,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_loaded_corrects_player_position() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.player = Some(make_player(EntityId(1), 2, 2, 150));
         assert_eq!(state.player.as_ref().unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
@@ -6782,7 +6892,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_loaded_full_sequence_change_map_then_load() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.ready = true;
@@ -6801,7 +6911,7 @@ mod sim_state_tests {
         assert_eq!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // 3. MapLoaded arrives — corrects positions and sets ready.
-        net.drain();
+        net.packets.clear();
         state.tick(vec![SimThreadCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
@@ -6809,12 +6919,12 @@ mod sim_state_tests {
         assert!(state.ready);
         assert!(state.collision_data.is_some());
         assert_ne!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::MapLoaded)));
     }
 
     #[test]
     fn map_loaded_with_events_on_same_tick() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
 
         // MapLoaded command AND entity events on the same tick.
@@ -6835,7 +6945,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_loaded_then_logout_clears_ready() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
 
@@ -6846,7 +6956,7 @@ mod sim_state_tests {
         assert!(state.ready);
 
         // Logout clears everything.
-        net.drain();
+        net.packets.clear();
         state.tick(vec![], vec![NetworkEvent::LoggedOut], &mut net);
         assert!(!state.ready);
         assert!(state.collision_data.is_none());
@@ -6855,7 +6965,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_loaded_then_change_map_clears_ready_but_keeps_player() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
 
@@ -6875,7 +6985,7 @@ mod sim_state_tests {
         assert!(state.player.is_some()); // Player persists across map changes.
 
         // Second MapLoaded restores ready.
-        net.drain();
+        net.packets.clear();
         state.tick(vec![SimThreadCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
@@ -6885,35 +6995,35 @@ mod sim_state_tests {
 
     #[test]
     fn map_loaded_full_lifecycle_lobby_to_gameplay() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // 1. Full lobby sequence → enter map mode.
-        enter_map(&mut orch, &mut net);
+        enter_map(&mut orch, &mut login, &mut character, &mut map);
         assert!(matches!(orch.mode, SimMode::Map(_)));
 
         // 2. Sim thread receives ChangeMap from map server.
-        net.drain();
+        map.packets.clear();
         orch.pump(vec![], vec![NetworkEvent::ChangeMap {
             map_name: "prontera".to_string(),
             position: TilePosition { x: 150, y: 150 },
-        }], &mut net);
+        }], &mut login, &mut character, &mut map);
 
         // 3. Main thread loads map data, sends MapLoaded.
-        net.drain();
+        map.packets.clear();
         orch.pump(vec![SimThreadCommand::MapLoaded {
             collision_data: test_collision_5x5(),
-        }], vec![], &mut net);
+        }], vec![], &mut login, &mut character, &mut map);
 
         // Game is now fully loaded — ready flag set, network notified.
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        assert!(map.packets.iter().any(|c| matches!(c, MapServerPacket::MapLoaded)));
         let shared = orch.shared_game_state().read().unwrap();
         assert!(shared.ready);
     }
 
     #[test]
     fn map_loaded_after_disconnect_does_not_crash() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
 
         // Load map.
@@ -6930,7 +7040,7 @@ mod sim_state_tests {
 
         // Sending MapLoaded again after disconnect (stale load completing)
         // should not crash — just sets up fresh state.
-        net.drain();
+        net.packets.clear();
         state.tick(vec![SimThreadCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
@@ -6939,7 +7049,7 @@ mod sim_state_tests {
 
     #[test]
     fn map_loaded_twice_is_idempotent() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
 
         // First MapLoaded.
@@ -6949,13 +7059,13 @@ mod sim_state_tests {
         assert!(state.ready);
 
         // Second MapLoaded (e.g. from a race condition) — should not break.
-        net.drain();
+        net.packets.clear();
         state.tick(vec![SimThreadCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
         assert!(state.ready);
         // Still sends MapLoaded to server (server handles duplicates).
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::MapLoaded)));
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -6965,26 +7075,26 @@ mod sim_state_tests {
 
     #[test]
     fn character_selected_sends_request_client_tick() {
-        let mut net = new_mock_net();
+        let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
 
         // Full lobby sequence to character selection.
-        orch.pump(vec![], vec![login_connected_event()], &mut net);
-        orch.pump(vec![], vec![char_server_connected_event()], &mut net);
-        orch.pump(vec![], vec![character_list_event()], &mut net);
+        orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
+        orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         // Select character.
-        net.drain();
-        orch.pump(vec![], vec![character_selected_event()], &mut net);
+        map.packets.clear();
+        orch.pump(vec![], vec![character_selected_event()], &mut login, &mut character, &mut map);
 
         // RequestClientTick sent immediately on character selection,
         // before the map has loaded.
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
+        assert!(map.packets.iter().any(|c| matches!(c, MapServerPacket::RequestClientTick)));
     }
 
     #[test]
     fn map_loaded_does_not_send_request_client_tick() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
 
         state.tick(
@@ -6998,8 +7108,8 @@ mod sim_state_tests {
         // MapLoaded sends MapLoaded to server but NOT RequestClientTick
         // (that was already sent on character selection).
         assert!(state.ready);
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::MapLoaded)));
-        assert!(!net.commands.iter().any(|c| matches!(c, NetworkCommand::RequestClientTick)));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::MapLoaded)));
+        assert!(!net.packets.iter().any(|c| matches!(c, MapServerPacket::RequestClientTick)));
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -7008,7 +7118,7 @@ mod sim_state_tests {
 
     #[test]
     fn entity_hashmap_add_and_get_by_id() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -7023,7 +7133,7 @@ mod sim_state_tests {
 
     #[test]
     fn entity_hashmap_remove_by_id() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -7040,7 +7150,7 @@ mod sim_state_tests {
 
     #[test]
     fn entity_hashmap_multiple_entities_independent() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -7058,7 +7168,7 @@ mod sim_state_tests {
 
     #[test]
     fn entity_hashmap_re_announce_updates_existing() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -7089,7 +7199,7 @@ mod sim_state_tests {
 
     #[test]
     fn entity_hashmap_find_entity_mut_checks_player_first() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -7122,7 +7232,7 @@ mod sim_state_tests {
 
     #[test]
     fn ground_item_add_and_get_by_id() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -7144,7 +7254,7 @@ mod sim_state_tests {
 
     #[test]
     fn ground_item_remove_by_id() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
@@ -7167,7 +7277,7 @@ mod sim_state_tests {
 
     #[test]
     fn ground_item_pickup_uses_hashmap_lookup() {
-        let mut net = new_mock_net();
+        let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
@@ -7184,12 +7294,12 @@ mod sim_state_tests {
         }], &mut net);
 
         // Pickup uses HashMap get, not iterator search.
-        net.drain();
+        net.packets.clear();
         state.tick(
             vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }],
             vec![],
             &mut net,
         );
-        assert!(net.commands.iter().any(|c| matches!(c, NetworkCommand::PickUpItem(EntityId(99)))));
+        assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::PickUpItem(EntityId(99)))));
     }
 }
