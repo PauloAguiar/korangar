@@ -163,7 +163,7 @@ mod sim_state_tests {
     use crate::SimEvent;
     use crate::collision::MapCollisionData;
     use crate::shared_state::{SimInterfaceEffect, SimWindowClass, SkillTargetingRequest};
-    use crate::sim_thread::{BufferedAction, SimThreadCommand};
+    use crate::sim_thread::{BufferedAction, GameCommand, LobbyCommand, SimThreadCommand};
     use crate::simulation_state::SimulationState;
 
     // ── Mock connection types ──────────────────────────────────
@@ -829,7 +829,7 @@ mod sim_state_tests {
         // Request pickup -- should send PickUpItem directly (in range).
         net.packets.clear();
         let _result = state.tick(
-            vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }],
+            vec![GameCommand::PickUpItemRequest { entity_id: EntityId(99) }],
             vec![],
             &mut net,
         );
@@ -863,7 +863,7 @@ mod sim_state_tests {
         // Request pickup -- should send PlayerMove and buffer pickup.
         net.packets.clear();
         let _result = state.tick(
-            vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }],
+            vec![GameCommand::PickUpItemRequest { entity_id: EntityId(99) }],
             vec![],
             &mut net,
         );
@@ -1020,7 +1020,7 @@ mod sim_state_tests {
     #[test]
     fn lifecycle_starts_disconnected() {
         let orch = new_orch();
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
     }
 
     #[test]
@@ -1029,7 +1029,7 @@ mod sim_state_tests {
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
         // LoginServerConnected is consumed by the sim, not forwarded.
         assert!(drain_sim_events(&orch).is_empty());
     }
@@ -1049,7 +1049,7 @@ mod sim_state_tests {
             &mut map,
         );
 
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
     }
 
     #[test]
@@ -1061,7 +1061,7 @@ mod sim_state_tests {
 
         orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         assert!(drain_sim_events(&orch).is_empty());
     }
@@ -1073,7 +1073,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         orch.pump(
             vec![],
@@ -1084,7 +1084,7 @@ mod sim_state_tests {
             &mut character,
             &mut map,
         );
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
     }
 
     #[test]
@@ -1094,12 +1094,12 @@ mod sim_state_tests {
 
         // Step 1: Connect to login server.
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // Step 2: Connect to character server.
         orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Step 3: Select character → transitions to Map.
         enter_map(&mut orch, &mut login, &mut character, &mut map);
@@ -1127,7 +1127,7 @@ mod sim_state_tests {
             &mut character,
             &mut map,
         );
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
     }
 
     #[test]
@@ -1162,7 +1162,7 @@ mod sim_state_tests {
         drain_sim_events(&orch);
 
         orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
     }
 
     #[test]
@@ -1172,10 +1172,10 @@ mod sim_state_tests {
 
         // Enter map mode with collision data, ready, and entities.
         enter_map(&mut orch, &mut login, &mut character, &mut map);
-        if let SimMode::Map(state) = &mut orch.mode {
-            state.collision_data = Some(test_collision_5x5());
-            state.ready = true;
-            state.set_tick(ragnarok_packets::ClientTick(1000));
+        if let SimMode::Map(game_sys) = &mut orch.mode {
+            game_sys.state.collision_data = Some(test_collision_5x5());
+            game_sys.state.ready = true;
+            game_sys.state.set_tick(ragnarok_packets::ClientTick(1000));
         }
         orch.pump(vec![], vec![add_entity_event(EntityId(100), 1, 1, 200)], &mut login, &mut character, &mut map);
 
@@ -1202,10 +1202,10 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         enter_map(&mut orch, &mut login, &mut character, &mut map);
-        if let SimMode::Map(state) = &mut orch.mode {
-            state.collision_data = Some(test_collision_5x5());
-            state.ready = true;
-            state.set_tick(ragnarok_packets::ClientTick(1000));
+        if let SimMode::Map(game_sys) = &mut orch.mode {
+            game_sys.state.collision_data = Some(test_collision_5x5());
+            game_sys.state.ready = true;
+            game_sys.state.set_tick(ragnarok_packets::ClientTick(1000));
         }
         orch.pump(vec![], vec![add_entity_event(EntityId(100), 1, 1, 200)], &mut login, &mut character, &mut map);
 
@@ -1244,11 +1244,11 @@ mod sim_state_tests {
 
         // Logout → back to Lobby.
         orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         // Login again → Map again.
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
         orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
         enter_map(&mut orch, &mut login, &mut character, &mut map);
@@ -1260,7 +1260,7 @@ mod sim_state_tests {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // Character server connection fails → back to Disconnected.
         orch.pump(
@@ -1273,7 +1273,7 @@ mod sim_state_tests {
             &mut character,
             &mut map,
         );
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
     }
 
     #[test]
@@ -1283,7 +1283,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Character selection fails → stays in CharacterServer.
         orch.pump(
@@ -1296,7 +1296,7 @@ mod sim_state_tests {
             &mut character,
             &mut map,
         );
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
     }
 
     #[test]
@@ -1304,7 +1304,7 @@ mod sim_state_tests {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // Unexpected disconnect → back to Disconnected.
         orch.pump(
@@ -1316,7 +1316,7 @@ mod sim_state_tests {
             &mut character,
             &mut map,
         );
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
     }
 
     #[test]
@@ -1334,7 +1334,7 @@ mod sim_state_tests {
 
             // Logout → Lobby.
             orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
-            assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+            assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
         }
     }
 
@@ -1382,7 +1382,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Record generation before action and reset connection mocks.
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -1400,7 +1400,7 @@ mod sim_state_tests {
         );
 
         // Should go to Disconnected.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         // Should increment lobby_generation (not set return_to_lobby).
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -1419,7 +1419,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
         login.disconnect_count = 0;
@@ -1435,7 +1435,7 @@ mod sim_state_tests {
             &mut map,
         );
 
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         // Should increment lobby_generation.
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -1538,7 +1538,7 @@ mod sim_state_tests {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
@@ -1553,7 +1553,7 @@ mod sim_state_tests {
         );
 
         // State should not change.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // No generation change.
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -1568,13 +1568,13 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Send a Login action while in Lobby mode.
-        let cmd = SimThreadCommand::Login {
+        let cmd = SimThreadCommand::Lobby(LobbyCommand::Login {
             address: "127.0.0.1".to_string(),
             port: 6900,
             username: "test".to_string(),
             password: "pass".to_string(),
             packet_version: Some(20220406),
-        };
+        });
         orch.pump(vec![cmd], vec![], &mut login, &mut character, &mut map);
 
         assert!(!login.connect_calls.is_empty());
@@ -1607,13 +1607,15 @@ mod sim_state_tests {
 
         // The orchestrator needs to be in LoginServer state so it can read login_data,
         // and needs login_packet_version set (normally done by Login command).
-        orch.login_packet_version = korangar_networking::SupportedPacketVersion::_20220406;
-        orch.mode = SimMode::Lobby(LobbyState::LoginServer {
-            login_data,
-            character_servers: vec![server.clone()],
-        });
+        if let SimMode::Lobby(ls) = &mut orch.mode {
+            ls.login_packet_version = korangar_networking::SupportedPacketVersion::_20220406;
+            ls.lobby_state = LobbyState::LoginServer {
+                login_data,
+                character_servers: vec![server.clone()],
+            };
+        }
 
-        let cmd = SimThreadCommand::SelectServer { server: server.clone() };
+        let cmd = SimThreadCommand::Lobby(LobbyCommand::SelectServer { server: server.clone() });
         orch.pump(vec![cmd], vec![], &mut login, &mut character, &mut map);
 
         assert!(orch.saved_connection.is_some());
@@ -1649,14 +1651,16 @@ mod sim_state_tests {
         };
 
         // Set up orchestrator state so SelectServer can read login_data.
-        orch.login_packet_version = korangar_networking::SupportedPacketVersion::_20220406;
-        orch.mode = SimMode::Lobby(LobbyState::LoginServer {
-            login_data,
-            character_servers: vec![server.clone()],
-        });
+        if let SimMode::Lobby(ls) = &mut orch.mode {
+            ls.login_packet_version = korangar_networking::SupportedPacketVersion::_20220406;
+            ls.lobby_state = LobbyState::LoginServer {
+                login_data,
+                character_servers: vec![server.clone()],
+            };
+        }
 
         // Populate saved_connection.
-        let cmd = SimThreadCommand::SelectServer { server: server.clone() };
+        let cmd = SimThreadCommand::Lobby(LobbyCommand::SelectServer { server: server.clone() });
         orch.pump(vec![cmd], vec![], &mut login, &mut character, &mut map);
         assert!(orch.saved_connection.is_some());
 
@@ -1666,7 +1670,7 @@ mod sim_state_tests {
 
         // Logout.
         orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         // After logout, the orchestrator should have sent ConnectToCharacterServer
         // using the saved credentials.
@@ -1677,11 +1681,11 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         // Should transition to CharacterServer state using saved login_data.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Verify the login_data in the CharacterServer state came from
         // saved_connection.
-        if let SimMode::Lobby(LobbyState::CharacterServer { login_data, .. }) = &orch.mode {
+        if let Some(LobbyState::CharacterServer { login_data, .. }) = orch.mode.lobby_state() {
             assert_eq!(login_data.login_id1, 100);
             assert_eq!(login_data.login_id2, 200);
         } else {
@@ -1787,7 +1791,7 @@ mod sim_state_tests {
         assert_eq!(state.entities.get(&EntityId(1)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // When collision data arrives, positions are corrected.
-        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
+        state.tick(vec![GameCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         // World position now computed from collision data.
         assert_ne!(state.entities.get(&EntityId(1)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
@@ -1980,7 +1984,7 @@ mod sim_state_tests {
         let mut orch = new_orch();
 
         // Start in Disconnected (default).
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
@@ -1988,7 +1992,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
 
         // Should stay Disconnected (the `continue` path).
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         // No network commands sent (RequestCharacterList should NOT be sent).
         assert!(character.packets.is_empty());
@@ -2007,7 +2011,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![char_server_connected_event()], &mut login, &mut character, &mut map);
         orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Clear previous errors.
         orch.shared_lobby_state().write().unwrap().errors.clear();
@@ -2024,7 +2028,7 @@ mod sim_state_tests {
         );
 
         // State should remain CharacterServer (not change).
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Should add error with the message.
         assert!(
@@ -2063,7 +2067,7 @@ mod sim_state_tests {
         );
 
         // State should remain CharacterServer.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Should add error.
         assert!(orch.shared_lobby_state().read().unwrap().errors.iter().any(|e| e == "Not allowed"));
@@ -2083,7 +2087,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![NetworkEvent::CharacterSlotSwitchFailed], &mut login, &mut character, &mut map);
 
         // State should remain CharacterServer.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::CharacterServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::CharacterServer { .. })));
 
         // Should increment lobby_generation.
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -2098,7 +2102,7 @@ mod sim_state_tests {
 
         // Stay in LoginServer state (don't connect to char server).
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         character.disconnect_count = 0;
         map.connect_count = 0;
@@ -2107,7 +2111,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![character_selected_event()], &mut login, &mut character, &mut map);
 
         // Should still be in LoginServer (no transition to map).
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // No network commands sent (no DisconnectFromCharacterServer, no
         // ConnectToMapServer).
@@ -2142,7 +2146,7 @@ mod sim_state_tests {
         );
 
         // State unchanged.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // No generation change.
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -2180,7 +2184,7 @@ mod sim_state_tests {
         );
 
         // State unchanged.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // No generation change.
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -2199,7 +2203,7 @@ mod sim_state_tests {
         let (mut login, mut character, mut map) = new_mock_connections();
         let mut orch = new_orch();
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
@@ -2214,7 +2218,7 @@ mod sim_state_tests {
         );
 
         // ClosedByClient is intentional -- state should NOT change to Disconnected.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // No generation change.
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -2230,14 +2234,14 @@ mod sim_state_tests {
 
         // Stay in LoginServer state.
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
         orch.pump(vec![], vec![character_list_event()], &mut login, &mut character, &mut map);
 
         // State should still be LoginServer (characters not stored anywhere).
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // lobby_generation IS still incremented (unconditional).
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -2253,7 +2257,7 @@ mod sim_state_tests {
 
         // Stay in LoginServer state.
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         let gen_before = orch.shared_lobby_state().read().unwrap().lobby.generation();
 
@@ -2269,7 +2273,7 @@ mod sim_state_tests {
         );
 
         // State should still be LoginServer.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
 
         // lobby_generation IS still incremented (unconditional).
         let gen_after = orch.shared_lobby_state().read().unwrap().lobby.generation();
@@ -2356,7 +2360,7 @@ mod sim_state_tests {
             &mut map,
         );
 
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         assert!(orch.shared_lobby_state().read().unwrap().errors.iter().any(|e| e == "closed"));
     }
@@ -2381,7 +2385,7 @@ mod sim_state_tests {
             &mut map,
         );
 
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         assert!(
             orch.shared_lobby_state()
@@ -4148,7 +4152,7 @@ mod sim_state_tests {
         assert_eq!(state.entities.get(&EntityId(1)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // Set collision data → position corrected.
-        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
+        state.tick(vec![GameCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities.get(&EntityId(1)).unwrap().entity_id, EntityId(1));
     }
@@ -4169,7 +4173,7 @@ mod sim_state_tests {
         assert_eq!(state.entities.get(&EntityId(20)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // Provide collision data → positions corrected.
-        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
+        state.tick(vec![GameCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 2);
         // Positions should now be computed from collision data (not zero).
         assert_ne!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
@@ -4350,7 +4354,7 @@ mod sim_state_tests {
         assert_eq!(state.entities.get(&EntityId(50)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // New collision data arrives → position corrected.
-        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
+        state.tick(vec![GameCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         assert_ne!(state.entities.get(&EntityId(50)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
     }
@@ -4651,7 +4655,7 @@ mod sim_state_tests {
 
         // 3. MapLoaded arrives → positions corrected, ready set, server notified.
         net.packets.clear();
-        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
+        state.tick(vec![GameCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities.get(&EntityId(10)).unwrap().entity_id, EntityId(10));
         assert_ne!(state.entities.get(&EntityId(10)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
@@ -4696,7 +4700,7 @@ mod sim_state_tests {
         assert_eq!(state.entities.get(&EntityId(99)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         // New collision data → position corrected.
-        state.tick(vec![SimThreadCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
+        state.tick(vec![GameCommand::MapLoaded { collision_data: test_collision_5x5() }], vec![], &mut net);
         assert_eq!(state.entities.len(), 1);
         assert_eq!(state.entities.get(&EntityId(99)).unwrap().entity_id, EntityId(99));
         assert_ne!(state.entities.get(&EntityId(99)).unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
@@ -4725,7 +4729,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![NetworkEvent::LoggedOut], &mut login, &mut character, &mut map);
 
         // Should be back in Lobby.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
 
         // Shared game state should be cleared.
         let shared = orch.shared_game_state().read().unwrap();
@@ -4799,24 +4803,24 @@ mod sim_state_tests {
         enter_map(&mut orch, &mut login, &mut character, &mut map);
 
         // Set a buffered action on the sim state.
-        if let SimMode::Map(state) = &mut orch.mode {
-            state.collision_data = Some(test_collision_5x5());
-            state.buffered_action = Some(crate::sim_thread::BufferedAction::AttackEntity { entity_id: EntityId(42) });
+        if let SimMode::Map(game_sys) = &mut orch.mode {
+            game_sys.state.collision_data = Some(test_collision_5x5());
+            game_sys.state.buffered_action = Some(crate::sim_thread::BufferedAction::AttackEntity { entity_id: EntityId(42) });
         }
 
         // Send a PlayerMoveRequest — should clear the buffered action.
         orch.pump(
-            vec![SimThreadCommand::PlayerMoveRequest {
+            vec![SimThreadCommand::Game(GameCommand::PlayerMoveRequest {
                 destination: TilePosition { x: 5, y: 5 },
-            }],
+            })],
             vec![],
             &mut login,
             &mut character,
             &mut map,
         );
 
-        if let SimMode::Map(state) = &orch.mode {
-            assert!(state.buffered_action.is_none());
+        if let SimMode::Map(game_sys) = &orch.mode {
+            assert!(game_sys.state.buffered_action.is_none());
         } else {
             panic!("Expected Map mode");
         }
@@ -4831,28 +4835,28 @@ mod sim_state_tests {
         let monster_id = EntityId(42);
 
         // Add a monster entity (job_id 1002 is in the monster range 1000-3999).
-        if let SimMode::Map(state) = &mut orch.mode {
-            state.collision_data = Some(test_collision_5x5());
+        if let SimMode::Map(game_sys) = &mut orch.mode {
+            game_sys.state.collision_data = Some(test_collision_5x5());
         }
         orch.pump(vec![], vec![add_entity_event(monster_id, 2, 2, 150)], &mut login, &mut character, &mut map);
 
         // Send PlayerInteractRequest with auto_attack: true.
         map.packets.clear();
         orch.pump(
-            vec![SimThreadCommand::PlayerInteractRequest {
+            vec![SimThreadCommand::Game(GameCommand::PlayerInteractRequest {
                 entity_id: monster_id,
                 auto_attack: true,
-            }],
+            })],
             vec![],
             &mut login,
             &mut character,
             &mut map,
         );
 
-        if let SimMode::Map(state) = &orch.mode {
-            assert!(state.auto_attack);
+        if let SimMode::Map(game_sys) = &orch.mode {
+            assert!(game_sys.state.auto_attack);
             assert!(matches!(
-                state.buffered_action,
+                game_sys.state.buffered_action,
                 Some(BufferedAction::AttackEntity { entity_id }) if entity_id == monster_id
             ));
         } else {
@@ -4870,8 +4874,8 @@ mod sim_state_tests {
         enter_map(&mut orch, &mut login, &mut character, &mut map);
 
         // After entering map, the sim state should have the player entity.
-        if let SimMode::Map(state) = &orch.mode {
-            let player = state.player.as_ref().expect("player should be set after map transition");
+        if let SimMode::Map(game_sys) = &orch.mode {
+            let player = game_sys.state.player.as_ref().expect("player should be set after map transition");
             // Entity ID comes from account_id in login_connected_event (AccountId(1)).
             assert_eq!(player.entity_id, EntityId(1));
             assert_eq!(player.job_id, JobId(0));
@@ -4932,7 +4936,7 @@ mod sim_state_tests {
 
         // Request pickup for non-existent ground item.
         state.tick(
-            vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(999) }],
+            vec![GameCommand::PickUpItemRequest { entity_id: EntityId(999) }],
             vec![],
             &mut net,
         );
@@ -4956,7 +4960,7 @@ mod sim_state_tests {
 
         // No player entity → noop.
         state.tick(
-            vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }],
+            vec![GameCommand::PickUpItemRequest { entity_id: EntityId(99) }],
             vec![],
             &mut net,
         );
@@ -4980,7 +4984,7 @@ mod sim_state_tests {
         });
 
         state.tick(
-            vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }],
+            vec![GameCommand::PickUpItemRequest { entity_id: EntityId(99) }],
             vec![],
             &mut net,
         );
@@ -5107,7 +5111,7 @@ mod sim_state_tests {
         map.packets.clear();
 
         // Send an Action while in Map mode.
-        orch.pump(vec![SimThreadCommand::NextDialog(EntityId(42))], vec![], &mut login, &mut character, &mut map);
+        orch.pump(vec![SimThreadCommand::Game(GameCommand::NextDialog(EntityId(42)))], vec![], &mut login, &mut character, &mut map);
 
         // Action should be translated and forwarded immediately.
         assert!(
@@ -5127,13 +5131,13 @@ mod sim_state_tests {
     // ══════════════════════════════════════════════════════════════
 
     fn login_command(address: &str, port: u16, packet_version: Option<u64>) -> SimThreadCommand {
-        SimThreadCommand::Login {
+        SimThreadCommand::Lobby(LobbyCommand::Login {
             address: address.to_string(),
             port,
             username: "testuser".to_string(),
             password: "testpass".to_string(),
             packet_version,
-        }
+        })
     }
 
     #[test]
@@ -5153,7 +5157,7 @@ mod sim_state_tests {
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
 
         // Should reach LoginServer state (server selection screen).
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
     }
 
     #[test]
@@ -5170,7 +5174,7 @@ mod sim_state_tests {
         assert!(!errors.is_empty());
         assert!(errors[0].contains("99999"));
         // Should stay disconnected.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
     }
 
     #[test]
@@ -5232,7 +5236,7 @@ mod sim_state_tests {
         );
 
         // Should stay disconnected.
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::Disconnected)));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::Disconnected)));
         // Error should be reported.
         assert!(!orch.shared_lobby_state().read().unwrap().errors.is_empty());
         // lobby_generation must NOT bump — we're already Disconnected and the
@@ -5255,7 +5259,7 @@ mod sim_state_tests {
         // 4. This time login succeeds.
         login.connect_calls.clear();
         orch.pump(vec![], vec![login_connected_event()], &mut login, &mut character, &mut map);
-        assert!(matches!(orch.mode, SimMode::Lobby(LobbyState::LoginServer { .. })));
+        assert!(matches!(orch.mode.lobby_state(), Some(LobbyState::LoginServer { .. })));
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -5332,7 +5336,7 @@ mod sim_state_tests {
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5353,7 +5357,7 @@ mod sim_state_tests {
         // Not added to skill tree.
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5383,7 +5387,7 @@ mod sim_state_tests {
         }
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5406,7 +5410,7 @@ mod sim_state_tests {
         add_skill_to_tree(&state, 100, 5, ragnarok_packets::SkillType::Passive);
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5427,7 +5431,7 @@ mod sim_state_tests {
         add_skill_to_tree(&state, 100, 3, ragnarok_packets::SkillType::SelfCast);
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5453,7 +5457,7 @@ mod sim_state_tests {
         add_skill_to_tree(&state, 2036, 1, ragnarok_packets::SkillType::SelfCast);
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5477,7 +5481,7 @@ mod sim_state_tests {
         bind_item_to_hotbar(&state, 0, 501, 5);
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5503,7 +5507,7 @@ mod sim_state_tests {
         add_skill_to_tree(&state, 200, 5, ragnarok_packets::SkillType::Attack);
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5534,7 +5538,7 @@ mod sim_state_tests {
         add_skill_to_tree(&state, 300, 2, ragnarok_packets::SkillType::Support);
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5564,7 +5568,7 @@ mod sim_state_tests {
         add_skill_to_tree(&state, 400, 1, ragnarok_packets::SkillType::Ground);
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5593,7 +5597,7 @@ mod sim_state_tests {
         add_skill_to_tree(&state, 500, 3, ragnarok_packets::SkillType::Trap);
 
         let result = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5629,7 +5633,7 @@ mod sim_state_tests {
 
         // User clicks on entity 42.
         let result = state.tick(
-            vec![SimThreadCommand::ResolveSkillTarget {
+            vec![GameCommand::ResolveSkillTarget {
                 target_entity: Some(EntityId(42)),
                 target_position: None,
             }],
@@ -5659,7 +5663,7 @@ mod sim_state_tests {
         });
 
         let result = state.tick(
-            vec![SimThreadCommand::ResolveSkillTarget {
+            vec![GameCommand::ResolveSkillTarget {
                 target_entity: None,
                 target_position: Some(TilePosition { x: 3, y: 2 }),
             }],
@@ -5690,7 +5694,7 @@ mod sim_state_tests {
 
         // User clicks ground (no entity) — should fall back to self.
         let result = state.tick(
-            vec![SimThreadCommand::ResolveSkillTarget {
+            vec![GameCommand::ResolveSkillTarget {
                 target_entity: None,
                 target_position: Some(TilePosition { x: 3, y: 2 }),
             }],
@@ -5721,7 +5725,7 @@ mod sim_state_tests {
 
         // Phase 1: Activate — should request targeting, no cast yet.
         let result1 = state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5732,7 +5736,7 @@ mod sim_state_tests {
 
         // Phase 2: Resolve — user clicks enemy entity 42.
         let result2 = state.tick(
-            vec![SimThreadCommand::ResolveSkillTarget {
+            vec![GameCommand::ResolveSkillTarget {
                 target_entity: Some(EntityId(42)),
                 target_position: None,
             }],
@@ -5771,7 +5775,7 @@ mod sim_state_tests {
 
         // Click on another entity — should cast on them, not self.
         let _result = state.tick(
-            vec![SimThreadCommand::ResolveSkillTarget {
+            vec![GameCommand::ResolveSkillTarget {
                 target_entity: Some(EntityId(99)),
                 target_position: None,
             }],
@@ -5802,7 +5806,7 @@ mod sim_state_tests {
 
         // Click ground with attack skill (no fallback) — no valid target.
         let _result = state.tick(
-            vec![SimThreadCommand::ResolveSkillTarget {
+            vec![GameCommand::ResolveSkillTarget {
                 target_entity: None,
                 target_position: Some(TilePosition { x: 3, y: 2 }),
             }],
@@ -5831,7 +5835,7 @@ mod sim_state_tests {
 
         // Phase 1: Activate.
         state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5842,7 +5846,7 @@ mod sim_state_tests {
 
         // Phase 2: Click on ally entity 50.
         state.tick(
-            vec![SimThreadCommand::ResolveSkillTarget {
+            vec![GameCommand::ResolveSkillTarget {
                 target_entity: Some(EntityId(50)),
                 target_position: None,
             }],
@@ -5870,7 +5874,7 @@ mod sim_state_tests {
 
         // Phase 1: Activate.
         state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5880,7 +5884,7 @@ mod sim_state_tests {
 
         // Phase 2: Click ground — falls back to self.
         state.tick(
-            vec![SimThreadCommand::ResolveSkillTarget {
+            vec![GameCommand::ResolveSkillTarget {
                 target_entity: None,
                 target_position: Some(TilePosition { x: 2, y: 2 }),
             }],
@@ -5908,7 +5912,7 @@ mod sim_state_tests {
 
         // Phase 1: Activate.
         state.tick(
-            vec![SimThreadCommand::ActivateHotbarSlot {
+            vec![GameCommand::ActivateHotbarSlot {
                 slot: ragnarok_packets::HotbarSlot(0),
             }],
             vec![],
@@ -5919,7 +5923,7 @@ mod sim_state_tests {
 
         // Phase 2: Click ground.
         state.tick(
-            vec![SimThreadCommand::ResolveSkillTarget {
+            vec![GameCommand::ResolveSkillTarget {
                 target_entity: None,
                 target_position: Some(TilePosition { x: 4, y: 3 }),
             }],
@@ -6835,7 +6839,7 @@ mod sim_state_tests {
         assert!(state.collision_data.is_none());
 
         state.tick(
-            vec![SimThreadCommand::MapLoaded {
+            vec![GameCommand::MapLoaded {
                 collision_data: test_collision_5x5(),
             }],
             vec![],
@@ -6860,7 +6864,7 @@ mod sim_state_tests {
 
         // MapLoaded corrects positions from collision data.
         state.tick(
-            vec![SimThreadCommand::MapLoaded {
+            vec![GameCommand::MapLoaded {
                 collision_data: test_collision_5x5(),
             }],
             vec![],
@@ -6878,7 +6882,7 @@ mod sim_state_tests {
         assert_eq!(state.player.as_ref().unwrap().position, cgmath::Point3::new(0.0, 0.0, 0.0));
 
         state.tick(
-            vec![SimThreadCommand::MapLoaded {
+            vec![GameCommand::MapLoaded {
                 collision_data: test_collision_5x5(),
             }],
             vec![],
@@ -6912,7 +6916,7 @@ mod sim_state_tests {
 
         // 3. MapLoaded arrives — corrects positions and sets ready.
         net.packets.clear();
-        state.tick(vec![SimThreadCommand::MapLoaded {
+        state.tick(vec![GameCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
 
@@ -6929,7 +6933,7 @@ mod sim_state_tests {
 
         // MapLoaded command AND entity events on the same tick.
         state.tick(
-            vec![SimThreadCommand::MapLoaded {
+            vec![GameCommand::MapLoaded {
                 collision_data: test_collision_5x5(),
             }],
             vec![add_entity_event(EntityId(42), 1, 1, 150)],
@@ -6950,7 +6954,7 @@ mod sim_state_tests {
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
 
         // Load the map.
-        state.tick(vec![SimThreadCommand::MapLoaded {
+        state.tick(vec![GameCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
         assert!(state.ready);
@@ -6970,7 +6974,7 @@ mod sim_state_tests {
         state.player = Some(make_player(EntityId(1), 1, 1, 150));
 
         // Load the map.
-        state.tick(vec![SimThreadCommand::MapLoaded {
+        state.tick(vec![GameCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
         assert!(state.ready);
@@ -6986,7 +6990,7 @@ mod sim_state_tests {
 
         // Second MapLoaded restores ready.
         net.packets.clear();
-        state.tick(vec![SimThreadCommand::MapLoaded {
+        state.tick(vec![GameCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
         assert!(state.ready);
@@ -7011,9 +7015,9 @@ mod sim_state_tests {
 
         // 3. Main thread loads map data, sends MapLoaded.
         map.packets.clear();
-        orch.pump(vec![SimThreadCommand::MapLoaded {
+        orch.pump(vec![SimThreadCommand::Game(GameCommand::MapLoaded {
             collision_data: test_collision_5x5(),
-        }], vec![], &mut login, &mut character, &mut map);
+        })], vec![], &mut login, &mut character, &mut map);
 
         // Game is now fully loaded — ready flag set, network notified.
         assert!(map.packets.iter().any(|c| matches!(c, MapServerPacket::MapLoaded)));
@@ -7027,7 +7031,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
 
         // Load map.
-        state.tick(vec![SimThreadCommand::MapLoaded {
+        state.tick(vec![GameCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
         assert!(state.ready);
@@ -7041,7 +7045,7 @@ mod sim_state_tests {
         // Sending MapLoaded again after disconnect (stale load completing)
         // should not crash — just sets up fresh state.
         net.packets.clear();
-        state.tick(vec![SimThreadCommand::MapLoaded {
+        state.tick(vec![GameCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
         assert!(state.ready);
@@ -7053,14 +7057,14 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
 
         // First MapLoaded.
-        state.tick(vec![SimThreadCommand::MapLoaded {
+        state.tick(vec![GameCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
         assert!(state.ready);
 
         // Second MapLoaded (e.g. from a race condition) — should not break.
         net.packets.clear();
-        state.tick(vec![SimThreadCommand::MapLoaded {
+        state.tick(vec![GameCommand::MapLoaded {
             collision_data: test_collision_5x5(),
         }], vec![], &mut net);
         assert!(state.ready);
@@ -7098,7 +7102,7 @@ mod sim_state_tests {
         let mut state = SimulationState::default();
 
         state.tick(
-            vec![SimThreadCommand::MapLoaded {
+            vec![GameCommand::MapLoaded {
                 collision_data: test_collision_5x5(),
             }],
             vec![],
@@ -7296,7 +7300,7 @@ mod sim_state_tests {
         // Pickup uses HashMap get, not iterator search.
         net.packets.clear();
         state.tick(
-            vec![SimThreadCommand::PickUpItemRequest { entity_id: EntityId(99) }],
+            vec![GameCommand::PickUpItemRequest { entity_id: EntityId(99) }],
             vec![],
             &mut net,
         );

@@ -1,7 +1,9 @@
 pub mod collision;
 pub mod entity_state;
+pub mod game_sim_system;
 pub mod game_timer;
 mod lobby_handler;
+pub mod lobby_system;
 mod map_handler;
 pub mod orchestrator;
 pub mod pathing;
@@ -38,5 +40,5 @@ pub use shared_state::{
     new_shared_game_state, new_shared_lobby_state, new_sim_frame_output,
 };
 pub use sim_event::SimEvent;
-pub use sim_thread::{BufferedAction, SimThreadCommand, SimThreadHandle};
+pub use sim_thread::{BufferedAction, GameCommand, LobbyCommand, SimThreadCommand, SimThreadHandle};
 pub use tracked::Generational;

@@ -923,7 +923,9 @@ impl Client {
             && entity.are_details_unavailable()
         {
             self.sim_thread
-                .send(korangar_simulation::SimThreadCommand::EntityDetails(entity_id));
+                .send(korangar_simulation::SimThreadCommand::Game(
+                    korangar_simulation::GameCommand::EntityDetails(entity_id),
+                ));
             entity.set_details_requested();
         }
 

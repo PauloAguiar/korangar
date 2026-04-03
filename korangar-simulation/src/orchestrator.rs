@@ -1,7 +1,7 @@
-use korangar_networking::{
-    CharacterConnectionSender, CharacterServerPacket, LoginConnectionSender, MapConnectionSender, MapServerPacket, NetworkEvent,
-};
+use korangar_networking::{CharacterConnectionSender, LoginConnectionSender, MapConnectionSender, NetworkEvent};
 
+use crate::game_sim_system::GameSimSystem;
+use crate::lobby_system::{LobbyPumpResult, LobbySystem};
 use crate::sim_thread::SimThreadCommand;
 
 /// Connection lifecycle states before entering the map.
@@ -26,10 +26,19 @@ pub enum LobbyState {
 /// Top-level mode the sim thread operates in.
 pub enum SimMode {
     /// Login/character selection. Purely reactive, no simulation ticks.
-    /// The sub-state tracks which server we're connected to.
-    Lobby(LobbyState),
+    Lobby(LobbySystem),
     /// In-game on a map. Full simulation with entities, movement, collision.
-    Map(crate::simulation_state::SimulationState),
+    Map(GameSimSystem),
+}
+
+impl SimMode {
+    /// Get the lobby state for assertions. Returns None in Map mode.
+    pub(crate) fn lobby_state(&self) -> Option<&LobbyState> {
+        match self {
+            SimMode::Lobby(ls) => Some(&ls.lobby_state),
+            SimMode::Map(_) => None,
+        }
+    }
 }
 
 /// Saved connection credentials for reconnecting to character server after
@@ -49,9 +58,9 @@ pub struct SimOrchestrator {
     shared_game_state: crate::shared_state::SharedGameStateHandle,
     shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
     frame_output: crate::shared_state::SimFrameOutputHandle,
-    /// Packet version from the last Login command.
-    pub(crate) login_packet_version: korangar_networking::SupportedPacketVersion,
-    /// Saved from the last successful login, used to reconnect on logout.
+    /// Saved connection credentials, persisted across mode transitions.
+    /// Set by LobbySystem during SelectServer, used by orchestrator
+    /// to reconnect on Map→Lobby transition.
     pub(crate) saved_connection: Option<SavedConnection>,
 }
 
@@ -62,11 +71,10 @@ impl SimOrchestrator {
         frame_output: crate::shared_state::SimFrameOutputHandle,
     ) -> Self {
         Self {
-            mode: SimMode::Lobby(LobbyState::Disconnected),
+            mode: SimMode::Lobby(LobbySystem::new(shared_lobby_state.clone())),
             shared_game_state,
             shared_lobby_state,
             frame_output,
-            login_packet_version: korangar_networking::SupportedPacketVersion::_20220406,
             saved_connection: None,
         }
     }
@@ -94,268 +102,60 @@ impl SimOrchestrator {
         map: &mut impl MapConnectionSender,
     ) {
         match &mut self.mode {
-            SimMode::Lobby(lobby_state) => {
-                let mut lobby_shared = self.shared_lobby_state.write().unwrap();
+            SimMode::Lobby(lobby_system) => {
+                // Extract lobby commands, ignoring game commands in lobby mode.
+                let lobby_commands = commands
+                    .into_iter()
+                    .filter_map(|cmd| match cmd {
+                        SimThreadCommand::Lobby(lobby_cmd) => Some(lobby_cmd),
+                        SimThreadCommand::Game(_) => None,
+                    })
+                    .collect();
 
-                // Process commands -- User actions must be executed in all modes.
-                for cmd in commands {
-                    match cmd {
-                        SimThreadCommand::Login {
-                            address,
-                            port,
-                            username,
-                            password,
-                            packet_version,
-                        } => {
-                            // Validate packet version on the sim thread.
-                            let version = match packet_version {
-                                None => korangar_networking::SupportedPacketVersion::_20220406,
-                                Some(20220406) => korangar_networking::SupportedPacketVersion::_20220406,
-                                Some(unsupported) => {
-                                    lobby_shared
-                                        .errors
-                                        .push(format!("Selected server has an unsupported packet version: {unsupported}"));
-                                    continue;
-                                }
-                            };
-                            self.login_packet_version = version;
-                            login.connect(version, address, port, username, password);
-                        }
-                        SimThreadCommand::SelectServer { server } => {
-                            // Build the full connect from orchestrator state.
-                            if let LobbyState::LoginServer { login_data, .. } = lobby_state {
-                                self.saved_connection = Some(SavedConnection {
-                                    packet_version: self.login_packet_version,
-                                    login_data: *login_data,
-                                    character_server: server.clone(),
-                                });
-                                character.connect(self.login_packet_version, *login_data, server);
-                            }
-                        }
-                        other if !other.is_sim_command() => {
-                            dispatch_lobby_command(login, character, other);
-                        }
-                        _ => {}
-                    }
+                let result = lobby_system.pump(lobby_commands, network_events, login, character, map);
+
+                // Sync saved_connection from lobby system to orchestrator
+                // so it persists across mode transitions.
+                if lobby_system.saved_connection.is_some() {
+                    self.saved_connection = lobby_system.saved_connection.clone();
                 }
 
-                let result = crate::lobby_handler::process_lobby_events(
-                    lobby_state,
-                    network_events,
-                    login,
-                    character,
-                    map,
-                    &mut lobby_shared,
-                    &self.saved_connection,
-                );
-
-                // Always sync the lobby value so shared state is readable
-                // even before a generation-bumping event. The generation
-                // is only bumped inside lobby_handler at meaningful points.
-                lobby_shared.lobby.sync(lobby_state.clone());
-
-                // Extract player entity data before dropping the lock.
-                let player_entity = if matches!(result, crate::lobby_handler::LobbyResult::TransitionToMap) {
-                    lobby_shared.map_transition.as_ref().map(|transition| {
-                        let char_info = &transition.character_information;
-                        crate::entity_state::SimEntityState {
-                            entity_id: ragnarok_packets::EntityId(transition.login_server_login_data.account_id.0),
-                            position: cgmath::Point3::new(0.0, 0.0, 0.0),
-                            tile_position: ragnarok_packets::TilePosition { x: 0, y: 0 },
-                            direction: ragnarok_packets::Direction::South,
-                            movement: None,
-                            idle: true,
-                            movement_interpolation: None,
-                            movement_speed: char_info.movement_speed as usize,
-                            job_id: char_info.job_id,
-                            head: char_info.head as u16,
-                            sex: char_info.sex,
-                            details: Some(char_info.name.clone()),
-                            health_points: char_info.health_points as i64,
-                            maximum_health_points: char_info.maximum_health_points as i64,
-                        }
-                    })
-                } else {
-                    None
-                };
-
-                drop(lobby_shared);
-
-                if matches!(result, crate::lobby_handler::LobbyResult::TransitionToMap) {
+                if let LobbyPumpResult::TransitionToMap { player } = result {
                     let mut sim_state =
                         crate::simulation_state::SimulationState::new(self.shared_game_state.clone(), self.frame_output.clone());
-                    sim_state.player = player_entity;
-                    self.mode = SimMode::Map(sim_state);
+                    sim_state.player = Some(player);
+                    let game_system =
+                        GameSimSystem::new(sim_state, self.shared_game_state.clone(), self.frame_output.clone());
+                    self.mode = SimMode::Map(game_system);
                 }
             }
-            SimMode::Map(state) => {
-                // Route commands: sim commands go to SimulationState, the
-                // rest are network-bound user actions dispatched to map server.
-                let mut sim_commands = Vec::new();
-                for cmd in commands {
-                    if cmd.is_sim_command() {
-                        sim_commands.push(cmd);
-                    } else {
-                        dispatch_map_command(map, cmd);
-                    }
-                }
+            SimMode::Map(game_system) => {
+                // Extract game commands, ignoring lobby commands in map mode.
+                let game_commands = commands
+                    .into_iter()
+                    .filter_map(|cmd| match cmd {
+                        SimThreadCommand::Game(game_cmd) => Some(game_cmd),
+                        SimThreadCommand::Lobby(_) => None,
+                    })
+                    .collect();
 
-                let result = state.tick(sim_commands, network_events, map);
+                let result = game_system.pump(game_commands, network_events, map);
 
-                let return_to_lobby = state.logged_out || result.return_to_lobby;
-                // Write persistent state to shared game state (read-only from main).
-                {
-                    let mut shared = self.shared_game_state.write().unwrap();
-                    shared.entity_states.replace(result.entity_states);
-                    shared.ground_items.replace(state.ground_items.values().cloned().collect());
-                    shared.ready = result.ready;
-                    shared.tick = state.current_tick.0;
-                    shared.buffered_target = result.buffered_target;
-                }
-                // Write one-shot fields to frame output (drained by main each frame).
-                {
-                    let mut frame = self.frame_output.lock().unwrap();
-                    frame.sim_events.extend(result.sim_events);
-                    if return_to_lobby {
-                        frame.return_to_lobby = true;
-                    }
-                }
-
-                if return_to_lobby {
+                if result.return_to_lobby {
                     // Reconnect to character server if we have saved credentials.
                     if let Some(conn) = &self.saved_connection {
                         let conn = conn.clone();
                         map.disconnect();
                         character.connect(conn.packet_version, conn.login_data, conn.character_server);
                     }
-                    self.mode = SimMode::Lobby(LobbyState::Disconnected);
+                    let mut lobby_system = LobbySystem::new(self.shared_lobby_state.clone());
+                    // Restore saved_connection so the lobby handler can use it
+                    // for the reconnect flow (CharacterServerConnected).
+                    lobby_system.saved_connection = self.saved_connection.clone();
+                    self.mode = SimMode::Lobby(lobby_system);
                     *self.shared_lobby_state.write().unwrap() = crate::shared_state::SharedLobbyState::default();
                 }
             }
         }
     }
-}
-
-/// Dispatch a non-sim command to the appropriate lobby connection.
-/// Called in Lobby mode for commands that are not Login or SelectServer.
-fn dispatch_lobby_command(
-    login: &mut impl LoginConnectionSender,
-    character: &mut impl CharacterConnectionSender,
-    cmd: SimThreadCommand,
-) {
-    match cmd {
-        // Character management → character server
-        SimThreadCommand::SelectCharacter(slot) => {
-            character.send(CharacterServerPacket::SelectCharacter(slot as u8));
-        }
-        SimThreadCommand::CreateCharacter { slot, name } => {
-            character.send(CharacterServerPacket::CreateCharacter { slot: slot as u8, name });
-        }
-        SimThreadCommand::DeleteCharacter(id) => {
-            character.send(CharacterServerPacket::DeleteCharacter(id));
-        }
-        SimThreadCommand::SwitchCharacterSlot {
-            origin_slot,
-            destination_slot,
-        } => {
-            character.send(CharacterServerPacket::SwitchCharacterSlot {
-                origin: origin_slot as u16,
-                destination: destination_slot as u16,
-            });
-        }
-        // Connection lifecycle
-        SimThreadCommand::DisconnectFromLogin => login.disconnect(),
-        SimThreadCommand::DisconnectFromCharacter => character.disconnect(),
-        // These shouldn't reach lobby dispatch, but handle gracefully.
-        _ => {}
-    }
-}
-
-/// Dispatch a non-sim command to the map server.
-/// Called in Map mode for all commands that aren't handled by SimulationState.
-fn dispatch_map_command(map: &mut impl MapConnectionSender, cmd: SimThreadCommand) {
-    let packet = match cmd {
-        // Dialog
-        SimThreadCommand::NextDialog(npc_id) => MapServerPacket::NextDialog(npc_id),
-        SimThreadCommand::CloseDialog(npc_id) => MapServerPacket::CloseDialog(npc_id),
-        SimThreadCommand::ChooseDialogOption { npc_id, option } => MapServerPacket::ChooseDialogOption { npc_id, option },
-
-        // Shop
-        SimThreadCommand::SelectBuyOrSell { shop_id, buy_or_sell } => MapServerPacket::SelectBuyOrSell { shop_id, buy_or_sell },
-        SimThreadCommand::PurchaseItems(items) => MapServerPacket::PurchaseItems(items),
-        SimThreadCommand::SellItems(items) => MapServerPacket::SellItems(items),
-        SimThreadCommand::CloseShop => MapServerPacket::CloseShop,
-
-        // Inventory
-        SimThreadCommand::EquipItem { index, position } => MapServerPacket::EquipItem {
-            item_index: index,
-            equip_position: position,
-        },
-        SimThreadCommand::UnequipItem(index) => MapServerPacket::UnequipItem(index),
-
-        // Skills
-        SimThreadCommand::CastSkill {
-            skill_id,
-            skill_level,
-            target_id,
-        } => MapServerPacket::CastSkill {
-            skill_id,
-            skill_level,
-            target_id,
-        },
-        SimThreadCommand::CastGroundSkill {
-            skill_id,
-            skill_level,
-            target_position,
-        } => MapServerPacket::CastGroundSkill {
-            skill_id,
-            skill_level,
-            target_position,
-        },
-        SimThreadCommand::CastChannelingSkill {
-            skill_id,
-            skill_level,
-            target_id,
-        } => MapServerPacket::CastChannelingSkill {
-            skill_id,
-            skill_level,
-            target_id,
-        },
-        SimThreadCommand::StopChannelingSkill(skill_id) => MapServerPacket::StopChannelingSkill(skill_id),
-        SimThreadCommand::LevelUpSkill(skill_id) => MapServerPacket::LevelUpSkill(skill_id),
-        SimThreadCommand::RequestStatUp(stat_type) => MapServerPacket::StatUp(stat_type),
-
-        // Hotbar
-        SimThreadCommand::SetHotkeyData { tab, slot, hotkey_data } => MapServerPacket::SetHotkeyData { tab, slot, hotkey_data },
-        SimThreadCommand::SetHotkeyRowShift { tab, rotate } => MapServerPacket::SetHotkeyRowShift { tab, rotate },
-
-        // Social
-        SimThreadCommand::AddFriend(name) => MapServerPacket::AddFriend(name),
-        SimThreadCommand::RemoveFriend { account_id, character_id } => MapServerPacket::RemoveFriend { account_id, character_id },
-        SimThreadCommand::AcceptFriendRequest { account_id, character_id } => {
-            MapServerPacket::AcceptFriendRequest { account_id, character_id }
-        }
-        SimThreadCommand::RejectFriendRequest { account_id, character_id } => {
-            MapServerPacket::RejectFriendRequest { account_id, character_id }
-        }
-
-        // Chat
-        SimThreadCommand::SendMessage { player_name, text } => MapServerPacket::SendChatMessage { player_name, text },
-
-        // Query
-        SimThreadCommand::EntityDetails(entity_id) => MapServerPacket::EntityDetails(entity_id),
-
-        // System
-        SimThreadCommand::LogOut => MapServerPacket::LogOut,
-        SimThreadCommand::Respawn => MapServerPacket::Respawn,
-
-        // Debug
-        SimThreadCommand::WarpToMap { map_name, position } => MapServerPacket::WarpToMap { map_name, position },
-        #[cfg(feature = "debug")]
-        SimThreadCommand::SendRawToMapServer(bytes) => MapServerPacket::RawBytes(bytes),
-
-        // Sim commands and connection commands should never reach here.
-        _ => return,
-    };
-    map.send(packet);
 }

@@ -17,12 +17,42 @@ pub enum BufferedAction {
     PickUpItem { entity_id: EntityId },
 }
 
-/// Commands sent from the main thread to the simulation thread.
-pub enum SimThreadCommand {
+/// Commands for the lobby system (login / character selection).
+pub enum LobbyCommand {
+    // ── Connection ─────────────────────────────
+    Login {
+        address: String,
+        port: u16,
+        username: String,
+        password: String,
+        /// Raw packet version from client_info (None = use fallback).
+        /// Validated by the orchestrator.
+        packet_version: Option<u64>,
+    },
+    SelectServer {
+        server: ragnarok_packets::CharacterServerInformation,
+    },
+    DisconnectFromLogin,
+    DisconnectFromCharacter,
+
+    // ── Character management ───────────────────
+    SelectCharacter(usize),
+    CreateCharacter {
+        slot: usize,
+        name: String,
+    },
+    DeleteCharacter(ragnarok_packets::CharacterId),
+    SwitchCharacterSlot {
+        origin_slot: usize,
+        destination_slot: usize,
+    },
+}
+
+/// Commands for the game simulation (in-game on a map).
+pub enum GameCommand {
     // ── System commands (handled by SimulationState) ──────────
     /// Map has finished loading. Sets collision data, corrects entity
     /// positions, marks the sim as ready, and notifies the server.
-    /// Replaces the old separate SetCollisionData + MapReady commands.
     MapLoaded {
         collision_data: Arc<MapCollisionData>,
     },
@@ -54,37 +84,7 @@ pub enum SimThreadCommand {
     /// Shut down the simulation thread.
     Shutdown,
 
-    // ── Network-bound user actions (dispatched to networking) ──
-
-    // ── Connection ─────────────────────────────
-    Login {
-        address: String,
-        port: u16,
-        username: String,
-        password: String,
-        /// Raw packet version from client_info (None = use fallback).
-        /// Validated by the orchestrator.
-        packet_version: Option<u64>,
-    },
-    SelectServer {
-        server: ragnarok_packets::CharacterServerInformation,
-    },
-    DisconnectFromLogin,
-    DisconnectFromCharacter,
-    LogOut,
-    Respawn,
-
-    // ── Character management ───────────────────
-    SelectCharacter(usize),
-    CreateCharacter {
-        slot: usize,
-        name: String,
-    },
-    DeleteCharacter(ragnarok_packets::CharacterId),
-    SwitchCharacterSlot {
-        origin_slot: usize,
-        destination_slot: usize,
-    },
+    // ── Network-bound user actions (dispatched to map server) ──
 
     // ── Chat ───────────────────────────────────
     SendMessage {
@@ -173,6 +173,10 @@ pub enum SimThreadCommand {
     // ── Query ───────────────────────────────────
     EntityDetails(EntityId),
 
+    // ── System ──────────────────────────────────
+    LogOut,
+    Respawn,
+
     // ── Debug ──────────────────────────────────
     WarpToMap {
         map_name: String,
@@ -182,24 +186,31 @@ pub enum SimThreadCommand {
     SendRawToMapServer(Vec<u8>),
 }
 
-impl SimThreadCommand {
+impl GameCommand {
     /// Returns true if this command is handled by the simulation state
     /// (system commands + sim-processed requests), false if it should be
-    /// dispatched to the network.
+    /// dispatched to the map server.
     pub(crate) fn is_sim_command(&self) -> bool {
         matches!(
             self,
-            SimThreadCommand::MapLoaded { .. }
-                | SimThreadCommand::Tick(_)
-                | SimThreadCommand::PlayerMoveRequest { .. }
-                | SimThreadCommand::PlayerInteractRequest { .. }
-                | SimThreadCommand::PickUpItemRequest { .. }
-                | SimThreadCommand::ActivateHotbarSlot { .. }
-                | SimThreadCommand::ResolveSkillTarget { .. }
-                | SimThreadCommand::UseItem(_)
-                | SimThreadCommand::Shutdown
+            GameCommand::MapLoaded { .. }
+                | GameCommand::Tick(_)
+                | GameCommand::PlayerMoveRequest { .. }
+                | GameCommand::PlayerInteractRequest { .. }
+                | GameCommand::PickUpItemRequest { .. }
+                | GameCommand::ActivateHotbarSlot { .. }
+                | GameCommand::ResolveSkillTarget { .. }
+                | GameCommand::UseItem(_)
+                | GameCommand::Shutdown
         )
     }
+}
+
+/// Commands sent from the main thread to the simulation thread.
+/// Wraps lobby and game commands into a single type for the shared channel.
+pub enum SimThreadCommand {
+    Lobby(LobbyCommand),
+    Game(GameCommand),
 }
 
 // SimEntityState is defined in entity_state.rs and used directly as shared
@@ -296,7 +307,7 @@ impl SimThreadHandle {
     /// Shut down the simulation thread and wait for it to finish.
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        let _ = self.command_sender.send(SimThreadCommand::Shutdown);
+        let _ = self.command_sender.send(SimThreadCommand::Game(GameCommand::Shutdown));
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
         }

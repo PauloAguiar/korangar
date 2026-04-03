@@ -89,14 +89,14 @@ impl SimulationState {
     /// commands.
     pub fn process_commands(
         &mut self,
-        commands: impl Iterator<Item = crate::sim_thread::SimThreadCommand>,
+        commands: impl Iterator<Item = crate::sim_thread::GameCommand>,
         net: &mut impl MapConnectionSender,
     ) {
-        use crate::sim_thread::SimThreadCommand;
+        use crate::sim_thread::GameCommand;
 
         for command in commands {
             match command {
-                SimThreadCommand::MapLoaded { collision_data } => {
+                GameCommand::MapLoaded { collision_data } => {
                     // Correct world positions for any entities that were added
                     // before collision data was available (they have placeholder
                     // positions).
@@ -117,10 +117,10 @@ impl SimulationState {
                     // so clock sync starts before the map finishes loading.
                     net.send(MapServerPacket::MapLoaded);
                 }
-                SimThreadCommand::Tick(tick) => {
+                GameCommand::Tick(tick) => {
                     self.current_tick = tick;
                 }
-                SimThreadCommand::PlayerInteractRequest { entity_id, auto_attack } => {
+                GameCommand::PlayerInteractRequest { entity_id, auto_attack } => {
                     // Find the entity and determine action from its type.
                     if let Some(entity) = self.entities.get(&entity_id) {
                         use crate::entity_state::EntityType;
@@ -150,7 +150,7 @@ impl SimulationState {
                         }
                     }
                 }
-                SimThreadCommand::PlayerMoveRequest { destination } => {
+                GameCommand::PlayerMoveRequest { destination } => {
                     self.buffered_action = None;
                     net.send(MapServerPacket::PlayerMove(ragnarok_packets::WorldPosition {
                         x: destination.x,
@@ -158,7 +158,7 @@ impl SimulationState {
                         direction: ragnarok_packets::Direction::North,
                     }));
                 }
-                SimThreadCommand::PickUpItemRequest { entity_id } => {
+                GameCommand::PickUpItemRequest { entity_id } => {
                     let item_pos = self.ground_items.get(&entity_id).map(|i| i.position);
                     if let (Some(cd), Some(player), Some(item_pos)) = (self.collision_data.as_ref(), self.player.as_ref(), item_pos) {
                         let player_pos = player.tile_position;
@@ -184,20 +184,20 @@ impl SimulationState {
                         }
                     }
                 }
-                SimThreadCommand::ActivateHotbarSlot { slot } => {
+                GameCommand::ActivateHotbarSlot { slot } => {
                     self.process_hotbar_activation(slot, net);
                 }
-                SimThreadCommand::ResolveSkillTarget {
+                GameCommand::ResolveSkillTarget {
                     target_entity,
                     target_position,
                 } => {
                     self.process_skill_target_resolution(target_entity, target_position, net);
                 }
-                SimThreadCommand::UseItem(index) => {
+                GameCommand::UseItem(index) => {
                     let account_id = ragnarok_packets::AccountId(self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0));
                     net.send(MapServerPacket::UseItem { index, account_id });
                 }
-                SimThreadCommand::Shutdown => {}
+                GameCommand::Shutdown => {}
                 // Network-bound user action commands are handled by the
                 // orchestrator before reaching here; ignore if any slip through.
                 _ => {}
@@ -430,7 +430,7 @@ impl SimulationState {
     /// Convenience: run a full tick (commands + events + update).
     pub fn tick(
         &mut self,
-        commands: Vec<crate::sim_thread::SimThreadCommand>,
+        commands: Vec<crate::sim_thread::GameCommand>,
         network_events: Vec<NetworkEvent>,
         net: &mut impl MapConnectionSender,
     ) -> SimTickResult {
