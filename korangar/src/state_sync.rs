@@ -148,10 +148,6 @@ impl Client {
             ground_items_generation,
             client_tick_sync: frame.client_tick_sync,
             pending_map_change: frame.pending_map_change,
-            player_resurrected: frame.player_resurrected,
-            pending_friend_request: frame.pending_friend_request,
-            pending_skill_targeting: frame.pending_skill_targeting,
-            interface_effects: std::mem::take(&mut frame.interface_effects),
         }
     }
 
@@ -302,14 +298,14 @@ impl Client {
                     dw.add_choice_buttons(dialog.choices);
                 }
                 // OpenDialogWindow is emitted by sim thread via
-                // SimInterfaceEffect.
+                // SimEvent.
             }
             self.generations.dialog = snapshot.dialog_generation;
         }
 
         // Shop -- apply from shared state when generation changes.
         // Shop -- only load metadata for display. Window effects and CloseShop
-        // are handled by the sim thread via SimInterfaceEffect.
+        // are handled by the sim thread via SimEvent.
         if let Some(shop) = snapshot.shop {
             use korangar_simulation::shared_state::SharedShopState;
             match shop {
@@ -399,56 +395,6 @@ impl Client {
             }
 
             self.generations.ground_items = snapshot.ground_items_generation;
-        }
-
-        // Player resurrected -- close respawn window.
-        if snapshot.player_resurrected {
-            self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
-        }
-
-        // Friend request -- open friend request window.
-        if let Some(requestee) = snapshot.pending_friend_request {
-            self.interface_effects.push(InterfaceEffect::OpenFriendRequestWindow(requestee));
-        }
-
-        // Skill targeting -- sim thread requested targeting, set buffered action
-        // so the main thread shows the targeting cursor.
-        if let Some(targeting) = snapshot.pending_skill_targeting {
-            use korangar_simulation::SkillTargetingRequest;
-            self.client_state.follow_mut(client_state()).buffered_action = Some(match targeting {
-                SkillTargetingRequest::Entity {
-                    skill_id,
-                    skill_level,
-                    fallback_self_cast,
-                } => BufferedAction::SkillTargetEntity {
-                    skill_id,
-                    skill_level,
-                    fallback_self_cast,
-                },
-                SkillTargetingRequest::Ground { skill_id, skill_level } => BufferedAction::SkillTargetGround { skill_id, skill_level },
-            });
-        }
-
-        // Convert sim interface effects to main thread InterfaceEffects.
-        for effect in snapshot.interface_effects {
-            use korangar_simulation::{SimInterfaceEffect, SimWindowClass};
-            let mapped = match effect {
-                SimInterfaceEffect::OpenDialogWindow => InterfaceEffect::OpenDialogWindow,
-                SimInterfaceEffect::OpenBuyOrSellWindow(shop_id) => InterfaceEffect::OpenBuyOrSellWindow(shop_id),
-                SimInterfaceEffect::OpenBuyWindow => InterfaceEffect::OpenBuyWindow,
-                SimInterfaceEffect::OpenBuyCartWindow => InterfaceEffect::OpenBuyCartWindow,
-                SimInterfaceEffect::OpenSellWindow => InterfaceEffect::OpenSellWindow,
-                SimInterfaceEffect::OpenSellCartWindow => InterfaceEffect::OpenSellCartWindow,
-                SimInterfaceEffect::CloseWindowClass(class) => InterfaceEffect::CloseWindowClass(match class {
-                    SimWindowClass::Buy => WindowClass::Buy,
-                    SimWindowClass::BuyCart => WindowClass::BuyCart,
-                    SimWindowClass::Dialog => WindowClass::Dialog,
-                    SimWindowClass::Sell => WindowClass::Sell,
-                    SimWindowClass::SellCart => WindowClass::SellCart,
-                }),
-                SimInterfaceEffect::ShowError(msg) => InterfaceEffect::ShowError(msg),
-            };
-            self.interface_effects.push(mapped);
         }
 
         // Map change -- from shared state.

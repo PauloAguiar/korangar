@@ -162,7 +162,7 @@ mod sim_state_tests {
 
     use crate::SimEvent;
     use crate::collision::MapCollisionData;
-    use crate::shared_state::{SimInterfaceEffect, SimWindowClass, SkillTargetingRequest};
+    use crate::shared_state::SkillTargetingRequest;
     use crate::sim_thread::{BufferedAction, GameCommand, LobbyCommand};
     use crate::simulation_state::SimulationState;
 
@@ -3012,12 +3012,12 @@ mod sim_state_tests {
     // ── Unknown event in entity section is forwarded ──
 
     #[test]
-    fn map_resurrect_player_sets_shared_flag() {
+    fn map_resurrect_player_emits_event() {
         let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        let _result = state.tick(
+        let result = state.tick(
             vec![],
             vec![NetworkEvent::ResurrectPlayer {
                 entity_id: ragnarok_packets::EntityId(999),
@@ -3025,7 +3025,28 @@ mod sim_state_tests {
             &mut net,
         );
 
-        assert!(state.frame_output.lock().unwrap().player_resurrected);
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::PlayerResurrected)));
+    }
+
+    #[test]
+    fn map_friend_request_emits_event() {
+        let mut net = new_mock_map();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let result = state.tick(
+            vec![],
+            vec![NetworkEvent::FriendRequest {
+                requestee: ragnarok_packets::Friend {
+                    account_id: ragnarok_packets::AccountId(100),
+                    character_id: ragnarok_packets::CharacterId(200),
+                    name: "TestFriend".to_string(),
+                },
+            }],
+            &mut net,
+        );
+
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::FriendRequestReceived { .. })));
     }
 
     // ── ChatMessage updates shared state and is forwarded ──
@@ -5542,15 +5563,13 @@ mod sim_state_tests {
 
         // No immediate cast — needs a target first.
         assert!(net.packets.is_empty());
-        let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
-        assert!(matches!(
-            targeting,
-            Some(SkillTargetingRequest::Entity {
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingRequested {
+            request: SkillTargetingRequest::Entity {
                 skill_id: ragnarok_packets::SkillId(200),
                 skill_level: ragnarok_packets::SkillLevel(5),
                 fallback_self_cast: false,
-            })
-        ));
+            }
+        })));
     }
 
     #[test]
@@ -5572,15 +5591,13 @@ mod sim_state_tests {
         );
 
         assert!(net.packets.is_empty());
-        let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
-        assert!(matches!(
-            targeting,
-            Some(SkillTargetingRequest::Entity {
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingRequested {
+            request: SkillTargetingRequest::Entity {
                 skill_id: ragnarok_packets::SkillId(300),
                 skill_level: ragnarok_packets::SkillLevel(2),
                 fallback_self_cast: true,
-            })
-        ));
+            }
+        })));
     }
 
     #[test]
@@ -5602,14 +5619,12 @@ mod sim_state_tests {
         );
 
         assert!(net.packets.is_empty());
-        let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
-        assert!(matches!(
-            targeting,
-            Some(SkillTargetingRequest::Ground {
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingRequested {
+            request: SkillTargetingRequest::Ground {
                 skill_id: ragnarok_packets::SkillId(400),
                 skill_level: ragnarok_packets::SkillLevel(1),
-            })
-        ));
+            }
+        })));
     }
 
     #[test]
@@ -5631,17 +5646,44 @@ mod sim_state_tests {
         );
 
         assert!(net.packets.is_empty());
-        let targeting = state.frame_output.lock().unwrap().pending_skill_targeting.take();
-        assert!(matches!(
-            targeting,
-            Some(SkillTargetingRequest::Ground {
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingRequested {
+            request: SkillTargetingRequest::Ground {
                 skill_id: ragnarok_packets::SkillId(500),
                 skill_level: ragnarok_packets::SkillLevel(3),
-            })
-        ));
+            }
+        })));
     }
 
     // ── Skill target resolution (second phase of targeting) ──
+
+    #[test]
+    fn resolve_skill_target_emits_resolved_event() {
+        let mut net = new_mock_map();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Set up a targeting skill.
+        bind_skill_to_hotbar(&state, 0, 200, 5);
+        add_skill_to_tree(&state, 200, 5, ragnarok_packets::SkillType::Attack);
+        state.tick(
+            vec![GameCommand::ActivateHotbarSlot { slot: ragnarok_packets::HotbarSlot(0) }],
+            vec![],
+            &mut net,
+        );
+
+        // Now resolve the target.
+        let result = state.tick(
+            vec![GameCommand::ResolveSkillTarget {
+                target_entity: Some(EntityId(99)),
+                target_position: None,
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingResolved)));
+    }
 
     #[test]
     fn resolve_entity_target_sends_cast_skill() {
@@ -5672,8 +5714,8 @@ mod sim_state_tests {
             skill_level: ragnarok_packets::SkillLevel(5),
             target_id: EntityId(42),
         })));
-        // frame_output must also be cleared.
-        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
+        // Targeting resolved event emitted.
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingResolved)));
     }
 
     #[test]
@@ -5702,7 +5744,7 @@ mod sim_state_tests {
             skill_level: ragnarok_packets::SkillLevel(1),
             target_position: TilePosition { x: 3, y: 2 },
         })));
-        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingResolved)));
     }
 
     #[test]
@@ -5733,7 +5775,7 @@ mod sim_state_tests {
             skill_level: ragnarok_packets::SkillLevel(2),
             target_id: EntityId(1),
         })));
-        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingResolved)));
     }
 
     // ── End-to-end: hotbar activation full round-trip ──
@@ -5776,11 +5818,11 @@ mod sim_state_tests {
             skill_level: ragnarok_packets::SkillLevel(5),
             target_id: EntityId(42),
         })));
-        // Targeting request should be consumed on both sim state and frame output.
+        // Targeting request should be consumed.
         assert!(state.pending_skill_targeting.is_none());
         assert!(
-            state.frame_output.lock().unwrap().pending_skill_targeting.is_none(),
-            "frame_output.pending_skill_targeting must be cleared so main thread stops showing targeting cursor"
+            result2.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingResolved)),
+            "SkillTargetingResolved must be emitted so main thread stops showing targeting cursor"
         );
     }
 
@@ -5800,7 +5842,7 @@ mod sim_state_tests {
         });
 
         // Click on another entity — should cast on them, not self.
-        let _result = state.tick(
+        let result = state.tick(
             vec![GameCommand::ResolveSkillTarget {
                 target_entity: Some(EntityId(99)),
                 target_position: None,
@@ -5814,7 +5856,7 @@ mod sim_state_tests {
             skill_level: ragnarok_packets::SkillLevel(2),
             target_id: EntityId(99),
         })));
-        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingResolved)));
     }
 
     #[test]
@@ -5831,7 +5873,7 @@ mod sim_state_tests {
         });
 
         // Click ground with attack skill (no fallback) — no valid target.
-        let _result = state.tick(
+        let result = state.tick(
             vec![GameCommand::ResolveSkillTarget {
                 target_entity: None,
                 target_position: Some(TilePosition { x: 3, y: 2 }),
@@ -5844,7 +5886,7 @@ mod sim_state_tests {
         assert!(net.packets.is_empty());
         // Targeting consumed anyway.
         assert!(state.pending_skill_targeting.is_none());
-        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::SkillTargetingResolved)));
     }
 
     // ── Full round-trips for all targeting modes ──
@@ -5885,7 +5927,6 @@ mod sim_state_tests {
             target_id: EntityId(50),
         })));
         assert!(state.pending_skill_targeting.is_none());
-        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
     }
 
     #[test]
@@ -5923,7 +5964,6 @@ mod sim_state_tests {
             target_id: EntityId(1),
         })));
         assert!(state.pending_skill_targeting.is_none());
-        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
     }
 
     #[test]
@@ -5962,7 +6002,6 @@ mod sim_state_tests {
             target_position: TilePosition { x: 4, y: 3 },
         })));
         assert!(state.pending_skill_targeting.is_none());
-        assert!(state.frame_output.lock().unwrap().pending_skill_targeting.is_none());
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -6530,9 +6569,9 @@ mod sim_state_tests {
     }
 
     // ══════════════════════════════════════════════════════════════
-    // Phase 2: Shop/dialog → sim thread produces interface effects
+    // Phase 2: Shop/dialog → sim thread produces domain events
     //
-    // The sim thread emits SimInterfaceEffect variants so the main
+    // The sim thread emits SimEvent domain events so the main
     // thread doesn't need to interpret SharedShopState/SharedDialogState
     // to decide which windows to open/close.
     // ══════════════════════════════════════════════════════════════
@@ -6555,21 +6594,8 @@ mod sim_state_tests {
 
         // Sim thread sends CloseShop to server.
         assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CloseShop)));
-        // Sim thread emits interface effects to close buy windows.
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::Buy)))
-        );
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::BuyCart)))
-        );
-        drop(frame);
+        // Sim thread emits domain event for buying completed.
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::ShopBuyingCompleted)));
         // Shop state reset to Closed.
         let shared = state.shared_state.read().unwrap();
         assert!(matches!(shared.shop.read(), crate::shared_state::SharedShopState::Closed));
@@ -6591,14 +6617,8 @@ mod sim_state_tests {
 
         // No CloseShop — shop stays open on error.
         assert!(!net.packets.iter().any(|c| matches!(c, MapServerPacket::CloseShop)));
-        // Error communicated via interface effect.
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::ShowError(_)))
-        );
+        // Error communicated via domain event.
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::ErrorOccurred { .. })));
     }
 
     #[test]
@@ -6616,20 +6636,8 @@ mod sim_state_tests {
         );
 
         assert!(net.packets.iter().any(|c| matches!(c, MapServerPacket::CloseShop)));
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::Sell)))
-        );
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::SellCart)))
-        );
-        drop(frame);
+        // Sim thread emits domain event for selling completed.
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::ShopSellingCompleted)));
         // Shop state reset to Closed.
         let shared = state.shared_state.read().unwrap();
         assert!(matches!(shared.shop.read(), crate::shared_state::SharedShopState::Closed));
@@ -6650,13 +6658,8 @@ mod sim_state_tests {
         );
 
         assert!(!net.packets.iter().any(|c| matches!(c, MapServerPacket::CloseShop)));
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::ShowError(_)))
-        );
+        // Error communicated via domain event.
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::ErrorOccurred { .. })));
     }
 
     // ── Shop: AskBuyOrSell → sim emits open effect ──
@@ -6675,13 +6678,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::OpenBuyOrSellWindow(ragnarok_packets::ShopId(42))))
-        );
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::ShopBuyOrSellOffered { shop_id: ragnarok_packets::ShopId(42) })));
     }
 
     // ── Shop: Buying/Selling → sim emits close dialog + open shop windows ──
@@ -6694,25 +6691,8 @@ mod sim_state_tests {
 
         let result = state.tick(vec![], vec![NetworkEvent::OpenShop { items: vec![] }], &mut net);
 
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::Dialog)))
-        );
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::OpenBuyWindow))
-        );
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::OpenBuyCartWindow))
-        );
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::DialogDismissed)));
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::ShopBuyingStarted)));
         // Items still go through shared state for main thread metadata loading.
         let shared = state.shared_state.read().unwrap();
         assert!(matches!(shared.shop.read(), crate::shared_state::SharedShopState::Buying { .. }));
@@ -6726,36 +6706,19 @@ mod sim_state_tests {
 
         let result = state.tick(vec![], vec![NetworkEvent::SellItemList { items: vec![] }], &mut net);
 
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::CloseWindowClass(SimWindowClass::Dialog)))
-        );
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::OpenSellWindow))
-        );
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::OpenSellCartWindow))
-        );
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::DialogDismissed)));
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::ShopSellingStarted)));
     }
 
     // ── Dialog: sim emits open effect on each update ──
 
     #[test]
-    fn dialog_open_emits_interface_effect() {
+    fn dialog_open_emits_dialog_updated() {
         let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        state.tick(
+        let result = state.tick(
             vec![],
             vec![NetworkEvent::OpenDialog {
                 text: "Hello!".to_string(),
@@ -6764,56 +6727,38 @@ mod sim_state_tests {
             &mut net,
         );
 
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::OpenDialogWindow))
-        );
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::DialogUpdated)));
     }
 
     #[test]
-    fn dialog_add_next_button_emits_interface_effect() {
+    fn dialog_add_next_button_emits_dialog_updated() {
         let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        state.tick(vec![], vec![NetworkEvent::AddNextButton { npc_id: EntityId(42) }], &mut net);
+        let result = state.tick(vec![], vec![NetworkEvent::AddNextButton { npc_id: EntityId(42) }], &mut net);
 
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::OpenDialogWindow))
-        );
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::DialogUpdated)));
     }
 
     #[test]
-    fn dialog_add_close_button_emits_interface_effect() {
+    fn dialog_add_close_button_emits_dialog_updated() {
         let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        state.tick(vec![], vec![NetworkEvent::AddCloseButton { npc_id: EntityId(42) }], &mut net);
+        let result = state.tick(vec![], vec![NetworkEvent::AddCloseButton { npc_id: EntityId(42) }], &mut net);
 
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::OpenDialogWindow))
-        );
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::DialogUpdated)));
     }
 
     #[test]
-    fn dialog_add_choice_buttons_emits_interface_effect() {
+    fn dialog_add_choice_buttons_emits_dialog_updated() {
         let mut net = new_mock_map();
         let mut state = SimulationState::default();
         state.collision_data = Some(test_collision_5x5());
 
-        state.tick(
+        let result = state.tick(
             vec![],
             vec![NetworkEvent::AddChoiceButtons {
                 choices: vec!["Yes".to_string(), "No".to_string()],
@@ -6822,13 +6767,7 @@ mod sim_state_tests {
             &mut net,
         );
 
-        let frame = state.frame_output.lock().unwrap();
-        assert!(
-            frame
-                .interface_effects
-                .iter()
-                .any(|e| matches!(e, SimInterfaceEffect::OpenDialogWindow))
-        );
+        assert!(result.sim_events.iter().any(|e| matches!(e, SimEvent::DialogUpdated)));
     }
 
     // ── Shop: Closed is a no-op ──
@@ -6846,10 +6785,9 @@ mod sim_state_tests {
         }
 
         // Tick with no events — no effects should be produced.
-        state.tick(vec![], vec![], &mut net);
+        let result = state.tick(vec![], vec![], &mut net);
 
-        let frame = state.frame_output.lock().unwrap();
-        assert!(frame.interface_effects.is_empty());
+        assert!(result.sim_events.is_empty());
         assert!(net.packets.is_empty());
     }
 

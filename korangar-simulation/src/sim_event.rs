@@ -1,6 +1,8 @@
-use ragnarok_packets::{EntityId, ItemId, QuestEffectPacket, TilePosition, UnitId};
+use ragnarok_packets::Friend;
+use ragnarok_packets::{EntityId, ItemId, QuestEffectPacket, ShopId, TilePosition, UnitId};
 
 use crate::entity_state::DisappearanceState;
+use crate::shared_state::SkillTargetingRequest;
 
 /// Transient visual events produced by the simulation thread.
 ///
@@ -66,4 +68,35 @@ pub enum SimEvent {
         quantity: u16,
         is_identified: bool,
     },
+
+    // ── Domain events ────────────────────────────────────────
+
+    /// Dialog state was updated (new text, next/close button, choices).
+    DialogUpdated,
+    /// Dialog was dismissed (typically before opening a shop).
+    DialogDismissed,
+
+    /// NPC offers buy or sell choice.
+    ShopBuyOrSellOffered { shop_id: ShopId },
+    /// Shop buying mode started (items available for purchase).
+    ShopBuyingStarted,
+    /// Shop selling mode started (player's items shown for sale).
+    ShopSellingStarted,
+    /// Buying transaction completed successfully.
+    ShopBuyingCompleted,
+    /// Selling transaction completed successfully.
+    ShopSellingCompleted,
+
+    /// An error occurred (failed transaction, server error, etc.).
+    ErrorOccurred { message: String },
+
+    /// Player was resurrected by the server.
+    PlayerResurrected,
+    /// Another player sent a friend request.
+    FriendRequestReceived { friend: Friend },
+
+    /// Sim thread requests the player to pick a skill target.
+    SkillTargetingRequested { request: SkillTargetingRequest },
+    /// Skill target was resolved (player clicked or skill was cast).
+    SkillTargetingResolved,
 }

@@ -167,6 +167,61 @@ impl Client {
             SimEvent::RemoveSkillUnit { entity_id } => {
                 self.effect_holder.remove_unit(entity_id);
             }
+
+            // ── Domain events ────────────────────────────────────
+            SimEvent::DialogUpdated => {
+                self.interface_effects.push(InterfaceEffect::OpenDialogWindow);
+            }
+            SimEvent::DialogDismissed => {
+                self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Dialog));
+            }
+            SimEvent::ShopBuyOrSellOffered { shop_id } => {
+                self.interface_effects.push(InterfaceEffect::OpenBuyOrSellWindow(shop_id));
+            }
+            SimEvent::ShopBuyingStarted => {
+                self.interface_effects.push(InterfaceEffect::OpenBuyWindow);
+                self.interface_effects.push(InterfaceEffect::OpenBuyCartWindow);
+            }
+            SimEvent::ShopSellingStarted => {
+                self.interface_effects.push(InterfaceEffect::OpenSellWindow);
+                self.interface_effects.push(InterfaceEffect::OpenSellCartWindow);
+            }
+            SimEvent::ShopBuyingCompleted => {
+                self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Buy));
+                self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::BuyCart));
+            }
+            SimEvent::ShopSellingCompleted => {
+                self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Sell));
+                self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::SellCart));
+            }
+            SimEvent::ErrorOccurred { message } => {
+                self.interface_effects.push(InterfaceEffect::ShowError(message));
+            }
+            SimEvent::PlayerResurrected => {
+                self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Respawn));
+            }
+            SimEvent::FriendRequestReceived { friend } => {
+                self.interface_effects.push(InterfaceEffect::OpenFriendRequestWindow(friend));
+            }
+            SimEvent::SkillTargetingRequested { request } => {
+                use korangar_simulation::SkillTargetingRequest;
+                self.client_state.follow_mut(client_state()).buffered_action = Some(match request {
+                    SkillTargetingRequest::Entity {
+                        skill_id,
+                        skill_level,
+                        fallback_self_cast,
+                    } => BufferedAction::SkillTargetEntity {
+                        skill_id,
+                        skill_level,
+                        fallback_self_cast,
+                    },
+                    SkillTargetingRequest::Ground { skill_id, skill_level } => BufferedAction::SkillTargetGround { skill_id, skill_level },
+                });
+            }
+            SimEvent::SkillTargetingResolved => {
+                self.client_state.follow_mut(client_state()).buffered_action = None;
+            }
+
             SimEvent::EntityJobChanged { entity_id, job_id } => {
                 let client = self.client_state.follow_mut(client_state());
                 if let Some(entity) = client.entities.iter_mut().find(|e| e.get_entity_id() == entity_id) {

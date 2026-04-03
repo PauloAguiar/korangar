@@ -274,10 +274,6 @@ pub(crate) struct SharedStateSnapshot {
     pub(crate) ground_items_generation: u64,
     pub(crate) client_tick_sync: Option<(ClientTick, std::time::Instant)>,
     pub(crate) pending_map_change: Option<korangar_simulation::PendingMapChange>,
-    pub(crate) player_resurrected: bool,
-    pub(crate) pending_friend_request: Option<korangar_simulation::Friend>,
-    pub(crate) pending_skill_targeting: Option<korangar_simulation::SkillTargetingRequest>,
-    pub(crate) interface_effects: Vec<korangar_simulation::SimInterfaceEffect>,
 }
 
 struct Client {

@@ -346,11 +346,7 @@ impl SimulationState {
                 dialog.has_next_button = false;
                 dialog.has_close_button = false;
                 dialog.choices.clear();
-                self.frame_output
-                    .lock()
-                    .unwrap()
-                    .interface_effects
-                    .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
+                sim_events.push(SimEvent::DialogUpdated);
                 return;
             }
             NetworkEvent::AddNextButton { npc_id } => {
@@ -358,11 +354,7 @@ impl SimulationState {
                 let dialog = state.dialog.write();
                 dialog.npc_id = Some(npc_id);
                 dialog.has_next_button = true;
-                self.frame_output
-                    .lock()
-                    .unwrap()
-                    .interface_effects
-                    .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
+                sim_events.push(SimEvent::DialogUpdated);
                 return;
             }
             NetworkEvent::AddCloseButton { npc_id } => {
@@ -370,11 +362,7 @@ impl SimulationState {
                 let dialog = state.dialog.write();
                 dialog.npc_id = Some(npc_id);
                 dialog.has_close_button = true;
-                self.frame_output
-                    .lock()
-                    .unwrap()
-                    .interface_effects
-                    .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
+                sim_events.push(SimEvent::DialogUpdated);
                 return;
             }
             NetworkEvent::AddChoiceButtons { choices, npc_id } => {
@@ -382,36 +370,20 @@ impl SimulationState {
                 let dialog = state.dialog.write();
                 dialog.npc_id = Some(npc_id);
                 dialog.choices = choices;
-                self.frame_output
-                    .lock()
-                    .unwrap()
-                    .interface_effects
-                    .push(crate::shared_state::SimInterfaceEffect::OpenDialogWindow);
+                sim_events.push(SimEvent::DialogUpdated);
                 return;
             }
             NetworkEvent::OpenShop { items } => {
                 let mut state = self.shared_state.write().unwrap();
                 state.shop.replace(crate::shared_state::SharedShopState::Buying { items });
-                let mut frame = self.frame_output.lock().unwrap();
-                frame
-                    .interface_effects
-                    .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                        crate::shared_state::SimWindowClass::Dialog,
-                    ));
-                frame.interface_effects.push(crate::shared_state::SimInterfaceEffect::OpenBuyWindow);
-                frame
-                    .interface_effects
-                    .push(crate::shared_state::SimInterfaceEffect::OpenBuyCartWindow);
+                sim_events.push(SimEvent::DialogDismissed);
+                sim_events.push(SimEvent::ShopBuyingStarted);
                 return;
             }
             NetworkEvent::AskBuyOrSell { shop_id } => {
                 let mut state = self.shared_state.write().unwrap();
                 state.shop.replace(crate::shared_state::SharedShopState::AskBuyOrSell { shop_id });
-                self.frame_output
-                    .lock()
-                    .unwrap()
-                    .interface_effects
-                    .push(crate::shared_state::SimInterfaceEffect::OpenBuyOrSellWindow(shop_id));
+                sim_events.push(SimEvent::ShopBuyOrSellOffered { shop_id });
                 return;
             }
             NetworkEvent::BuyingCompleted { result } => {
@@ -421,26 +393,12 @@ impl SimulationState {
                         let mut state = self.shared_state.write().unwrap();
                         state.shop.replace(crate::shared_state::SharedShopState::Closed);
                         net.send(MapServerPacket::CloseShop);
-                        let mut frame = self.frame_output.lock().unwrap();
-                        frame
-                            .interface_effects
-                            .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                                crate::shared_state::SimWindowClass::Buy,
-                            ));
-                        frame
-                            .interface_effects
-                            .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                                crate::shared_state::SimWindowClass::BuyCart,
-                            ));
+                        sim_events.push(SimEvent::ShopBuyingCompleted);
                     }
                     BuyShopItemsResult::Error => {
-                        self.frame_output
-                            .lock()
-                            .unwrap()
-                            .interface_effects
-                            .push(crate::shared_state::SimInterfaceEffect::ShowError(
-                                "Failed to buy items".to_owned(),
-                            ));
+                        sim_events.push(SimEvent::ErrorOccurred {
+                            message: "Failed to buy items".to_owned(),
+                        });
                     }
                 }
                 return;
@@ -448,18 +406,8 @@ impl SimulationState {
             NetworkEvent::SellItemList { items } => {
                 let mut state = self.shared_state.write().unwrap();
                 state.shop.replace(crate::shared_state::SharedShopState::Selling { items });
-                let mut frame = self.frame_output.lock().unwrap();
-                frame
-                    .interface_effects
-                    .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                        crate::shared_state::SimWindowClass::Dialog,
-                    ));
-                frame
-                    .interface_effects
-                    .push(crate::shared_state::SimInterfaceEffect::OpenSellWindow);
-                frame
-                    .interface_effects
-                    .push(crate::shared_state::SimInterfaceEffect::OpenSellCartWindow);
+                sim_events.push(SimEvent::DialogDismissed);
+                sim_events.push(SimEvent::ShopSellingStarted);
                 return;
             }
             NetworkEvent::SellingCompleted { result } => {
@@ -469,26 +417,12 @@ impl SimulationState {
                         let mut state = self.shared_state.write().unwrap();
                         state.shop.replace(crate::shared_state::SharedShopState::Closed);
                         net.send(MapServerPacket::CloseShop);
-                        let mut frame = self.frame_output.lock().unwrap();
-                        frame
-                            .interface_effects
-                            .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                                crate::shared_state::SimWindowClass::Sell,
-                            ));
-                        frame
-                            .interface_effects
-                            .push(crate::shared_state::SimInterfaceEffect::CloseWindowClass(
-                                crate::shared_state::SimWindowClass::SellCart,
-                            ));
+                        sim_events.push(SimEvent::ShopSellingCompleted);
                     }
                     SellItemsResult::Error => {
-                        self.frame_output
-                            .lock()
-                            .unwrap()
-                            .interface_effects
-                            .push(crate::shared_state::SimInterfaceEffect::ShowError(
-                                "Failed to sell items".to_owned(),
-                            ));
+                        sim_events.push(SimEvent::ErrorOccurred {
+                            message: "Failed to sell items".to_owned(),
+                        });
                     }
                 }
                 return;
@@ -502,7 +436,7 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::FriendRequest { requestee } => {
-                self.frame_output.lock().unwrap().pending_friend_request = Some(requestee);
+                sim_events.push(SimEvent::FriendRequestReceived { friend: requestee });
                 return;
             }
             NetworkEvent::ItemObtained {
@@ -679,7 +613,7 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::ResurrectPlayer { entity_id: _ } => {
-                self.frame_output.lock().unwrap().player_resurrected = true;
+                sim_events.push(SimEvent::PlayerResurrected);
                 return;
             }
             _ => {}

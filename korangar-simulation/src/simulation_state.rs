@@ -91,6 +91,7 @@ impl SimulationState {
         &mut self,
         commands: impl Iterator<Item = crate::sim_thread::GameCommand>,
         net: &mut impl MapConnectionSender,
+        sim_events: &mut Vec<SimEvent>,
     ) {
         use crate::sim_thread::GameCommand;
 
@@ -185,13 +186,13 @@ impl SimulationState {
                     }
                 }
                 GameCommand::ActivateHotbarSlot { slot } => {
-                    self.process_hotbar_activation(slot, net);
+                    self.process_hotbar_activation(slot, net, sim_events);
                 }
                 GameCommand::ResolveSkillTarget {
                     target_entity,
                     target_position,
                 } => {
-                    self.process_skill_target_resolution(target_entity, target_position, net);
+                    self.process_skill_target_resolution(target_entity, target_position, net, sim_events);
                 }
                 GameCommand::UseItem(index) => {
                     let account_id = ragnarok_packets::AccountId(self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0));
@@ -209,7 +210,7 @@ impl SimulationState {
     /// state, determines the action (cast skill, request targeting, or use
     /// item), and either sends a network command or writes a targeting
     /// request.
-    fn process_hotbar_activation(&mut self, slot: ragnarok_packets::HotbarSlot, net: &mut impl MapConnectionSender) {
+    fn process_hotbar_activation(&mut self, slot: ragnarok_packets::HotbarSlot, net: &mut impl MapConnectionSender, sim_events: &mut Vec<SimEvent>) {
         let shared = self.shared_state.read().unwrap();
         let hotkey = shared.hotbar_slots.read().get(slot.0 as usize);
 
@@ -257,7 +258,7 @@ impl SimulationState {
                             fallback_self_cast: false,
                         };
                         self.pending_skill_targeting = Some(request.clone());
-                        self.frame_output.lock().unwrap().pending_skill_targeting = Some(request);
+                        sim_events.push(SimEvent::SkillTargetingRequested { request });
                     }
                     ragnarok_packets::SkillType::Support => {
                         drop(shared);
@@ -267,13 +268,13 @@ impl SimulationState {
                             fallback_self_cast: true,
                         };
                         self.pending_skill_targeting = Some(request.clone());
-                        self.frame_output.lock().unwrap().pending_skill_targeting = Some(request);
+                        sim_events.push(SimEvent::SkillTargetingRequested { request });
                     }
                     ragnarok_packets::SkillType::Ground | ragnarok_packets::SkillType::Trap => {
                         drop(shared);
                         let request = crate::shared_state::SkillTargetingRequest::Ground { skill_id, skill_level };
                         self.pending_skill_targeting = Some(request.clone());
-                        self.frame_output.lock().unwrap().pending_skill_targeting = Some(request);
+                        sim_events.push(SimEvent::SkillTargetingRequested { request });
                     }
                 }
             }
@@ -298,12 +299,12 @@ impl SimulationState {
         target_entity: Option<EntityId>,
         target_position: Option<TilePosition>,
         net: &mut impl MapConnectionSender,
+        sim_events: &mut Vec<SimEvent>,
     ) {
         let Some(request) = self.pending_skill_targeting.take() else {
             return;
         };
-        // Clear frame_output so the main thread stops showing the targeting cursor.
-        self.frame_output.lock().unwrap().pending_skill_targeting = None;
+        sim_events.push(SimEvent::SkillTargetingResolved);
 
         match request {
             crate::shared_state::SkillTargetingRequest::Entity {
@@ -434,8 +435,10 @@ impl SimulationState {
         network_events: Vec<NetworkEvent>,
         net: &mut impl MapConnectionSender,
     ) -> SimTickResult {
-        self.process_commands(commands.into_iter(), net);
-        let (return_to_lobby, sim_events) = self.process_network_events(network_events, net);
+        let mut sim_events = Vec::new();
+        self.process_commands(commands.into_iter(), net, &mut sim_events);
+        let (return_to_lobby, network_sim_events) = self.process_network_events(network_events, net);
+        sim_events.extend(network_sim_events);
         let entity_states = self.update(net);
 
         let buffered_target = self.buffered_action.as_ref().map(|a| match a {
