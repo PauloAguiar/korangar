@@ -4,6 +4,9 @@ use winit::keyboard::KeyCode;
 
 use super::*;
 
+// Key tests now live in korangar-input. These tests verify the adapter layer.
+const MOUSE_SCROLL_MULTIPLIER: f32 = 30.0;
+
 fn new_input_system() -> InputSystem {
     InputSystem::new()
 }
@@ -12,71 +15,7 @@ fn tick(ms: u32) -> ClientTick {
     ClientTick(ms)
 }
 
-// ── Key state machine ──
-
-#[test]
-fn key_press_release_cycle() {
-    let mut key = Key::default();
-
-    // Initial state.
-    assert!(!key.down());
-    assert!(!key.pressed());
-    assert!(!key.released());
-
-    // Press.
-    key.set_down(true);
-    key.update();
-    assert!(key.down());
-    assert!(key.pressed());
-    assert!(!key.released());
-
-    // Hold.
-    key.update();
-    assert!(key.down());
-    assert!(!key.pressed());
-    assert!(!key.released());
-
-    // Release.
-    key.set_down(false);
-    key.update();
-    assert!(!key.down());
-    assert!(!key.pressed());
-    assert!(key.released());
-
-    // Idle.
-    key.update();
-    assert!(!key.down());
-    assert!(!key.pressed());
-    assert!(!key.released());
-}
-
-#[test]
-fn key_rapid_press_release_between_updates() {
-    let mut key = Key::default();
-
-    // Press AND release before update().
-    key.set_down(true);
-    key.set_down(false);
-    key.update();
-
-    // force_both: both pressed and released.
-    assert!(key.pressed());
-    assert!(key.released());
-    assert!(!key.down());
-}
-
-#[test]
-fn key_reset_clears_state() {
-    let mut key = Key::default();
-
-    key.set_down(true);
-    key.update();
-    assert!(key.down());
-
-    key.reset();
-    assert!(!key.down());
-    assert!(!key.pressed());
-}
+// Key state machine tests live in korangar-input::key::tests.
 
 // ── InputSystem keyboard integration ──
 
@@ -218,7 +157,7 @@ fn scroll_delta_accumulates_and_resets() {
     input.update_mouse_wheel(MouseScrollDelta::LineDelta(0.0, 2.0));
     let report1 = input.update_delta(tick(100));
     assert!(report1.scroll.is_some());
-    assert!((report1.scroll.unwrap() - 2.0 * MOUSE_SCOLL_MULTIPLIER).abs() < 0.01);
+    assert!((report1.scroll.unwrap() - 2.0 * MOUSE_SCROLL_MULTIPLIER).abs() < 0.01);
 
     let report2 = input.update_delta(tick(200));
     assert!(report2.scroll.is_none());

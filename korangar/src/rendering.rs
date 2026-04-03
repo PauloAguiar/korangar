@@ -489,116 +489,127 @@ impl Client {
                         .buffered_action
                         .is_some_and(|ba| ba.is_skill_targeting());
 
-                    let cursor_state = match input_report.mouse_target {
-                        _ if is_rotating_camera => MouseCursorState::RotateCamera,
-                        _ if is_grabbing => MouseCursorState::GrabResource,
-                        _ if is_skill_targeting && !is_interface_hovered => MouseCursorState::TargetSkill,
-                        PickerTarget::Entity(entity_id) if !is_interface_hovered => {
-                            if self
-                                .client_state
-                                .follow(client_state())
-                                .ground_items
-                                .iter()
-                                .any(|item| item.get_entity_id() == entity_id)
-                            {
-                                MouseCursorState::HoverItem
-                            } else {
-                                self.client_state
-                                    .follow(client_state())
-                                    .entities
-                                    .iter()
-                                    .find(|entity| entity.get_entity_id() == entity_id)
-                                    .map(|entity| match entity.get_entity_type() {
-                                        EntityType::Npc => MouseCursorState::Dialog,
-                                        EntityType::Warp => MouseCursorState::Warp,
-                                        EntityType::Monster => MouseCursorState::Attack,
-                                        _ => MouseCursorState::Default,
-                                    })
-                                    .unwrap_or(MouseCursorState::Default)
-                            }
-                        }
-                        _ => MouseCursorState::Default,
-                    };
-                    self.mouse_cursor.set_state(cursor_state, client_tick);
+                    // Convert PickerTarget → ClickTarget with entity info.
+                    let click_target = picker_to_click_target(
+                        &input_report.mouse_target,
+                        &self.client_state.follow(client_state()).ground_items,
+                        &self.client_state.follow(client_state()).entities,
+                    );
 
-                    if let Some(mouse_button) = input_report.mouse_click {
-                        if is_skill_targeting && !is_interface_hovered {
-                            if mouse_button == MouseButton::Left {
+                    // Convert MouseClick → korangar_input::MouseClick for the click context.
+                    let mouse_click = input_report.mouse_click.map(|button| match button {
+                        MouseButton::Left => korangar_input::MouseClick::Left,
+                        MouseButton::Right => korangar_input::MouseClick::Right,
+                        MouseButton::DoubleLeft => korangar_input::MouseClick::DoubleLeft,
+                        MouseButton::DoubleRight => korangar_input::MouseClick::DoubleRight,
+                    });
+
+                    // Build context and resolve all click/cursor/scroll decisions.
+                    let click_ctx = korangar_input::ClickContext {
+                        mouse_click,
+                        mouse_target: click_target,
+                        is_interface_hovered,
+                        is_skill_targeting,
+                        is_rotating_camera,
+                        is_grabbing,
+                        left_mouse_button_down: input_report.left_mouse_button_down,
+                        mouse_button_released: input_report.mouse_button_released,
+                        scroll: input_report.scroll,
+                        last_walking_destination: last_walking_destination.map(|d| (d.x, d.y)),
+                        currently_playing,
+                        #[cfg(feature = "debug")]
+                        use_debug_camera: render_options.use_debug_camera,
+                    };
+
+                    let click_actions = korangar_input::click::resolve_frame_input(&click_ctx);
+
+                    // Apply each decision.
+                    for action in click_actions {
+                        match action {
+                            korangar_input::ClickAction::SetCursor(cursor) => {
+                                let cursor_state = match cursor {
+                                    korangar_input::CursorState::Default => MouseCursorState::Default,
+                                    korangar_input::CursorState::RotateCamera => MouseCursorState::RotateCamera,
+                                    korangar_input::CursorState::GrabResource => MouseCursorState::GrabResource,
+                                    korangar_input::CursorState::TargetSkill => MouseCursorState::TargetSkill,
+                                    korangar_input::CursorState::HoverItem => MouseCursorState::HoverItem,
+                                    korangar_input::CursorState::Dialog => MouseCursorState::Dialog,
+                                    korangar_input::CursorState::Warp => MouseCursorState::Warp,
+                                    korangar_input::CursorState::Attack => MouseCursorState::Attack,
+                                };
+                                self.mouse_cursor.set_state(cursor_state, client_tick);
+                            }
+                            korangar_input::ClickAction::ResolveSkillTarget(_target) => {
                                 self.input_event_buffer.push(InputEvent::Game(GameEvent::ResolveSkillTarget {
                                     mouse_target: input_report.mouse_target,
                                 }));
-                            } else if mouse_button == MouseButton::Right {
+                            }
+                            korangar_input::ClickAction::CancelSkillTarget => {
                                 self.input_event_buffer.push(InputEvent::Game(GameEvent::CancelSkillTarget));
                             }
-                        } else if is_interface_hovered {
-                            interface_frame.click(&self.client_state, mouse_button);
-                        } else {
-                            interface_frame.unfocus();
-
-                            if mouse_button == MouseButton::Left {
-                                match input_report.mouse_target {
-                                    PickerTarget::Nothing => {}
-                                    PickerTarget::Entity(entity_id) => {
-                                        let is_ground_item = self
-                                            .client_state
-                                            .follow(client_state())
-                                            .ground_items
-                                            .iter()
-                                            .any(|item| item.get_entity_id() == entity_id);
-
-                                        if is_ground_item {
-                                            self.input_event_buffer.push(InputEvent::Game(GameEvent::PickUpItem { entity_id }))
-                                        } else {
-                                            self.input_event_buffer
-                                                .push(InputEvent::Game(GameEvent::PlayerInteract { entity_id }))
-                                        }
-                                    }
-                                    PickerTarget::Tile { x, y } => {
-                                        let destination = TilePosition { x, y };
-
-                                        interface_frame.set_mouse_mode(MouseInputMode::Walk { destination });
-
-                                        self.input_event_buffer
-                                            .push(InputEvent::Game(GameEvent::PlayerMove { destination }));
-                                    }
-                                    #[cfg(feature = "debug")]
-                                    PickerTarget::Marker(marker_identifier) => self
-                                        .input_event_buffer
-                                        .push(InputEvent::Ui(UiEvent::OpenMarkerDetails { marker_identifier })),
-                                }
-                            } else if mouse_button == MouseButton::Right && currently_playing {
-                                #[cfg_attr(feature = "debug", korangar_debug::debug_condition(!render_options.use_debug_camera))]
+                            korangar_input::ClickAction::InterfaceClick(click) => {
+                                let button = match click {
+                                    korangar_input::MouseClick::Left => MouseButton::Left,
+                                    korangar_input::MouseClick::Right => MouseButton::Right,
+                                    korangar_input::MouseClick::DoubleLeft => MouseButton::DoubleLeft,
+                                    korangar_input::MouseClick::DoubleRight => MouseButton::DoubleRight,
+                                };
+                                interface_frame.click(&self.client_state, button);
+                            }
+                            korangar_input::ClickAction::InterfaceUnfocus => {
+                                interface_frame.unfocus();
+                            }
+                            korangar_input::ClickAction::InterfaceDrop => {
+                                interface_frame.drop(&self.client_state);
+                            }
+                            korangar_input::ClickAction::InterfaceScroll(delta) => {
+                                interface_frame.scroll(&self.client_state, delta);
+                            }
+                            korangar_input::ClickAction::PickUpItem { entity_id } => {
+                                self.input_event_buffer
+                                    .push(InputEvent::Game(GameEvent::PickUpItem {
+                                        entity_id: korangar_simulation::EntityId(entity_id),
+                                    }));
+                            }
+                            korangar_input::ClickAction::InteractEntity { entity_id } => {
+                                self.input_event_buffer
+                                    .push(InputEvent::Game(GameEvent::PlayerInteract {
+                                        entity_id: korangar_simulation::EntityId(entity_id),
+                                    }));
+                            }
+                            korangar_input::ClickAction::PlayerMove { x, y } => {
+                                self.input_event_buffer
+                                    .push(InputEvent::Game(GameEvent::PlayerMove { destination: TilePosition { x, y } }));
+                            }
+                            korangar_input::ClickAction::SetWalkMode { x, y } => {
+                                interface_frame.set_mouse_mode(MouseInputMode::Walk {
+                                    destination: TilePosition { x, y },
+                                });
+                            }
+                            korangar_input::ClickAction::SetRotateCameraMode => {
                                 interface_frame.set_mouse_mode(MouseInputMode::RotateCamera);
-                            } else if mouse_button == MouseButton::DoubleRight && currently_playing {
-                                #[cfg_attr(feature = "debug", korangar_debug::debug_condition(!render_options.use_debug_camera))]
+                            }
+                            korangar_input::ClickAction::ResetCameraRotation => {
                                 self.input_event_buffer.push(InputEvent::Camera(CameraEvent::ResetRotation));
                             }
+                            korangar_input::ClickAction::CameraZoom(delta) => {
+                                self.input_event_buffer
+                                    .push(InputEvent::Camera(CameraEvent::Zoom { zoom_factor: delta }));
+                            }
                         }
-                    } else if let Some(last_destination) = last_walking_destination
-                        && let PickerTarget::Tile { x, y } = input_report.mouse_target
-                        && input_report.left_mouse_button_down
+                    }
+
+                    // Debug markers are handled separately — they carry complex
+                    // identifiers that don't belong in the platform-agnostic input crate.
+                    #[cfg(feature = "debug")]
+                    if let Some(mouse_button) = input_report.mouse_click
+                        && mouse_button == MouseButton::Left
+                        && !is_interface_hovered
                         && !is_skill_targeting
                     {
-                        let destination = TilePosition { x, y };
-
-                        if last_destination != destination {
-                            interface_frame.set_mouse_mode(MouseInputMode::Walk { destination });
+                        if let PickerTarget::Marker(marker_identifier) = input_report.mouse_target {
                             self.input_event_buffer
-                                .push(InputEvent::Game(GameEvent::PlayerMove { destination }));
-                        }
-                    }
-
-                    if input_report.mouse_button_released {
-                        interface_frame.drop(&self.client_state);
-                    }
-
-                    if let Some(delta) = input_report.scroll {
-                        if is_interface_hovered {
-                            interface_frame.scroll(&self.client_state, delta);
-                        } else {
-                            #[cfg_attr(feature = "debug", korangar_debug::debug_condition(!render_options.use_debug_camera))]
-                            self.input_event_buffer
-                                .push(InputEvent::Camera(CameraEvent::Zoom { zoom_factor: delta }));
+                                .push(InputEvent::Ui(UiEvent::OpenMarkerDetails { marker_identifier }));
                         }
                     }
 
@@ -878,5 +889,42 @@ impl Client {
             #[cfg(feature = "debug")]
             CameraEvent::Decelerate => self.debug_camera.decelerate(),
         }
+    }
+}
+
+/// Convert a [`PickerTarget`] (GPU picker result) to a [`korangar_input::ClickTarget`]
+/// by resolving entity types from game state.
+fn picker_to_click_target(
+    target: &PickerTarget,
+    ground_items: &[GroundItem],
+    entities: &[Entity],
+) -> korangar_input::ClickTarget {
+    match *target {
+        PickerTarget::Nothing => korangar_input::ClickTarget::Nothing,
+        PickerTarget::Tile { x, y } => korangar_input::ClickTarget::Tile { x, y },
+        PickerTarget::Entity(entity_id) => {
+            let is_ground_item = ground_items.iter().any(|item| item.get_entity_id() == entity_id);
+            let kind = if is_ground_item {
+                korangar_input::ClickEntityKind::GroundItem
+            } else {
+                entities
+                    .iter()
+                    .find(|e| e.get_entity_id() == entity_id)
+                    .map(|e| match e.get_entity_type() {
+                        EntityType::Npc => korangar_input::ClickEntityKind::Npc,
+                        EntityType::Warp => korangar_input::ClickEntityKind::Warp,
+                        EntityType::Monster => korangar_input::ClickEntityKind::Monster,
+                        EntityType::Player => korangar_input::ClickEntityKind::Player,
+                        _ => korangar_input::ClickEntityKind::Unknown,
+                    })
+                    .unwrap_or(korangar_input::ClickEntityKind::Unknown)
+            };
+            korangar_input::ClickTarget::Entity(korangar_input::ClickEntity {
+                entity_id: entity_id.0,
+                kind,
+            })
+        }
+        #[cfg(feature = "debug")]
+        PickerTarget::Marker(_) => korangar_input::ClickTarget::Nothing,
     }
 }

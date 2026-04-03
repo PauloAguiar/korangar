@@ -117,7 +117,7 @@ use crate::loaders::*;
 use crate::renderer::{AlignHorizontal, DebugMarkerRenderer};
 use crate::renderer::{EffectRenderer, GameInterfaceRenderer};
 use crate::settings::{
-    GameSettingsPathExt, GraphicsSettings, IN_GAME_THEMES_PATH, KeybindingLookup, KeybindingSettings, LightingMode, MENU_THEMES_PATH,
+    GameSettingsPathExt, GraphicsSettings, IN_GAME_THEMES_PATH, KeybindingLookup, LightingMode, MENU_THEMES_PATH,
     ServiceSettingsPathExt, WORLD_THEMES_PATH,
 };
 use crate::state::SelectedServicePath;
@@ -359,7 +359,7 @@ struct Client {
     pub(crate) active_interface_settings: InterfaceSettings,
     pub(crate) active_graphics_settings: GraphicsSettings,
     #[allow(dead_code)]
-    pub(crate) keybinding_settings: KeybindingSettings,
+    pub(crate) keybinding_settings: crate::settings::PersistentKeybindingSettings,
     pub(crate) keybinding_lookup: KeybindingLookup,
     #[cfg(feature = "debug")]
     pub(crate) raw_hotkeys: Vec<(u16, u16, korangar_simulation::HotkeyState)>,
@@ -723,7 +723,7 @@ impl Client {
         let active_interface_settings = client_state.follow(crate::client_state().interface_settings()).clone();
         let active_audio_settings = client_state.follow(crate::client_state().audio_settings()).clone();
 
-        let keybinding_settings = KeybindingSettings::new();
+        let keybinding_settings = crate::settings::PersistentKeybindingSettings::new();
         let keybinding_lookup = keybinding_settings.build_lookup();
 
         interface.open_window(LoginWindow::new(
