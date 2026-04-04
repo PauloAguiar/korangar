@@ -418,12 +418,13 @@ impl Client {
             delta_time,
         );
 
-        // Take fields needed later in render_frame before passing snapshot to
-        // apply_persistent_state.
+        // For the debug overlay, always read the latest sim entity states
+        // directly from shared state (the snapshot only contains them on
+        // generation changes, which would cause flickering).
         #[cfg(feature = "debug")]
-        let sim_entity_states = snapshot.entity_states.clone();
-        #[cfg(not(feature = "debug"))]
-        let _ = &snapshot.entity_states; // Only used by debug overlay.
+        let sim_entity_states = self.sim_thread.lock_game_state().entity_states.read().clone();
+        #[cfg(feature = "debug")]
+        let sim_performance = snapshot.sim_performance.clone();
         let sim_buffered_target = snapshot.buffered_target.take();
 
         #[cfg(feature = "debug")]
@@ -581,6 +582,8 @@ impl Client {
                 sim_buffered_target,
                 #[cfg(feature = "debug")]
                 sim_entity_states,
+                #[cfg(feature = "debug")]
+                sim_performance,
                 interface_has_focus,
                 scaling,
             },

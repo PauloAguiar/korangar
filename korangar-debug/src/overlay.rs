@@ -954,6 +954,15 @@ impl DebugOverlay {
         self.egui_winit_state.on_window_event(window, event)
     }
 
+    /// Smoothed FPS computed from the rolling frame time history.
+    pub fn smoothed_fps(&self) -> usize {
+        if self.frame_time_history.is_empty() {
+            return 0;
+        }
+        let avg_ms = self.frame_time_history_total / self.frame_time_history.len() as f64;
+        if avg_ms > 0.0 { (1000.0 / avg_ms) as usize } else { 0 }
+    }
+
     /// Set the packet templates for the crafter (built from packet metadata).
     pub fn set_sim_performance(&mut self, data: SimPerformanceData) {
         // Track sim tick duration history for charting.

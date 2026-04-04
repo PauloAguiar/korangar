@@ -345,7 +345,8 @@ fn sim_thread_main<C: PacketCallback>(
     shared_lobby_state: crate::shared_state::SharedLobbyStateHandle,
     frame_output: crate::shared_state::SimFrameOutputHandle,
 ) {
-    let mut orchestrator = SimOrchestrator::new(shared_game_state, shared_lobby_state, frame_output);
+    let shared_game_state_for_metrics = shared_game_state.clone();
+    let mut orchestrator = SimOrchestrator::new(shared_game_state, shared_lobby_state, frame_output.clone());
 
     loop {
         let tick_start = Instant::now();
@@ -357,17 +358,29 @@ fn sim_thread_main<C: PacketCallback>(
         // Drain commands from both channels.
         let lobby_commands: Vec<LobbyCommand> = lobby_receiver.try_iter().collect();
         let game_commands: Vec<GameCommand> = game_receiver.try_iter().collect();
+        let commands_count = (lobby_commands.len() + game_commands.len()) as u16;
 
         // Pump network events from all three connections.
         let mut network_events: Vec<NetworkEvent> = Vec::new();
         login.get_events(&mut network_events);
         character.get_events(&mut network_events);
         map.get_events(&mut network_events);
+        let events_count = network_events.len() as u16;
 
         // Run orchestrator: processes commands, events, updates state.
         orchestrator.pump(lobby_commands, game_commands, network_events, login, character, map);
 
         let elapsed = tick_start.elapsed();
+
+        // Write performance metrics to shared game state (persistent, not drained).
+        {
+            let mut shared = shared_game_state_for_metrics.write().unwrap();
+            shared.sim_performance.tick_duration_us = elapsed.as_micros() as u32;
+            shared.sim_performance.target_tick_duration_us = tick_duration.as_micros() as u32;
+            shared.sim_performance.commands_processed = commands_count;
+            shared.sim_performance.network_events_processed = events_count;
+        }
+
         if elapsed < tick_duration {
             thread::sleep(tick_duration - elapsed);
         }

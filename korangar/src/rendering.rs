@@ -15,7 +15,9 @@ pub(crate) struct FrameContext {
     pub(crate) currently_playing: bool,
     pub(crate) sim_buffered_target: Option<korangar_simulation::EntityId>,
     #[cfg(feature = "debug")]
-    pub(crate) sim_entity_states: Option<Vec<korangar_simulation::SimEntityState>>,
+    pub(crate) sim_entity_states: Vec<korangar_simulation::SimEntityState>,
+    #[cfg(feature = "debug")]
+    pub(crate) sim_performance: korangar_simulation::SimPerformanceMetrics,
     pub(crate) interface_has_focus: bool,
     pub(crate) scaling: Scaling,
 }
@@ -37,6 +39,8 @@ impl Client {
             sim_buffered_target,
             #[cfg(feature = "debug")]
             sim_entity_states,
+            #[cfg(feature = "debug")]
+            sim_performance,
             interface_has_focus,
             scaling,
         } = ctx;
@@ -85,38 +89,95 @@ impl Client {
                 }
             });
 
-            let latest_frame_time_ms = Some(delta_time * 1000.0);
+            // Use the overlay's smoothed FPS (rolling average over history window).
+            let current_fps = overlay.smoothed_fps();
 
-            let current_fps = if delta_time > 0.0 { (1.0 / delta_time) as usize } else { 0 };
-            let _frame_time_ms = (delta_time * 1000.0) as f32;
+            // Get frame time from the profiler (matches what the chart shows)
+            // rather than raw delta_time, and only record when not paused.
+            let (latest_frame_time_ms, current_frame_measurement) = if !Profiler::get_halted() {
+                let num_frames = korangar_debug::profiling::get_number_of_saved_frames(threads::Enum::Main);
+                if num_frames > 0 {
+                    let frame = korangar_debug::profiling::get_frame_by_index(threads::Enum::Main, num_frames - 1);
+                    let ms = frame.root_measurement().total_time_taken().as_secs_f64() * 1000.0;
+                    (Some(ms), Some(frame))
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
 
-            // Refresh cached profiler/audio/cache/loader data for the overlay.
+            // Refresh cached data at a throttled rate (4x/sec).
             overlay.refresh_cached_data(
-                || None, // TODO: AudioInfo
-                || None, // TODO: CacheInfo
-                || Vec::new(), // TODO: LoaderEvents
+                || None, // TODO: AudioInfo (needs AudioEngine::debug_info())
                 || {
-                    use korangar_debug::profiling;
-                    let profiler_variants: &[(threads::Enum, &str)] = &[
-                        (threads::Enum::Main, "Main"),
-                        (threads::Enum::Loader, "Loader"),
-                    ];
-                    profiler_variants
-                        .iter()
-                        .map(|(variant, name)| {
-                            let (frames, longest) = profiling::get_frame_data(*variant);
-                            korangar_debug::overlay::ProfilerFrameData {
-                                thread_name: name,
-                                frames,
-                                longest_frame: longest,
+                    fn fmt_cache(name: &str, s: korangar_container::CacheStatistics) -> korangar_debug::overlay::CacheEntry {
+                        korangar_debug::overlay::CacheEntry {
+                            name: name.to_owned(),
+                            count: s.count,
+                            max_count: s.max_count,
+                            size: format!("{}", s.size),
+                            max_size: format!("{}", s.max_size),
+                        }
+                    }
+                    Some(korangar_debug::overlay::CacheInfo {
+                        caches: vec![
+                            fmt_cache("Texture", self.texture_loader.cache_statistics()),
+                            fmt_cache("Sprite", self.sprite_loader.cache_statistics()),
+                            fmt_cache("Font", self.font_loader.cache_statistics()),
+                            fmt_cache("Sound", self.audio_engine.cache_statistics()),
+                            fmt_cache("Action", self.action_loader.cache_statistics()),
+                            fmt_cache("Animation", self.animation_loader.cache_statistics()),
+                            fmt_cache("Effect", self.effect_loader.cache_statistics()),
+                        ],
+                    })
+                },
+                || {
+                    self.async_loader
+                        .load_events_snapshot()
+                        .into_iter()
+                        .map(|(start_time_secs, duration_ms, category, resource, success, completed)| {
+                            korangar_debug::overlay::LoaderEvent {
+                                start_time_secs,
+                                duration_ms,
+                                category,
+                                resource,
+                                success,
+                                completed,
                             }
                         })
                         .collect()
                 },
+                || {
+                    use korangar_debug::profiling::get_frame_data;
+                    vec![
+                        {
+                            let (frames, longest_frame) = get_frame_data(threads::Enum::Main);
+                            korangar_debug::overlay::ProfilerFrameData { thread_name: "Main", frames, longest_frame }
+                        },
+                        {
+                            let (frames, longest_frame) = get_frame_data(threads::Enum::Loader);
+                            korangar_debug::overlay::ProfilerFrameData { thread_name: "Loader", frames, longest_frame }
+                        },
+                    ]
+                },
             );
 
+            // Feed sim thread performance metrics to the overlay.
+            overlay.set_sim_performance(korangar_debug::overlay::SimPerformanceData {
+                tick_duration_us: sim_performance.tick_duration_us,
+                target_tick_duration_us: sim_performance.target_tick_duration_us,
+                entity_count: sim_performance.entity_count,
+                commands_processed: sim_performance.commands_processed,
+                network_events_processed: sim_performance.network_events_processed,
+                packets_sent: sim_performance.packets_sent,
+                packets_received: sim_performance.packets_received,
+                bytes_sent: sim_performance.bytes_sent,
+                bytes_received: sim_performance.bytes_received,
+            });
+
             // Build player action info from entity + sim state.
-            let sim_states = sim_entity_states.as_deref().unwrap_or(&[]);
+            let sim_states = &sim_entity_states;
             let player_action_info = self.client_state.try_follow(this_entity()).map(|entity| {
                 let common = entity.get_common();
                 let anim = common.animation_state();
@@ -128,8 +189,8 @@ impl Client {
                     animation_action: anim.action_name(),
                     animation_progress: anim.progress(),
                     animation_looping: anim.is_looping(),
-                    sim_idle: sim_state.map_or(false, |s| s.idle),
-                    sim_moving: sim_state.map_or(false, |s| s.movement.is_some()),
+                    sim_idle: sim_state.map_or(true, |s| s.idle),
+                    sim_moving: sim_state.map_or(false, |s| !s.idle),
                     sim_tile: sim_state.map_or((0, 0), |s| (s.tile_position.x, s.tile_position.y)),
                     sim_world_pos: sim_state.map_or((0.0, 0.0, 0.0), |s| (s.position.x, s.position.y, s.position.z)),
                     sim_direction: sim_state.map_or_else(|| "?".to_string(), |s| format!("{:?}", s.direction)),
@@ -167,6 +228,13 @@ impl Client {
                 })
                 .collect();
 
+            // SAFETY: Debug-only mutable access to the map for the overlay editor.
+            // The Arc may have other references (cache), but no one else mutates during rendering.
+            let mut map_mut = self.map.as_mut().map(|arc| unsafe {
+                &mut *(Arc::as_ptr(arc) as *mut Map)
+            });
+            let current_map_name = &self.current_map_name;
+
             Some(overlay.render(
                 self.graphics_engine.device(),
                 &self.queue,
@@ -177,7 +245,7 @@ impl Client {
                 &renderer_info,
                 map_info.as_ref(),
                 latest_frame_time_ms,
-                None, // TODO: wire up frame measurement for click-to-inspect
+                current_frame_measurement,
                 |ui| {
                     // Render options checkboxes.
                     let mut render_options = *self.client_state.follow(client_state().render_options());
@@ -192,11 +260,39 @@ impl Client {
                             &mut self.action_history,
                         );
                     }
+
+                    // Read camera commands set by the render options buttons.
+                    let cmd: Option<String> = ui.ctx().data_mut(|d| d.remove_temp(korangar_debug::overlay::egui::Id::new("camera_cmd")));
+                    if let Some(cmd) = cmd {
+                        match cmd.as_str() {
+                            "reset_to_player" => {
+                                self.debug_camera.set_from_camera(
+                                    self.player_camera.camera_position(),
+                                    self.player_camera.view_direction(),
+                                );
+                            }
+                            "center_on_map" => {
+                                if let Some(map) = self.map.as_ref() {
+                                    let (w, h) = map.map_dimensions();
+                                    self.debug_camera.center_on_map(w as f32, h as f32);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 },
-                |_ctx, _show_map_details| {
-                    // TODO: Map details window requires &mut Map for lighting/water
-                    // editing, but self.map is Arc<Map>. Needs Arc::get_mut or
-                    // interior mutability to enable editing.
+                |ctx, show_map_details| {
+                    if let Some(map) = &mut map_mut {
+                        if let Some((_warp_map, _warp_pos)) = crate::interface::debug_overlay::render_map_details_window(
+                            ctx,
+                            show_map_details,
+                            map,
+                            current_map_name,
+                            &entity_infos,
+                        ) {
+                            // TODO: handle warp request from map viewer
+                        }
+                    }
                 },
             ))
         } else {

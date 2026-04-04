@@ -200,6 +200,9 @@ pub struct SharedGameState {
 
     // ── Status effects ─────────────────────────────────────────
     pub status_effects: Generational<Vec<SharedStatusEffect>>,
+
+    // ── Debug overlay performance metrics ────────────────────
+    pub sim_performance: SimPerformanceMetrics,
 }
 
 impl Default for SharedGameState {
@@ -221,6 +224,7 @@ impl Default for SharedGameState {
             dialog: Generational::default(),
             shop: Generational::default(),
             status_effects: Generational::default(),
+            sim_performance: SimPerformanceMetrics::default(),
         }
     }
 }

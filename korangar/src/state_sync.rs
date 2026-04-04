@@ -31,6 +31,8 @@ pub(crate) struct SharedStateSnapshot {
     pub(crate) ground_items_generation: u64,
     pub(crate) client_tick_sync: Option<(ClientTick, std::time::Instant)>,
     pub(crate) pending_map_change: Option<korangar_simulation::PendingMapChange>,
+    #[cfg(feature = "debug")]
+    pub(crate) sim_performance: korangar_simulation::SimPerformanceMetrics,
 }
 
 /// Tracks the last-seen generation counters for shared state polling.
@@ -147,6 +149,8 @@ impl Client {
         } else {
             None
         };
+        #[cfg(feature = "debug")]
+        let sim_performance = sim_state.sim_performance.clone();
         drop(sim_state);
 
         // Drain one-shot frame output from the separate Mutex.
@@ -181,6 +185,8 @@ impl Client {
             ground_items_generation,
             client_tick_sync: frame.client_tick_sync,
             pending_map_change: frame.pending_map_change,
+            #[cfg(feature = "debug")]
+            sim_performance,
         }
     }
 

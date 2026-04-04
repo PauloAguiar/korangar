@@ -58,7 +58,7 @@ impl ActionHistory {
             self.last_animation = info.animation_action.to_string();
         }
 
-        let sim_status = if info.sim_moving { "Moving" } else if info.sim_idle { "Idle" } else { "?" };
+        let sim_status = if info.sim_moving { "Moving" } else { "Idle" };
         if sim_status != self.last_sim_status {
             self.entries.push((now, format!("Sim:  {} → {}", self.last_sim_status, sim_status)));
             self.last_sim_status = sim_status.to_string();
@@ -1173,13 +1173,7 @@ pub fn render_player_actions_panel(ui: &mut egui::Ui, info: &PlayerActionInfo, h
             egui::CollapsingHeader::new("Simulation")
                 .default_open(true)
                 .show(ui, |ui| {
-                    let status = if info.sim_moving {
-                        "Moving"
-                    } else if info.sim_idle {
-                        "Idle"
-                    } else {
-                        "Unknown"
-                    };
+                    let status = if info.sim_moving { "Moving" } else { "Idle" };
                     ui.label(format!("Status:   {}", status));
                     render_change_hints(ui, history, "Sim:");
                     ui.label(format!("Tile:     ({}, {})", info.sim_tile.0, info.sim_tile.1));

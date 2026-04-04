@@ -62,6 +62,7 @@ impl GameSimSystem {
             shared.ready = result.ready;
             shared.tick = self.state.current_tick.0;
             shared.buffered_target = result.buffered_target;
+            shared.sim_performance.entity_count = self.state.entities.len() as u16;
         }
         // Write one-shot fields to frame output (drained by main each frame).
         {
