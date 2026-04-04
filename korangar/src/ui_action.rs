@@ -173,11 +173,23 @@ impl Client {
                     overlay.toggle_visibility();
                 } else if let Some(window) = self.window.as_ref() {
                     if let Some(surface_format) = self.graphics_engine.get_surface_format() {
-                        self.debug_overlay = Some(korangar_debug::overlay::DebugOverlay::new(
-                            self.graphics_engine.device(),
-                            surface_format,
-                            window,
-                        ));
+                        let mut overlay = if let Some(receiver) = self.packet_receiver.take() {
+                            korangar_debug::overlay::DebugOverlay::with_packet_receiver(
+                                self.graphics_engine.device(),
+                                surface_format,
+                                window,
+                                receiver,
+                            )
+                        } else {
+                            korangar_debug::overlay::DebugOverlay::new(
+                                self.graphics_engine.device(),
+                                surface_format,
+                                window,
+                            )
+                        };
+                        overlay.set_keybindings(Self::build_keybinding_display_entries(&self.keybinding_settings));
+                        overlay.set_packet_templates(Self::build_packet_templates());
+                        self.debug_overlay = Some(overlay);
                     }
                 }
             }

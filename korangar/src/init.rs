@@ -256,7 +256,9 @@ impl Client {
 
         time_phase!("initialize simulation", {
             #[cfg(feature = "debug")]
-            let (packet_history, packet_history_callback) = PacketHistory::new();
+            let (egui_packet_sender, egui_packet_receiver) = std::sync::mpsc::channel();
+            #[cfg(feature = "debug")]
+            let (packet_history, packet_history_callback) = PacketHistory::new(egui_packet_sender);
 
             let shared_game_state = korangar_simulation::new_shared_game_state();
             let shared_lobby_state = korangar_simulation::new_shared_lobby_state();
@@ -448,6 +450,8 @@ impl Client {
             action_history: crate::interface::debug_overlay::ActionHistory::new(),
             #[cfg(feature = "debug")]
             perf_rate_tracker: crate::interface::debug_overlay::PerformanceRateTracker::new(),
+            #[cfg(feature = "debug")]
+            packet_receiver: Some(egui_packet_receiver),
         })
     }
 }

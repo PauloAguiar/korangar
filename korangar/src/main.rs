@@ -357,6 +357,8 @@ struct Client {
     pub(crate) action_history: crate::interface::debug_overlay::ActionHistory,
     #[cfg(feature = "debug")]
     pub(crate) perf_rate_tracker: crate::interface::debug_overlay::PerformanceRateTracker,
+    #[cfg(feature = "debug")]
+    pub(crate) packet_receiver: Option<std::sync::mpsc::Receiver<korangar_debug::overlay::PacketEntry>>,
 }
 
 impl Client {
