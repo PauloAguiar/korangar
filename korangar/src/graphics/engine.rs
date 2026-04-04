@@ -739,6 +739,11 @@ impl GraphicsEngine {
         }
     }
 
+    #[cfg(feature = "debug")]
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
     pub fn get_backend_name(&self) -> String {
         self.adapter.get_info().backend.to_string()
     }

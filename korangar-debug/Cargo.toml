@@ -6,7 +6,13 @@ edition = "2024"
 [dependencies]
 chrono = { workspace = true }
 debug-macros = { path = "macros" }
+egui = { workspace = true, optional = true }
+egui-wgpu = { workspace = true, optional = true }
+egui-winit = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+winit = { workspace = true, optional = true }
 
 [features]
 plain = []
 unicode = []
+overlay = ["egui", "egui-wgpu", "egui-winit", "wgpu", "winit"]

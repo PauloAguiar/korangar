@@ -115,7 +115,12 @@ impl InputSystem {
         }
     }
 
-    #[cfg_attr(feature = "debug", korangar_debug::profile)]
+    /// Check if a key was pressed this frame (for bypass checks).
+    #[allow(dead_code)]
+    pub fn is_key_pressed(&self, key: korangar_input::InputKeyCode) -> bool {
+        self.inner.get_key(key).pressed()
+    }
+
     pub fn handle_keyboard_input(
         &mut self,
         events: &mut Vec<InputEvent>,

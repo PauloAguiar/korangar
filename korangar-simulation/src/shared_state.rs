@@ -231,6 +231,22 @@ pub fn new_shared_game_state() -> SharedGameStateHandle {
     Arc::new(RwLock::new(SharedGameState::default()))
 }
 
+// ── Performance metrics ──────────────────────────────────
+
+/// Sim thread performance metrics for the debug overlay.
+#[derive(Default, Clone, Debug)]
+pub struct SimPerformanceMetrics {
+    pub tick_duration_us: u32,
+    pub target_tick_duration_us: u32,
+    pub entity_count: u16,
+    pub commands_processed: u16,
+    pub network_events_processed: u16,
+    pub packets_sent: u64,
+    pub packets_received: u64,
+    pub bytes_sent: u64,
+    pub bytes_received: u64,
+}
+
 // ── One-shot frame output (Mutex, drained by main thread) ──
 
 /// One-shot output from the sim thread, drained by the main thread each frame.

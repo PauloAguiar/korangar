@@ -36,7 +36,7 @@ pub use ragnarok_packets::{
 };
 pub use shared_state::{
     MapTransitionData, PendingMapChange, SharedDialogState, SharedGameStateHandle, SharedGroundItem, SharedLobbyStateHandle,
-    SharedShopState, SimFrameOutput, SimFrameOutputHandle, SkillTargetingRequest, StatCosts,
+    SharedShopState, SimFrameOutput, SimFrameOutputHandle, SimPerformanceMetrics, SkillTargetingRequest, StatCosts,
     new_shared_game_state, new_shared_lobby_state, new_sim_frame_output,
 };
 pub use sim_event::SimEvent;

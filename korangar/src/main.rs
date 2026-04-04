@@ -349,6 +349,14 @@ struct Client {
     pub(crate) client_state: State<ClientState>,
     /// Side effects from gameplay event processing, consumed after each event.
     pub(crate) interface_effects: Vec<crate::interface::effect::InterfaceEffect>,
+
+    // ── Debug overlay (egui) ──────────────────────────────
+    #[cfg(feature = "debug")]
+    pub(crate) debug_overlay: Option<korangar_debug::overlay::DebugOverlay>,
+    #[cfg(feature = "debug")]
+    pub(crate) action_history: crate::interface::debug_overlay::ActionHistory,
+    #[cfg(feature = "debug")]
+    pub(crate) perf_rate_tracker: crate::interface::debug_overlay::PerformanceRateTracker,
 }
 
 impl Client {
@@ -485,6 +493,14 @@ impl Client {
                 #[cfg(feature = "debug")]
                 *self.client_state.follow(client_state().render_options().use_debug_camera()),
             );
+        }
+
+        // Debug overlay toggle always works, even when interface has focus.
+        // The input system skips keyboard processing when a UI element has
+        // focus, but we still want F12 to reach the overlay toggle handler.
+        #[cfg(feature = "debug")]
+        if interface_has_focus && self.input_system.is_key_pressed(korangar_input::InputKeyCode::F12) {
+            self.input_event_buffer.push(InputEvent::Ui(UiEvent::ToggleDebugOverlay));
         }
 
         let input_events: Vec<_> = self.input_event_buffer.drain(..).collect();

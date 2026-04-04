@@ -5,7 +5,7 @@ impl Client {
     pub(crate) fn toggle_gameplay_window(&mut self, class: WindowClass, open_effect: InterfaceEffect) {
         if self.client_state.try_follow(this_entity()).is_some() {
             if self.interface.is_window_with_class_open(class) {
-                self.interface.close_window_with_class(class);
+                self.interface_effects.push(InterfaceEffect::CloseWindowClass(class));
             } else {
                 self.interface_effects.push(open_effect);
             }
@@ -53,7 +53,7 @@ impl Client {
                 {
                     self.client_state.follow_mut(client_state()).buffered_action = None;
                 } else {
-                    self.interface.close_top_window(&self.client_state);
+                    self.interface_effects.push(InterfaceEffect::CloseTopWindow);
                 }
             }
             UiEvent::ToggleShowInterface => self.show_interface = !self.show_interface,
@@ -65,11 +65,13 @@ impl Client {
                 // Clear the name before opening the window.
                 self.client_state.follow_mut(client_state()).create_character_name.clear();
 
-                self.interface.close_window_with_class(WindowClass::CharacterSelection);
+                self.interface_effects
+                    .push(InterfaceEffect::CloseWindowClass(WindowClass::CharacterSelection));
                 self.interface_effects.push(InterfaceEffect::OpenCharacterCreationWindow(slot));
             }
             UiEvent::CancelCharacterCreation => {
-                self.interface.close_window_with_class(WindowClass::CharacterCreation);
+                self.interface_effects
+                    .push(InterfaceEffect::CloseWindowClass(WindowClass::CharacterCreation));
 
                 // Reopen character selection from current lobby state.
                 let state = self.sim_thread.lock_lobby_state().lobby.read().clone();
@@ -85,67 +87,99 @@ impl Client {
                         .set_slot_count(normal_slot_count);
                     self.client_state.follow_mut(client_state()).set_characters(characters);
 
-                    self.interface.open_window(CharacterSelectionWindow::new(
-                        client_state().character_slots(),
-                        client_state().switch_request(),
-                    ));
+                    self.interface_effects.push(InterfaceEffect::OpenCharacterSelectionWindow);
                 }
             }
             #[cfg(feature = "debug")]
             UiEvent::ToggleMapsWindow => {
                 if self.map.is_some() {
-                    match self.interface.is_window_with_class_open(WindowClass::Maps) {
-                        true => self.interface.close_window_with_class(WindowClass::Maps),
-                        false => self.interface_effects.push(InterfaceEffect::OpenMapsWindow),
+                    if self.interface.is_window_with_class_open(WindowClass::Maps) {
+                        self.interface_effects.push(InterfaceEffect::CloseWindowClass(WindowClass::Maps));
+                    } else {
+                        self.interface_effects.push(InterfaceEffect::OpenMapsWindow);
                     }
                 }
             }
             #[cfg(feature = "debug")]
             UiEvent::ToggleClientStateInspectorWindow => {
-                match self.interface.is_window_with_class_open(WindowClass::ClientStateInspector) {
-                    true => self.interface.close_window_with_class(WindowClass::ClientStateInspector),
-                    false => self.interface.open_state_window_mut(client_state()),
+                if self.interface.is_window_with_class_open(WindowClass::ClientStateInspector) {
+                    self.interface_effects
+                        .push(InterfaceEffect::CloseWindowClass(WindowClass::ClientStateInspector));
+                } else {
+                    // Uses StateElement auto-derive; stays as direct call.
+                    self.interface.open_state_window_mut(client_state());
                 }
             }
             #[cfg(feature = "debug")]
-            UiEvent::ToggleRenderOptionsWindow => match self.interface.is_window_with_class_open(WindowClass::RenderOptions) {
-                true => self.interface.close_window_with_class(WindowClass::RenderOptions),
-                false => self
-                    .interface
-                    .open_window(RenderOptionsWindow::new(client_state().render_options())),
-            },
+            UiEvent::ToggleRenderOptionsWindow => {
+                if self.interface.is_window_with_class_open(WindowClass::RenderOptions) {
+                    self.interface_effects
+                        .push(InterfaceEffect::CloseWindowClass(WindowClass::RenderOptions));
+                } else {
+                    self.interface_effects.push(InterfaceEffect::OpenRenderOptionsWindow);
+                }
+            }
             #[cfg(feature = "debug")]
-            UiEvent::ToggleProfilerWindow => match self.interface.is_window_with_class_open(WindowClass::Profiler) {
-                true => self.interface.close_window_with_class(WindowClass::Profiler),
-                false => self.interface_effects.push(InterfaceEffect::OpenProfilerWindow),
-            },
+            UiEvent::ToggleProfilerWindow => {
+                if self.interface.is_window_with_class_open(WindowClass::Profiler) {
+                    self.interface_effects
+                        .push(InterfaceEffect::CloseWindowClass(WindowClass::Profiler));
+                } else {
+                    self.interface_effects.push(InterfaceEffect::OpenProfilerWindow);
+                }
+            }
             #[cfg(feature = "debug")]
             UiEvent::ToggleCommandsWindow => {
                 if self.map.is_some() {
-                    match self.interface.is_window_with_class_open(WindowClass::Commands) {
-                        true => self.interface.close_window_with_class(WindowClass::Commands),
-                        false => self.interface_effects.push(InterfaceEffect::OpenCommandsWindow),
+                    if self.interface.is_window_with_class_open(WindowClass::Commands) {
+                        self.interface_effects
+                            .push(InterfaceEffect::CloseWindowClass(WindowClass::Commands));
+                    } else {
+                        self.interface_effects.push(InterfaceEffect::OpenCommandsWindow);
                     }
                 }
             }
             #[cfg(feature = "debug")]
-            UiEvent::ToggleThemeInspectorWindow => match self.interface.is_window_with_class_open(WindowClass::ThemeInspector) {
-                true => self.interface.close_window_with_class(WindowClass::ThemeInspector),
-                false => self.interface_effects.push(InterfaceEffect::OpenThemeInspectorWindow),
-            },
+            UiEvent::ToggleThemeInspectorWindow => {
+                if self.interface.is_window_with_class_open(WindowClass::ThemeInspector) {
+                    self.interface_effects
+                        .push(InterfaceEffect::CloseWindowClass(WindowClass::ThemeInspector));
+                } else {
+                    self.interface_effects.push(InterfaceEffect::OpenThemeInspectorWindow);
+                }
+            }
             #[cfg(feature = "debug")]
-            UiEvent::TogglePacketInspectorWindow => match self.interface.is_window_with_class_open(WindowClass::PacketInspector) {
-                true => self.interface.close_window_with_class(WindowClass::PacketInspector),
-                false => self.interface_effects.push(InterfaceEffect::OpenPacketInspectorWindow),
-            },
+            UiEvent::TogglePacketInspectorWindow => {
+                if self.interface.is_window_with_class_open(WindowClass::PacketInspector) {
+                    self.interface_effects
+                        .push(InterfaceEffect::CloseWindowClass(WindowClass::PacketInspector));
+                } else {
+                    self.interface_effects.push(InterfaceEffect::OpenPacketInspectorWindow);
+                }
+            }
             #[cfg(feature = "debug")]
-            UiEvent::ToggleCacheStatisticsWindow => match self.interface.is_window_with_class_open(WindowClass::CacheStatistics) {
-                true => self.interface.close_window_with_class(WindowClass::CacheStatistics),
-                false => self.interface.open_state_window(client_state().cache_statistics()),
-            },
+            UiEvent::ToggleCacheStatisticsWindow => {
+                if self.interface.is_window_with_class_open(WindowClass::CacheStatistics) {
+                    self.interface_effects
+                        .push(InterfaceEffect::CloseWindowClass(WindowClass::CacheStatistics));
+                } else {
+                    // Uses StateElement auto-derive; stays as direct call.
+                    self.interface.open_state_window(client_state().cache_statistics());
+                }
+            }
             #[cfg(feature = "debug")]
             UiEvent::ToggleDebugOverlay => {
-                // Debug overlay removed; keybinding kept as placeholder.
+                if let Some(overlay) = self.debug_overlay.as_mut() {
+                    overlay.toggle_visibility();
+                } else if let Some(window) = self.window.as_ref() {
+                    if let Some(surface_format) = self.graphics_engine.get_surface_format() {
+                        self.debug_overlay = Some(korangar_debug::overlay::DebugOverlay::new(
+                            self.graphics_engine.device(),
+                            surface_format,
+                            window,
+                        ));
+                    }
+                }
             }
             #[cfg(feature = "debug")]
             UiEvent::ReloadLanguage => {
@@ -193,18 +227,12 @@ impl Client {
                         MarkerIdentifier::Particle(..) => {
                             // TODO:
                         }
-                        MarkerIdentifier::Entity(index) => {
-                            let entity_id = self
-                                .client_state
-                                .try_follow(client_state().entities().index(index as usize))
-                                .expect("entity should exist")
-                                .get_entity_id();
-
-                            // This can technically still be `None`, violating the API but we handle this
-                            // case in the state window.
-                            let entity_path = client_state().entities().lookup(entity_id).manually_asserted();
-
-                            self.interface.open_state_window(entity_path);
+                        MarkerIdentifier::Entity(_index) => {
+                            // TODO: Entity inspection via marker is currently broken
+                            // because Vec<Entity> path doesn't support index()/lookup()
+                            // with the current rust_state version. Needs Entity to
+                            // implement the required traits or use a different inspection
+                            // approach (e.g., HashMap<EntityId, Entity>).
                         }
                         MarkerIdentifier::Shadow(..) => {
                             // TODO:

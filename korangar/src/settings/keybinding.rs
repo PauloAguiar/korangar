@@ -23,11 +23,22 @@ impl PersistentKeybindingSettings {
     const FILE_NAME: &'static str = "client/keybinding_settings.ron";
 
     pub fn new() -> Self {
-        let inner = Self::load().unwrap_or_else(|| {
+        let mut inner = Self::load().unwrap_or_else(|| {
             #[cfg(feature = "debug")]
             print_debug!("failed to load keybinding settings from {}", Self::FILE_NAME.magenta());
             KeybindingSettings::default()
         });
+
+        // Merge any default bindings whose actions are missing from the loaded
+        // settings. This ensures newly added bindings (especially debug-only
+        // ones) are available even when loading an older settings file.
+        let defaults = KeybindingSettings::default();
+        for default_binding in &defaults.bindings {
+            if !inner.bindings.iter().any(|b| b.action == default_binding.action) {
+                inner.bindings.push(*default_binding);
+            }
+        }
+
         Self { inner }
     }
 

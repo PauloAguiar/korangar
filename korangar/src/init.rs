@@ -441,6 +441,13 @@ impl Client {
             current_map_name: DEFAULT_MAP.to_owned(),
             client_state,
             interface_effects: Vec::new(),
+
+            #[cfg(feature = "debug")]
+            debug_overlay: None,
+            #[cfg(feature = "debug")]
+            action_history: crate::interface::debug_overlay::ActionHistory::new(),
+            #[cfg(feature = "debug")]
+            perf_rate_tracker: crate::interface::debug_overlay::PerformanceRateTracker::new(),
         })
     }
 }

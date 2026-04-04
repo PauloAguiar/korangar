@@ -6,4 +6,7 @@ pub mod logging;
 #[macro_use]
 pub mod profiling;
 
+#[cfg(feature = "overlay")]
+pub mod overlay;
+
 pub use debug_macros::{debug_condition, profile};

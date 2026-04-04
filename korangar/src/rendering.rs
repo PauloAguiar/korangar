@@ -38,7 +38,72 @@ impl Client {
         } = ctx;
 
         #[cfg(feature = "debug")]
-        let overlay_command_buffer: Option<wgpu::CommandBuffer> = None;
+        let overlay_command_buffer: Option<wgpu::CommandBuffer> = if let Some(overlay) = self.debug_overlay.as_mut()
+            && overlay.is_visible()
+            && let Some(window) = self.window.as_ref()
+        {
+            let window_size = self.graphics_engine.get_window_size();
+            let frame_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+            let adapter_info = self.graphics_engine.get_adapter_info();
+            let renderer_info = korangar_debug::overlay::RendererInfo {
+                adapter_name: adapter_info.name.clone(),
+                backend: adapter_info.backend.to_string(),
+                driver: adapter_info.driver.clone(),
+                driver_info: adapter_info.driver_info.clone(),
+                device_type: format!("{:?}", adapter_info.device_type),
+                viewport_width: window_size.x as u32,
+                viewport_height: window_size.y as u32,
+                surface_format: format!("{:?}", self.graphics_engine.get_surface_format().unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb)),
+            };
+
+            let map_info = self.map.as_ref().map(|map| {
+                let map_data = map.get_map_data();
+                korangar_debug::overlay::MapInfo {
+                    resource_name: self.current_map_name.clone(),
+                    ground_file: map_data.ground_file.clone(),
+                    gat_file: map_data.gat_file.clone(),
+                    version: format!("{}.{}", map_data.version.major, map_data.version.minor),
+                    object_count: map.objects_iter().count(),
+                    light_source_count: map.light_sources_iter().count(), // debug-gated
+                    sound_source_count: map.sound_sources().len(),
+                    effect_source_count: map.effect_sources().len(),
+                    entity_count: self.client_state.follow(client_state()).entities.len(),
+                    ground_item_count: self.client_state.follow(client_state()).ground_items.len(),
+                    water_settings: None,
+                    light_settings: korangar_debug::overlay::LightSettingsInfo {
+                        light_longitude: map_data.light_settings.light_longitude,
+                        light_latitude: map_data.light_settings.light_latitude,
+                        diffuse_color: map_data.light_settings.diffuse_color.as_ref().map(|c| [c.red, c.green, c.blue]),
+                        ambient_color: map_data.light_settings.ambient_color.as_ref().map(|c| [c.red, c.green, c.blue]),
+                        shadow_map_alpha: map_data.light_settings.shadow_map_alpha,
+                    },
+                }
+            });
+
+            let latest_frame_time_ms = Some(delta_time * 1000.0);
+
+            Some(overlay.render(
+                self.graphics_engine.device(),
+                &self.queue,
+                window,
+                &frame_view,
+                [window_size.x as u32, window_size.y as u32],
+                if delta_time > 0.0 { (1.0 / delta_time) as usize } else { 0 },
+                &renderer_info,
+                map_info.as_ref(),
+                latest_frame_time_ms,
+                None, // TODO: wire up frame measurement for click-to-inspect
+                |_ui| {
+                    // TODO: app_sections (render options, player actions)
+                },
+                |_ctx, _show_map_details| {
+                    // TODO: app_windows (map editor, entity list)
+                },
+            ))
+        } else {
+            None
+        };
 
         // Main map update and render loop
         if let Some(map) = self.map.as_ref() {
