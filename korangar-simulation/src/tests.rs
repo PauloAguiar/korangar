@@ -6005,6 +6005,155 @@ mod sim_state_tests {
     }
 
     // ══════════════════════════════════════════════════════════════
+    // SetHotkeyData: sim-side shared state update + packet send
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn set_hotkey_data_updates_shared_state_and_sends_packet() {
+        let mut net = new_mock_map();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        let hotkey_data = ragnarok_packets::HotkeyData {
+            hotkey_type: ragnarok_packets::HotkeyType::Skill,
+            item_or_skill_id: 42,
+            quantity_or_skill_level: 3,
+        };
+
+        let _result = state.tick(
+            vec![GameCommand::SetHotkeyData {
+                tab: ragnarok_packets::HotbarTab(0),
+                slot: ragnarok_packets::HotbarSlot(2),
+                hotkey_data: hotkey_data.clone(),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        // Packet sent to server.
+        assert!(matches!(net.packets.last(), Some(MapServerPacket::SetHotkeyData { .. })));
+
+        // Shared state updated immediately.
+        let shared = state.shared_state.read().unwrap();
+        let slot = shared.hotbar_slots.read().get(2).cloned();
+        assert!(matches!(slot, Some(korangar_networking::HotkeyState::Bound(d)) if d == hotkey_data));
+    }
+
+    #[test]
+    fn set_hotkey_data_unbound_clears_shared_state_slot() {
+        let mut net = new_mock_map();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+
+        // Bind a skill first.
+        bind_skill_to_hotbar(&state, 1, 99, 1);
+
+        // Clear it via SetHotkeyData with UNBOUND.
+        let _result = state.tick(
+            vec![GameCommand::SetHotkeyData {
+                tab: ragnarok_packets::HotbarTab(0),
+                slot: ragnarok_packets::HotbarSlot(1),
+                hotkey_data: ragnarok_packets::HotkeyData::UNBOUND,
+            }],
+            vec![],
+            &mut net,
+        );
+
+        let shared = state.shared_state.read().unwrap();
+        let slot = shared.hotbar_slots.read().get(1).cloned();
+        assert!(matches!(slot, Some(korangar_networking::HotkeyState::Unbound)));
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // StopHotbarSlot: sim-side rolling cutter check
+    // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn stop_hotbar_slot_with_rolling_cutter_sends_stop_channeling() {
+        let mut net = new_mock_map();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Bind Rolling Cutter (skill ID 2036) to slot 0.
+        bind_skill_to_hotbar(&state, 0, 2036, 5);
+        add_skill_to_tree(&state, 2036, 5, ragnarok_packets::SkillType::SelfCast);
+
+        let _result = state.tick(
+            vec![GameCommand::StopHotbarSlot {
+                slot: ragnarok_packets::HotbarSlot(0),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(matches!(
+            net.packets.last(),
+            Some(MapServerPacket::StopChannelingSkill(ragnarok_packets::SkillId(2036)))
+        ));
+    }
+
+    #[test]
+    fn stop_hotbar_slot_with_non_rolling_cutter_is_noop() {
+        let mut net = new_mock_map();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Bind a different skill to slot 0.
+        bind_skill_to_hotbar(&state, 0, 100, 1);
+
+        let _result = state.tick(
+            vec![GameCommand::StopHotbarSlot {
+                slot: ragnarok_packets::HotbarSlot(0),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.packets.is_empty());
+    }
+
+    #[test]
+    fn stop_hotbar_slot_on_empty_slot_is_noop() {
+        let mut net = new_mock_map();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        let _result = state.tick(
+            vec![GameCommand::StopHotbarSlot {
+                slot: ragnarok_packets::HotbarSlot(0),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.packets.is_empty());
+    }
+
+    #[test]
+    fn stop_hotbar_slot_on_item_is_noop() {
+        let mut net = new_mock_map();
+        let mut state = SimulationState::default();
+        state.collision_data = Some(test_collision_5x5());
+        state.player = Some(make_player(EntityId(1), 1, 1, 150));
+
+        // Bind an item to slot 0.
+        bind_item_to_hotbar(&state, 0, 500, 1);
+
+        let _result = state.tick(
+            vec![GameCommand::StopHotbarSlot {
+                slot: ragnarok_packets::HotbarSlot(0),
+            }],
+            vec![],
+            &mut net,
+        );
+
+        assert!(net.packets.is_empty());
+    }
+
+    // ══════════════════════════════════════════════════════════════
     // Status effects
     // ══════════════════════════════════════════════════════════════
 

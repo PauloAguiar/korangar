@@ -150,25 +150,45 @@ impl Client {
                 destination,
                 skill,
             } => {
-                let send_hotkey = |tab, slot, hotkey_data| {
-                    self.sim_thread
-                        .send_game(korangar_simulation::GameCommand::SetHotkeyData { tab, slot, hotkey_data });
-                };
                 match (source, destination) {
                     (SkillSource::SkillTree, SkillSource::Hotbar { slot }) => {
-                        self.client_state
-                            .follow_mut(client_state())
-                            .hotbar
-                            .update_slot(&send_hotkey, slot, skill);
+                        let hotkey_data = HotbarSlotContent::Skill(skill).to_hotkey_data();
+                        self.sim_thread.send_game(korangar_simulation::GameCommand::SetHotkeyData {
+                            tab: HotbarTab(0),
+                            slot,
+                            hotkey_data,
+                        });
                     }
                     (SkillSource::Hotbar { slot }, SkillSource::SkillTree) => {
-                        self.client_state.follow_mut(client_state()).hotbar.clear_slot(&send_hotkey, slot);
+                        self.sim_thread.send_game(korangar_simulation::GameCommand::SetHotkeyData {
+                            tab: HotbarTab(0),
+                            slot,
+                            hotkey_data: HotkeyData::UNBOUND,
+                        });
                     }
                     (SkillSource::Hotbar { slot: source_slot }, SkillSource::Hotbar { slot: destination_slot }) => {
-                        self.client_state
-                            .follow_mut(client_state())
-                            .hotbar
-                            .swap_slot(&send_hotkey, source_slot, destination_slot);
+                        // Swap: read current contents as HotkeyData, send two updates.
+                        let hotbar = &self.client_state.follow(client_state()).hotbar;
+                        let source_data = hotbar
+                            .get_slot(source_slot)
+                            .as_ref()
+                            .map(|c| c.to_hotkey_data())
+                            .unwrap_or(HotkeyData::UNBOUND);
+                        let dest_data = hotbar
+                            .get_slot(destination_slot)
+                            .as_ref()
+                            .map(|c| c.to_hotkey_data())
+                            .unwrap_or(HotkeyData::UNBOUND);
+                        self.sim_thread.send_game(korangar_simulation::GameCommand::SetHotkeyData {
+                            tab: HotbarTab(0),
+                            slot: source_slot,
+                            hotkey_data: dest_data,
+                        });
+                        self.sim_thread.send_game(korangar_simulation::GameCommand::SetHotkeyData {
+                            tab: HotbarTab(0),
+                            slot: destination_slot,
+                            hotkey_data: source_data,
+                        });
                     }
                     _ => {}
                 }
@@ -178,12 +198,8 @@ impl Client {
                     .send_game(korangar_simulation::GameCommand::ActivateHotbarSlot { slot });
             }
             GameEvent::StopSkill { slot } => {
-                if let Some(HotbarSlotContent::Skill(skill)) = self.client_state.follow(client_state()).hotbar.get_slot(slot)
-                    && skill.skill_id == ROLLING_CUTTER_ID
-                {
-                    self.sim_thread
-                        .send_game(korangar_simulation::GameCommand::StopChannelingSkill(skill.skill_id));
-                }
+                self.sim_thread
+                    .send_game(korangar_simulation::GameCommand::StopHotbarSlot { slot });
             }
             GameEvent::ResolveSkillTarget { mouse_target } => {
                 let target_entity = match mouse_target {

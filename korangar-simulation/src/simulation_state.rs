@@ -194,6 +194,38 @@ impl SimulationState {
                 } => {
                     self.process_skill_target_resolution(target_entity, target_position, net, sim_events);
                 }
+                GameCommand::SetHotkeyData { tab, slot, hotkey_data } => {
+                    // Update shared state immediately so the main thread sees
+                    // the change on the next poll, then notify the server.
+                    {
+                        let mut shared = self.shared_state.write().unwrap();
+                        let slots = shared.hotbar_slots.write();
+                        let index = slot.0 as usize;
+                        while slots.len() <= index {
+                            slots.push(korangar_networking::HotkeyState::Unbound);
+                        }
+                        if hotkey_data == ragnarok_packets::HotkeyData::UNBOUND {
+                            slots[index] = korangar_networking::HotkeyState::Unbound;
+                        } else {
+                            slots[index] = korangar_networking::HotkeyState::Bound(hotkey_data.clone());
+                        }
+                    }
+                    net.send(MapServerPacket::SetHotkeyData { tab, slot, hotkey_data });
+                }
+                GameCommand::StopHotbarSlot { slot } => {
+                    let shared = self.shared_state.read().unwrap();
+                    if let Some(korangar_networking::HotkeyState::Bound(hotkey_data)) =
+                        shared.hotbar_slots.read().get(slot.0 as usize)
+                    {
+                        if hotkey_data.hotkey_type == ragnarok_packets::HotkeyType::Skill {
+                            let skill_id = ragnarok_packets::SkillId(hotkey_data.item_or_skill_id as u16);
+                            if skill_id == Self::ROLLING_CUTTER_ID {
+                                drop(shared);
+                                net.send(MapServerPacket::StopChannelingSkill(skill_id));
+                            }
+                        }
+                    }
+                }
                 GameCommand::UseItem(index) => {
                     let account_id = ragnarok_packets::AccountId(self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0));
                     net.send(MapServerPacket::UseItem { index, account_id });

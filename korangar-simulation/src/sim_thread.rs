@@ -145,6 +145,9 @@ pub enum GameCommand {
         target_entity: Option<EntityId>,
         target_position: Option<ragnarok_packets::TilePosition>,
     },
+    /// Update a hotbar slot. The sim thread writes shared state immediately
+    /// (so the main thread sees the change on the next poll) and also sends
+    /// the packet to the server.
     SetHotkeyData {
         tab: ragnarok_packets::HotbarTab,
         slot: ragnarok_packets::HotbarSlot,
@@ -153,6 +156,12 @@ pub enum GameCommand {
     SetHotkeyRowShift {
         tab: ragnarok_packets::HotbarTab,
         rotate: u8,
+    },
+    /// Stop a channeling skill if the given hotbar slot contains one
+    /// (e.g. Rolling Cutter). The sim thread looks up the slot in shared
+    /// state and sends StopChannelingSkill if it matches.
+    StopHotbarSlot {
+        slot: ragnarok_packets::HotbarSlot,
     },
 
     // ── Social ─────────────────────────────────
@@ -200,6 +209,8 @@ impl GameCommand {
                 | GameCommand::PickUpItemRequest { .. }
                 | GameCommand::ActivateHotbarSlot { .. }
                 | GameCommand::ResolveSkillTarget { .. }
+                | GameCommand::SetHotkeyData { .. }
+                | GameCommand::StopHotbarSlot { .. }
                 | GameCommand::UseItem(_)
                 | GameCommand::Shutdown
         )

@@ -74,7 +74,7 @@ use korangar_debug::profiling::Profiler;
 use korangar_interface::Interface;
 use korangar_interface::layout::MouseButton;
 use korangar_simulation::{
-    ClientTick, HotbarSlot, HotkeyState, HotkeyType, ItemId, MessageColor, SellItem, SkillId, SkillLevel,
+    ClientTick, HotbarSlot, HotbarTab, HotkeyData, HotkeyState, HotkeyType, ItemId, MessageColor, SellItem, SkillId, SkillLevel,
     TilePosition, UnitId,
 };
 #[cfg(feature = "debug")]
@@ -128,7 +128,6 @@ use crate::world::MarkerIdentifier;
 use crate::world::*;
 
 const CLIENT_NAME: &str = "Korangar";
-const ROLLING_CUTTER_ID: SkillId = SkillId(2036);
 const DEFAULT_MAP: &str = "geffen";
 const START_CAMERA_FOCUS_POINT: Point3<f32> = Point3::new(600.0, 0.0, 240.0);
 const DEFAULT_BACKGROUND_MUSIC: Option<&str> = Some("bgm\\01.mp3");

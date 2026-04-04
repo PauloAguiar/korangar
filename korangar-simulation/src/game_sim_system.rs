@@ -131,7 +131,6 @@ fn dispatch_map_command(map: &mut impl MapConnectionSender, cmd: GameCommand) {
         GameCommand::RequestStatUp(stat_type) => MapServerPacket::StatUp(stat_type),
 
         // Hotbar
-        GameCommand::SetHotkeyData { tab, slot, hotkey_data } => MapServerPacket::SetHotkeyData { tab, slot, hotkey_data },
         GameCommand::SetHotkeyRowShift { tab, rotate } => MapServerPacket::SetHotkeyRowShift { tab, rotate },
 
         // Social
