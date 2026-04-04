@@ -579,6 +579,8 @@ impl Client {
                 input_report,
                 currently_playing,
                 sim_buffered_target,
+                #[cfg(feature = "debug")]
+                sim_entity_states,
                 interface_has_focus,
                 scaling,
             },

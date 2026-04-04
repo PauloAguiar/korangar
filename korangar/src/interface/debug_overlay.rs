@@ -28,7 +28,7 @@ pub struct PlayerActionInfo {
 
     // Main thread entity state
     pub entity_direction: String,
-    pub health: (i64, i64),
+    pub health: (usize, usize),
 }
 
 /// Tracks recent state changes with timestamps for hysteresis display.

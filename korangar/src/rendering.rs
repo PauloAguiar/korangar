@@ -14,6 +14,8 @@ pub(crate) struct FrameContext {
     pub(crate) input_report: InputReport,
     pub(crate) currently_playing: bool,
     pub(crate) sim_buffered_target: Option<korangar_simulation::EntityId>,
+    #[cfg(feature = "debug")]
+    pub(crate) sim_entity_states: Option<Vec<korangar_simulation::SimEntityState>>,
     pub(crate) interface_has_focus: bool,
     pub(crate) scaling: Scaling,
 }
@@ -33,6 +35,8 @@ impl Client {
             input_report,
             currently_playing,
             sim_buffered_target,
+            #[cfg(feature = "debug")]
+            sim_entity_states,
             interface_has_focus,
             scaling,
         } = ctx;
@@ -83,22 +87,116 @@ impl Client {
 
             let latest_frame_time_ms = Some(delta_time * 1000.0);
 
+            let current_fps = if delta_time > 0.0 { (1.0 / delta_time) as usize } else { 0 };
+            let _frame_time_ms = (delta_time * 1000.0) as f32;
+
+            // Refresh cached profiler/audio/cache/loader data for the overlay.
+            overlay.refresh_cached_data(
+                || None, // TODO: AudioInfo
+                || None, // TODO: CacheInfo
+                || Vec::new(), // TODO: LoaderEvents
+                || {
+                    use korangar_debug::profiling;
+                    let profiler_variants: &[(threads::Enum, &str)] = &[
+                        (threads::Enum::Main, "Main"),
+                        (threads::Enum::Loader, "Loader"),
+                    ];
+                    profiler_variants
+                        .iter()
+                        .map(|(variant, name)| {
+                            let (frames, longest) = profiling::get_frame_data(*variant);
+                            korangar_debug::overlay::ProfilerFrameData {
+                                thread_name: name,
+                                frames,
+                                longest_frame: longest,
+                            }
+                        })
+                        .collect()
+                },
+            );
+
+            // Build player action info from entity + sim state.
+            let sim_states = sim_entity_states.as_deref().unwrap_or(&[]);
+            let player_action_info = self.client_state.try_follow(this_entity()).map(|entity| {
+                let common = entity.get_common();
+                let anim = common.animation_state();
+                let entity_id = common.entity_id;
+
+                let sim_state = sim_states.iter().find(|s| s.entity_id == entity_id);
+
+                crate::interface::debug_overlay::PlayerActionInfo {
+                    animation_action: anim.action_name(),
+                    animation_progress: anim.progress(),
+                    animation_looping: anim.is_looping(),
+                    sim_idle: sim_state.map_or(false, |s| s.idle),
+                    sim_moving: sim_state.map_or(false, |s| s.movement.is_some()),
+                    sim_tile: sim_state.map_or((0, 0), |s| (s.tile_position.x, s.tile_position.y)),
+                    sim_world_pos: sim_state.map_or((0.0, 0.0, 0.0), |s| (s.position.x, s.position.y, s.position.z)),
+                    sim_direction: sim_state.map_or_else(|| "?".to_string(), |s| format!("{:?}", s.direction)),
+                    sim_movement_speed: sim_state.map_or(0, |s| s.movement_speed),
+                    sim_picking_up: None, // TODO: detect pickup state
+                    buffered_target: sim_buffered_target,
+                    entity_direction: format!("{:?}", common.direction),
+                    health: (common.health_points, common.maximum_health_points),
+                }
+            });
+
+            // Build entity list for map details window.
+            let entity_infos: Vec<crate::interface::debug_overlay::EntityInfo> = self
+                .client_state
+                .follow(client_state())
+                .entities
+                .iter()
+                .map(|entity| {
+                    let common = entity.get_common();
+                    let sim_state = sim_states.iter().find(|s| s.entity_id == common.entity_id);
+                    crate::interface::debug_overlay::EntityInfo {
+                        entity_id: common.entity_id.0,
+                        entity_type: format!("{:?}", entity.get_entity_type()),
+                        job_id: common.job_id.0 as u32,
+                        name: sim_state.and_then(|s| s.details.clone()).unwrap_or_default(),
+                        tile_x: sim_state.map_or(0, |s| s.tile_position.x),
+                        tile_y: sim_state.map_or(0, |s| s.tile_position.y),
+                        world_pos: sim_state.map_or([0.0; 3], |s| [s.position.x, s.position.y, s.position.z]),
+                        hp: common.health_points,
+                        max_hp: common.maximum_health_points,
+                        move_speed: sim_state.map_or(0, |s| s.movement_speed),
+                        scale: 1.0, // TODO: get actual entity scale
+                        is_dead: entity.get_common().is_dead(),
+                    }
+                })
+                .collect();
+
             Some(overlay.render(
                 self.graphics_engine.device(),
                 &self.queue,
                 window,
                 &frame_view,
                 [window_size.x as u32, window_size.y as u32],
-                if delta_time > 0.0 { (1.0 / delta_time) as usize } else { 0 },
+                current_fps,
                 &renderer_info,
                 map_info.as_ref(),
                 latest_frame_time_ms,
                 None, // TODO: wire up frame measurement for click-to-inspect
-                |_ui| {
-                    // TODO: app_sections (render options, player actions)
+                |ui| {
+                    // Render options checkboxes.
+                    let mut render_options = *self.client_state.follow(client_state().render_options());
+                    crate::interface::debug_overlay::render_options_section(ui, &mut render_options);
+                    *self.client_state.follow_mut(client_state().render_options()) = render_options;
+
+                    // Player actions panel.
+                    if let Some(info) = &player_action_info {
+                        crate::interface::debug_overlay::render_player_actions_panel(
+                            ui,
+                            info,
+                            &mut self.action_history,
+                        );
+                    }
                 },
                 |_ctx, _show_map_details| {
-                    // TODO: app_windows (map editor, entity list)
+                    // TODO: Map details window requires &mut Map for lighting/water
+                    // editing, but self.map is Arc<Map>. Needs Arc::get_mut or
+                    // interior mutability to enable editing.
                 },
             ))
         } else {
