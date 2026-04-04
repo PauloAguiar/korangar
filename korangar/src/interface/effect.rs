@@ -18,6 +18,8 @@ pub enum InterfaceEffect {
     CloseWindowClass(WindowClass),
     /// Close all windows (or all except debug windows).
     CloseAllWindows,
+    /// Close the topmost window.
+    CloseTopWindow,
     /// Show an error message in a popup window.
     ShowError(String),
     /// Play a sound effect.
@@ -27,6 +29,7 @@ pub enum InterfaceEffect {
     // The effect handler constructs the window with the appropriate Path
     // arguments, so gameplay code doesn't need to know about ClientState paths.
     OpenLoginWindow,
+    OpenServerSelectionWindow,
     OpenCharacterSelectionWindow,
     OpenCharacterOverviewWindow,
     OpenHotbarWindow,
@@ -64,4 +67,6 @@ pub enum InterfaceEffect {
     OpenFrameInspectorWindow(FrameMeasurement),
     #[cfg(feature = "debug")]
     OpenPacketInspectorWindow,
+    #[cfg(feature = "debug")]
+    OpenRenderOptionsWindow,
 }

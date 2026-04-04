@@ -33,10 +33,7 @@ impl Client {
         self.interface_effects
             .push(InterfaceEffect::PlaySoundEffect(self.main_menu_click_sound_effect));
 
-        #[cfg(not(feature = "debug"))]
-        self.interface.close_all_windows();
-        #[cfg(feature = "debug")]
-        self.interface.close_all_windows_except(DEBUG_WINDOWS);
+        self.interface_effects.push(InterfaceEffect::CloseAllWindows);
 
         match lobby_state {
             korangar_simulation::LobbyState::Disconnected => {
@@ -62,8 +59,7 @@ impl Client {
                     .follow_mut(client_state())
                     .set_character_servers(character_servers);
 
-                self.interface
-                    .open_window(ServerSelectionWindow::new(client_state().character_servers()));
+                self.interface_effects.push(InterfaceEffect::OpenServerSelectionWindow);
             }
             korangar_simulation::LobbyState::CharacterServer {
                 characters,
@@ -76,10 +72,7 @@ impl Client {
                     .set_slot_count(normal_slot_count);
                 self.client_state.follow_mut(client_state()).set_characters(characters);
 
-                self.interface.open_window(CharacterSelectionWindow::new(
-                    client_state().character_slots(),
-                    client_state().switch_request(),
-                ));
+                self.interface_effects.push(InterfaceEffect::OpenCharacterSelectionWindow);
             }
         }
     }
@@ -135,11 +128,8 @@ impl Client {
         // Put the dialog system in a well-defined state.
         self.client_state.follow_mut(client_state().dialog_window()).end();
 
-        // Close all lobby windows directly (not deferred -- must happen before opens).
-        #[cfg(not(feature = "debug"))]
-        self.interface.close_all_windows();
-        #[cfg(feature = "debug")]
-        self.interface.close_all_windows_except(DEBUG_WINDOWS);
+        // Close all lobby windows before opening gameplay windows.
+        self.interface_effects.push(InterfaceEffect::CloseAllWindows);
 
         self.interface_effects.push(InterfaceEffect::OpenCharacterOverviewWindow);
         self.interface_effects.push(InterfaceEffect::OpenChatWindow);
@@ -147,12 +137,8 @@ impl Client {
     }
 
     pub(crate) fn handle_return_to_lobby(&mut self, _client_tick: ClientTick) {
-        // Close all windows immediately to prevent rendering
-        // against cleared gameplay state.
-        #[cfg(not(feature = "debug"))]
-        self.interface.close_all_windows();
-        #[cfg(feature = "debug")]
-        self.interface.close_all_windows_except(DEBUG_WINDOWS);
+        // Close all windows to prevent rendering against cleared gameplay state.
+        self.interface_effects.push(InterfaceEffect::CloseAllWindows);
 
         // Clean up rendering state.
         self.map = None;

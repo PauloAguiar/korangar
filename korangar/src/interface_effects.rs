@@ -16,11 +16,18 @@ impl Client {
                     #[cfg(feature = "debug")]
                     self.interface.close_all_windows_except(DEBUG_WINDOWS);
                 }
+                InterfaceEffect::CloseTopWindow => {
+                    self.interface.close_top_window(&self.client_state);
+                }
                 InterfaceEffect::ShowError(message) => {
                     self.interface.open_window(ErrorWindow::new(message));
                 }
                 InterfaceEffect::PlaySoundEffect(key) => {
                     self.audio_engine.play_sound_effect(key);
+                }
+                InterfaceEffect::OpenServerSelectionWindow => {
+                    self.interface
+                        .open_window(ServerSelectionWindow::new(client_state().character_servers()));
                 }
                 InterfaceEffect::OpenLoginWindow => {
                     self.interface.open_window(LoginWindow::new(
@@ -157,6 +164,11 @@ impl Client {
                 InterfaceEffect::OpenPacketInspectorWindow => {
                     self.interface
                         .open_window(PacketInspectorWindow::new(client_state().packet_history()));
+                }
+                #[cfg(feature = "debug")]
+                InterfaceEffect::OpenRenderOptionsWindow => {
+                    self.interface
+                        .open_window(RenderOptionsWindow::new(client_state().render_options()));
                 }
             }
         }
