@@ -46,7 +46,12 @@ impl Client {
                         .inventory
                         .update_item_sprite(item_id, texture);
                 }
-                (LoaderId::Map(..), LoadableResource::Map { map, position }) => {
+                (LoaderId::Map(loaded_map_name), LoadableResource::Map { map, position }) => {
+                    #[cfg(feature = "debug")]
+                    {
+                        self.current_map_name = loaded_map_name;
+                    }
+
                     match self.client_state.try_follow(this_player()).is_none() {
                         true => {
                             // Load of main menu map

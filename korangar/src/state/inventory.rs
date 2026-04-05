@@ -81,6 +81,24 @@ impl Inventory {
         }
     }
 
+    /// Re-resolve all item names from the library. Called after a library
+    /// reload so that language overlay changes take effect immediately.
+    #[cfg(feature = "debug")]
+    pub fn refresh_names(&mut self, library: &crate::world::Library) {
+        use crate::world::{ItemName, ItemNameKey};
+
+        for item in &mut self.items {
+            let is_identified = item.is_identified();
+            let name = library
+                .get::<ItemName>(ItemNameKey {
+                    item_id: item.item_id,
+                    is_identified,
+                })
+                .to_string();
+            item.metadata.name = name;
+        }
+    }
+
     pub fn update_equipped_position(&mut self, index: InventoryIndex, new_equipped_position: EquipPosition) {
         let item = self.items.iter_mut().find(|item| item.index == index).unwrap();
 

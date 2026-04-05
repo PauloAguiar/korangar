@@ -144,7 +144,7 @@ impl Client {
             let effect_loader = Arc::new(EffectLoader::new(game_file_loader.clone()));
             let animation_loader = Arc::new(AnimationLoader::new());
 
-            let library = Arc::new(Library::new(&game_file_loader).unwrap_or_else(|_| {
+            let library = Arc::new(Library::new(&game_file_loader, &[]).unwrap_or_else(|_| {
                 // The library not being created correctly means that the lua files were
                 // not valid. It's possible that the archive was copied from a
                 // different machine with a different architecture, so the one thing
@@ -159,7 +159,7 @@ impl Client {
                 game_file_loader.remove_patched_lua_files();
                 game_file_loader.load_patched_lua_files();
 
-                Library::new(&game_file_loader).unwrap()
+                Library::new(&game_file_loader, &[]).unwrap()
             }));
 
             if sync_cache {

@@ -31,6 +31,9 @@ pub use crate::world::library::skill_requirements::{SkillListKey, SkillListRequi
 pub struct Library {
     job_identity_table: <JobIdentity as Table>::Storage,
     item_info_table: <ItemInfo as Table>::Storage,
+    /// Language overlay: when set, item lookups check this first before falling
+    /// back to the base `item_info_table`. Loaded from a local filesystem Lua file.
+    language_item_overlay: Option<<ItemInfo as Table>::Storage>,
     map_sky_data_table: <MapSkyData as Table>::Storage,
     skill_information_table: <SkillListInformation as Table>::Storage,
     skill_requirements_table: <SkillListRequirements as Table>::Storage,
@@ -40,7 +43,7 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn new(game_file_loader: &GameFileLoader) -> mlua::Result<Self> {
+    pub fn new(game_file_loader: &GameFileLoader, language_files: &[std::path::PathBuf]) -> mlua::Result<Self> {
         let job_identity_table = JobIdentity::load(game_file_loader)?;
         let item_info_table = ItemInfo::load(game_file_loader)?;
         let map_sky_data_table = MapSkyData::load(game_file_loader)?;
@@ -52,9 +55,39 @@ impl Library {
         #[cfg(feature = "debug")]
         korangar_debug::logging::print_debug!("Loaded {} state icon entries", state_icon_info_table.len());
 
+        // Build merged language overlay from the priority-ordered list of files.
+        // Files are processed in reverse order so that earlier entries (higher
+        // priority) overwrite later ones — giving "first match wins" semantics.
+        let language_item_overlay = if language_files.is_empty() {
+            None
+        } else {
+            let mut merged = HashMap::new();
+            for path in language_files.iter().rev() {
+                match item_info::load_language_file(path, &item_info_table) {
+                    Ok(overlay) => {
+                        #[cfg(feature = "debug")]
+                        korangar_debug::logging::print_debug!(
+                            "Loaded language overlay from {} ({} items)",
+                            path.display(),
+                            overlay.len()
+                        );
+                        // Higher-priority files processed later overwrite lower-priority ones.
+                        merged.extend(overlay);
+                    }
+                    Err(e) => {
+                        #[cfg(feature = "debug")]
+                        korangar_debug::logging::print_debug!("Failed to load language file {}: {}", path.display(), e);
+                        eprintln!("[Library] Failed to load language file {}: {}", path.display(), e);
+                    }
+                }
+            }
+            if merged.is_empty() { None } else { Some(merged) }
+        };
+
         Ok(Self {
             job_identity_table,
             item_info_table,
+            language_item_overlay,
             map_sky_data_table,
             skill_information_table,
             skill_requirements_table,

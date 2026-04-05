@@ -80,6 +80,9 @@ pub(crate) struct DebugOverlayBridge {
     /// Set to true when the library viewer requests a reload.
     /// The main loop should check this, reload the library, and reset it.
     pub library_reload_requested: bool,
+    /// Language overlay settings — ordered list of language sources.
+    /// Persisted to disk and passed to Library::new on reload.
+    pub language_settings: crate::settings::LanguageSettings,
     /// Cached library summary — only rebuilt on first open or reload.
     cached_library_summary: Option<korangar_debug::overlay::LibrarySummary>,
 }
@@ -101,11 +104,33 @@ impl DebugOverlayBridge {
         };
         overlay.set_keybindings(build_keybinding_display_entries(keybinding_settings));
         overlay.set_packet_templates(build_packet_templates());
+
+        let language_settings = crate::settings::LanguageSettings::new();
+
+        // Restore persisted language sources into the overlay UI.
+        overlay.set_language_sources(
+            language_settings
+                .sources
+                .iter()
+                .map(|s| korangar_debug::overlay::LanguageSourceEntry {
+                    label: s.label.clone(),
+                    path: s.path.clone(),
+                    enabled: s.enabled,
+                    is_base: s.is_base,
+                })
+                .collect(),
+        );
+
+        // If there are enabled non-base language sources, trigger an initial
+        // library reload so the overlays are applied.
+        let library_reload_requested = language_settings.sources.iter().any(|s| s.enabled && !s.is_base);
+
         Self {
             overlay,
             action_history: ActionHistory::new(),
             perf_rate_tracker: PerformanceRateTracker::new(),
-            library_reload_requested: false,
+            library_reload_requested,
+            language_settings,
             cached_library_summary: None,
         }
     }
@@ -378,6 +403,12 @@ impl DebugOverlayBridge {
                             ),
                         };
 
+                    let description = ctx
+                        .library
+                        .try_get::<crate::world::ItemInfo>(item.item_id)
+                        .map(|info| info.description.clone())
+                        .unwrap_or_default();
+
                     InventoryDebugEntry {
                         index: item.index.0,
                         item_id: item.item_id.0,
@@ -392,6 +423,7 @@ impl DebugOverlayBridge {
                         refinement,
                         slots: item.slot,
                         is_equippable,
+                        description,
                     }
                 })
                 .collect();
@@ -998,7 +1030,21 @@ impl DebugOverlayBridge {
             match cmd {
                 korangar_debug::overlay::LibraryCommand::Reload => {
                     self.library_reload_requested = true;
-                    self.cached_library_summary = None; // invalidate cache so it rebuilds
+                    self.cached_library_summary = None;
+                }
+                korangar_debug::overlay::LibraryCommand::UpdateSources(sources) => {
+                    self.language_settings.sources = sources
+                        .into_iter()
+                        .map(|s| crate::settings::LanguageSource {
+                            label: s.label,
+                            path: s.path,
+                            enabled: s.enabled,
+                            is_base: s.is_base,
+                        })
+                        .collect();
+                    self.language_settings.save();
+                    self.library_reload_requested = true;
+                    self.cached_library_summary = None;
                 }
             }
         }

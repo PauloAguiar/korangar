@@ -102,10 +102,33 @@ impl Client {
             && bridge.library_reload_requested
         {
             bridge.library_reload_requested = false;
-            match crate::world::Library::new(&self.game_file_loader) {
+            let language_paths = bridge.language_settings.enabled_overlay_paths();
+            korangar_debug::logging::print_debug!(
+                "[{}] Library reload: {} overlay paths: {:?}",
+                "info".magenta(),
+                language_paths.len(),
+                language_paths
+            );
+            match crate::world::Library::new(&self.game_file_loader, &language_paths) {
                 Ok(new_library) => {
+                    // Log a sample item to verify overlay is applied.
+                    use korangar_simulation::ItemId;
+                    let sample = new_library.get::<crate::world::ItemInfo>(ItemId(501));
+                    korangar_debug::logging::print_debug!(
+                        "[{}] Library reloaded — sample item 501: {}",
+                        "info".magenta(),
+                        sample.identified_name
+                    );
                     self.library = std::sync::Arc::new(new_library);
-                    korangar_debug::logging::print_debug!("[{}] Library reloaded successfully", "info".magenta());
+
+                    // Update the async loader so future metadata loads use the new library.
+                    self.async_loader.set_library(self.library.clone());
+
+                    // Re-resolve cached inventory item names from the new library.
+                    self.client_state
+                        .follow_mut(client_state())
+                        .inventory
+                        .refresh_names(&self.library);
                 }
                 Err(e) => {
                     korangar_debug::logging::print_debug!("[{}] Library reload failed: {}", "error".red(), e);

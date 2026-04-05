@@ -1,7 +1,7 @@
 use std::cmp::PartialEq;
 #[cfg(feature = "debug")]
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 #[cfg(feature = "debug")]
 use std::time::Instant;
 
@@ -82,7 +82,7 @@ pub struct AsyncLoader {
     sprite_loader: Arc<SpriteLoader>,
     texture_loader: Arc<TextureLoader>,
     video_loader: Arc<VideoLoader>,
-    library: Arc<Library>,
+    library: RwLock<Arc<Library>>,
     pending_loads: Arc<Mutex<HashMap<LoaderId, LoadStatus>>>,
     thread_pool: ThreadPool,
     #[cfg(feature = "debug")]
@@ -117,7 +117,7 @@ impl AsyncLoader {
             sprite_loader,
             texture_loader,
             video_loader,
-            library,
+            library: RwLock::new(library),
             pending_loads: Arc::new(Mutex::new(HashMap::new())),
             thread_pool,
             #[cfg(feature = "debug")]
@@ -125,6 +125,17 @@ impl AsyncLoader {
             #[cfg(feature = "debug")]
             program_start: Instant::now(),
         }
+    }
+
+    /// Get a read reference to the current library.
+    fn library(&self) -> std::sync::RwLockReadGuard<'_, Arc<Library>> {
+        self.library.read().unwrap()
+    }
+
+    /// Replace the library with a new version (e.g. after language overlay reload).
+    #[cfg(feature = "debug")]
+    pub fn set_library(&self, library: Arc<Library>) {
+        *self.library.write().unwrap() = library;
     }
 
     /// Get a snapshot of all load events for the debug overlay.
@@ -296,15 +307,15 @@ impl AsyncLoader {
 
     pub fn request_inventory_item_metadata_load(&self, item: InventoryItem<NoMetadata>) -> InventoryItem<ResourceMetadata> {
         let is_identified = item.is_identified();
+        let library = self.library();
 
-        let resource_name = self.library.get::<ItemResource>(ItemResourceKey {
+        let resource_name = library.get::<ItemResource>(ItemResourceKey {
             item_id: item.item_id,
             is_identified,
         });
         let full_path = format!("유저인터페이스\\item\\{resource_name}.bmp");
         let texture = self.request_item_sprite_load(item.item_id, &full_path, ImageType::Color);
-        let name = self
-            .library
+        let name = library
             .get::<ItemName>(ItemNameKey {
                 item_id: item.item_id,
                 is_identified,
@@ -317,14 +328,14 @@ impl AsyncLoader {
     }
 
     pub fn request_shop_item_metadata_load(&self, item: ShopItem<NoMetadata>) -> ShopItem<ResourceMetadata> {
-        let resource_name = self.library.get::<ItemResource>(ItemResourceKey {
+        let library = self.library();
+        let resource_name = library.get::<ItemResource>(ItemResourceKey {
             item_id: item.item_id,
             is_identified: true,
         });
         let full_path = format!("유저인터페이스\\item\\{resource_name}.bmp");
         let texture = self.request_item_sprite_load(item.item_id, &full_path, ImageType::Color);
-        let name = self
-            .library
+        let name = library
             .get::<ItemName>(ItemNameKey {
                 item_id: item.item_id,
                 is_identified: true,
@@ -337,10 +348,9 @@ impl AsyncLoader {
     }
 
     pub fn request_learnable_skill_load(&self, job_id: JobId, skill_id: SkillId, client_tick: ClientTick) -> Option<LearnableSkill> {
-        let skill_information = self.library.try_get::<SkillListInformation>(skill_id)?;
-        let skill_requirements = self
-            .library
-            .try_get::<SkillListRequirements>(SkillListKey::with_job(job_id, skill_id))?;
+        let library = self.library();
+        let skill_information = library.try_get::<SkillListInformation>(skill_id)?;
+        let skill_requirements = library.try_get::<SkillListRequirements>(SkillListKey::with_job(job_id, skill_id))?;
 
         let path = format!("아이템\\{}", skill_information.file_name);
         let sprite = self.request_skill_sprite_load(skill_id, &path);
@@ -374,7 +384,7 @@ impl AsyncLoader {
                 let model_loader = self.model_loader.clone();
                 let texture_loader = self.texture_loader.clone();
                 let video_loader = self.video_loader.clone();
-                let library = self.library.clone();
+                let library = self.library().clone();
 
                 #[cfg(feature = "debug")]
                 let debug_resource = map_name.clone();
@@ -396,7 +406,8 @@ impl AsyncLoader {
     }
 
     pub fn request_skill_tree_layout_load(&self, job_id: JobId, client_tick: ClientTick) -> SkillTreeLayout {
-        let layout = self.library.get::<crate::world::SkillTreeLayout>(job_id);
+        let library = self.library();
+        let layout = library.get::<crate::world::SkillTreeLayout>(job_id);
 
         let tabs = layout
             .tabs
