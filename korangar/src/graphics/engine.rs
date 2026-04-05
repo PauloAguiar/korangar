@@ -739,7 +739,6 @@ impl GraphicsEngine {
         }
     }
 
-    #[cfg(feature = "debug")]
     pub fn device(&self) -> &Device {
         &self.device
     }
@@ -748,7 +747,6 @@ impl GraphicsEngine {
         self.adapter.get_info().backend.to_string()
     }
 
-    #[cfg(feature = "debug")]
     pub fn get_surface_format(&self) -> Option<TextureFormat> {
         self.surface.as_ref().map(|s| s.format())
     }
@@ -834,6 +832,7 @@ impl GraphicsEngine {
         &mut self,
         frame: SurfaceTexture,
         mut instruction: RenderInstruction,
+        game_ui_command_buffer: Option<CommandBuffer>,
         #[cfg(feature = "debug")] overlay_command_buffer: Option<CommandBuffer>,
     ) {
         assert!(instruction.point_light_with_shadows.len() <= NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS);
@@ -872,6 +871,7 @@ impl GraphicsEngine {
             forward_command_buffer,
             sdsm_command_buffer,
             post_processing_command_buffer,
+            game_ui_command_buffer,
             #[cfg(feature = "debug")]
             overlay_command_buffer,
         );
@@ -942,6 +942,7 @@ impl GraphicsEngine {
         forward_command_buffer: CommandBuffer,
         sdsm_command_buffer: CommandBuffer,
         post_processing_command_buffer: CommandBuffer,
+        game_ui_command_buffer: Option<CommandBuffer>,
         #[cfg(feature = "debug")] overlay_command_buffer: Option<CommandBuffer>,
     ) {
         // We have gathered all data for the next frame and can now wait until the GPU
@@ -988,6 +989,10 @@ impl GraphicsEngine {
             sdsm_command_buffer,
             post_processing_command_buffer,
         ];
+
+        if let Some(game_ui) = game_ui_command_buffer {
+            buffers.push(game_ui);
+        }
 
         #[cfg(feature = "debug")]
         if let Some(overlay) = overlay_command_buffer {

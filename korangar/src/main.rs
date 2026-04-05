@@ -47,6 +47,7 @@ mod async_loads;
 #[cfg(feature = "debug")]
 mod debug_overlay_bridge;
 mod game_action;
+mod game_ui;
 mod game_settings;
 mod init;
 mod interface_effects;
@@ -339,6 +340,9 @@ struct Client {
     pub(crate) client_state: State<ClientState>,
     /// Side effects from gameplay event processing, consumed after each event.
     pub(crate) interface_effects: Vec<crate::interface::effect::InterfaceEffect>,
+
+    // ── Game UI (egui, always active) ──────────────────────
+    pub(crate) game_ui: Option<crate::game_ui::GameUi>,
 
     // ── Debug overlay (egui) ──────────────────────────────
     #[cfg(feature = "debug")]

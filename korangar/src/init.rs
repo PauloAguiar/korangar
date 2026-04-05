@@ -442,6 +442,7 @@ impl Client {
             client_state,
             interface_effects: Vec::new(),
 
+            game_ui: None,
             #[cfg(feature = "debug")]
             debug_overlay_bridge: None,
             #[cfg(feature = "debug")]

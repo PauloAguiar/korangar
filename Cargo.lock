@@ -2136,6 +2136,8 @@ dependencies = [
  "cosmic-text",
  "ctrlc",
  "ddsfile",
+ "egui",
+ "egui-wgpu",
  "egui-winit",
  "encoding_rs",
  "fast-srgb8",

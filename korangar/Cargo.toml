@@ -51,13 +51,15 @@ sys-locale = { workspace = true }
 walkdir = { workspace = true }
 wgpu = { workspace = true, features = ["static-dxc", "spirv"] }
 winit = { workspace = true }
-egui-winit = { workspace = true, optional = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+egui-winit = { workspace = true }
 
 [build-dependencies]
 sevenz-rust2 = { workspace = true, features = ["compress"] }
 
 [features]
-debug = ["korangar-audio/debug", "korangar-debug", "korangar-debug/overlay", "korangar-input/debug", "korangar-interface/debug", "korangar-networking/debug", "korangar-simulation/debug", "ragnarok-packets/debug", "ragnarok-packets/packet-metadata", "egui-winit"]
+debug = ["korangar-audio/debug", "korangar-debug", "korangar-debug/overlay", "korangar-input/debug", "korangar-interface/debug", "korangar-networking/debug", "korangar-simulation/debug", "ragnarok-packets/debug", "ragnarok-packets/packet-metadata"]
 plain = ["korangar-debug/plain"]
 unicode = ["korangar-debug/unicode"]
 flac = ["korangar-audio/flac"]

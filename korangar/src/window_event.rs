@@ -66,6 +66,19 @@ impl ApplicationHandler for Client {
                 );
 
             window.set_visible(true);
+
+            // Lazily construct the game UI on first resume.
+            if self.game_ui.is_none() {
+                let surface_format = self
+                    .graphics_engine
+                    .get_surface_format()
+                    .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
+                self.game_ui = Some(crate::game_ui::GameUi::new(
+                    self.graphics_engine.device(),
+                    surface_format,
+                    window,
+                ));
+            }
         }
 
         if *self.client_state.follow(client_state().audio_settings().mute_on_focus_loss()) {
@@ -74,6 +87,16 @@ impl ApplicationHandler for Client {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
+        // Forward events to the game UI.
+        let game_ui_wants_pointer = if let Some(game_ui) = self.game_ui.as_mut()
+            && let Some(window) = self.window.as_ref()
+        {
+            let _ = game_ui.handle_event(window, &event);
+            game_ui.wants_pointer_input()
+        } else {
+            false
+        };
+
         // Forward events to the debug overlay and check if egui wants input.
         #[cfg(feature = "debug")]
         let (egui_wants_pointer, egui_wants_keyboard) = if let Some(bridge) = self.debug_overlay_bridge.as_mut()
@@ -130,6 +153,10 @@ impl ApplicationHandler for Client {
 
                 // But reset the input system when egui takes focus so the
                 // game doesn't act on clicks meant for the overlay.
+                if game_ui_wants_pointer {
+                    self.input_system.reset();
+                    return;
+                }
                 #[cfg(feature = "debug")]
                 if egui_wants_pointer {
                     self.input_system.reset();
@@ -137,6 +164,9 @@ impl ApplicationHandler for Client {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if game_ui_wants_pointer {
+                    return;
+                }
                 #[cfg(feature = "debug")]
                 if egui_wants_pointer {
                     return;

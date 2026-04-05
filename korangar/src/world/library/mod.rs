@@ -23,7 +23,7 @@ pub use self::item_resource::{ItemResource, ItemResourceKey};
 pub use self::job_identity::JobIdentity;
 pub use self::map_sky_data::MapSkyData;
 pub use self::skill_tree::SkillTreeLayout;
-pub use self::state_icon_info::StateIconInfo;
+pub use self::state_icon_info::{StateIconCategory, StateIconInfo};
 use crate::loaders::GameFileLoader;
 pub use crate::world::library::skill_information::SkillListInformation;
 pub use crate::world::library::skill_requirements::{SkillListKey, SkillListRequirements};

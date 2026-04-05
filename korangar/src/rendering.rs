@@ -139,6 +139,48 @@ impl Client {
         #[cfg(feature = "debug")]
         debug_overlay_measurement.stop();
 
+        // Render the game UI (status effects bar).
+        let game_ui_command_buffer: Option<wgpu::CommandBuffer> = if let Some(game_ui) = self.game_ui.as_mut()
+            && let Some(window) = self.window.as_ref()
+        {
+            let shared_state = self.sim_thread.lock_game_state();
+            let shared_effects = shared_state.status_effects.read().clone();
+            drop(shared_state);
+
+            let now = std::time::Instant::now();
+            let effects: Vec<crate::game_ui::StatusEffectData> = shared_effects
+                .iter()
+                .filter(|e| e.active)
+                .filter_map(|e| {
+                    let info = self.library.try_get::<crate::world::StateIconInfo>(e.index)?;
+                    Some(crate::game_ui::StatusEffectData {
+                        name: info.name.clone(),
+                        category: info.category,
+                        description: info.description.clone(),
+                        remaining_secs: e.remaining_ms as f32 / 1000.0,
+                        duration_secs: e.duration_ms as f32 / 1000.0,
+                    })
+                })
+                .collect();
+
+            if effects.is_empty() {
+                None
+            } else {
+                let window_size = self.graphics_engine.get_window_size();
+                let frame_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                Some(game_ui.render(
+                    self.graphics_engine.device(),
+                    &self.queue,
+                    window,
+                    &frame_view,
+                    [window_size.x as u32, window_size.y as u32],
+                    &effects,
+                ))
+            }
+        } else {
+            None
+        };
+
         // Main map update and render loop
         if let Some(map) = self.map.as_ref() {
             #[cfg(feature = "debug")]
@@ -928,6 +970,7 @@ impl Client {
             self.graphics_engine.render_next_frame(
                 frame,
                 render_instruction,
+                game_ui_command_buffer,
                 #[cfg(feature = "debug")]
                 overlay_command_buffer,
             );
@@ -941,6 +984,7 @@ impl Client {
             self.graphics_engine.render_next_frame(
                 frame,
                 RenderInstruction::default(),
+                game_ui_command_buffer,
                 #[cfg(feature = "debug")]
                 overlay_command_buffer,
             );
