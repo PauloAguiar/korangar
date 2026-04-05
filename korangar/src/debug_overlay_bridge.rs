@@ -1003,6 +1003,11 @@ impl DebugOverlayBridge {
             }
         }
 
+        // 22b. Process sim history dump request.
+        if overlay.dump_sim_history_requested {
+            ctx.sim_thread.send_game(korangar_simulation::GameCommand::DumpSimHistory);
+        }
+
         // 23. Process admin commands (sent as chat messages to the server).
         let player_name = ctx.client_state.follow(client_state().player_name()).clone();
         for cmd in overlay.admin_commands.drain(..) {

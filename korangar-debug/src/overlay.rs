@@ -845,6 +845,8 @@ pub struct DebugOverlay {
     library_summary: LibrarySummary,
     /// Library viewer: commands generated during the last frame.
     pub library_commands: Vec<LibraryCommand>,
+    /// Whether a sim history dump was requested this frame.
+    pub dump_sim_history_requested: bool,
     /// Library viewer: text filter for table entries.
     library_filter: String,
     /// Library viewer: selected table index.
@@ -1015,6 +1017,7 @@ impl DebugOverlay {
             library_window_open: false,
             library_summary: LibrarySummary::default(),
             library_commands: Vec::new(),
+            dump_sim_history_requested: false,
             library_filter: String::new(),
             library_selected_table: 0,
             config_window_open: false,
@@ -1298,6 +1301,8 @@ impl DebugOverlay {
         let library_commands = &mut self.library_commands;
         let library_filter = &mut self.library_filter;
         let library_selected_table = &mut self.library_selected_table;
+        self.dump_sim_history_requested = false;
+        let dump_sim_history = &mut self.dump_sim_history_requested;
         let config_window_open = &mut self.config_window_open;
         let config_selected = &mut self.config_selected;
         let config_text = &mut self.config_text;
@@ -1410,6 +1415,12 @@ impl DebugOverlay {
                                 player_stats, status_effects, skills_entries, inventory_entries,
                                 hotbar_tabs, keybinding_entries, packet_entries, file_tree,
                             );
+                        }
+                        if ui.small_button("Dump Sim History")
+                            .on_hover_text("Dump last 30s of simulation ticks to a text file")
+                            .clicked()
+                        {
+                            *dump_sim_history = true;
                         }
                     });
                     ui.separator();

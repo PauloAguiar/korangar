@@ -2,6 +2,8 @@ pub mod collision;
 pub mod entity_state;
 pub mod game_sim_system;
 pub mod game_timer;
+#[cfg(feature = "debug")]
+pub mod history;
 mod lobby_handler;
 pub mod lobby_system;
 mod map_handler;
