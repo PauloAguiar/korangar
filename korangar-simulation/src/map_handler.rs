@@ -1,6 +1,6 @@
 use cgmath::Point3;
 use korangar_networking::{MapConnectionSender, MapServerPacket, NetworkEvent};
-use ragnarok_packets::{Direction, EntityId};
+use ragnarok_packets::EntityId;
 
 use crate::entity_state::SimEntityState;
 use crate::sim_event::SimEvent;
@@ -72,6 +72,7 @@ impl SimulationState {
                     player.tile_position = position;
                     player.position = Point3::new(0.0, 0.0, 0.0);
                     player.movement = None;
+                    player.movement_interpolation = None;
                     player.idle = true;
                 }
                 self.clear_map_state(false);
@@ -511,6 +512,7 @@ impl SimulationState {
             NetworkEvent::PlayerStandUp { entity_id } => {
                 if let Some(entity) = self.find_entity_mut(entity_id) {
                     entity.movement = None;
+                    entity.movement_interpolation = None;
                     entity.idle = true;
                 }
                 return;
@@ -582,6 +584,7 @@ impl SimulationState {
             } => {
                 if let Some(entity) = self.find_entity_mut(destination_entity_id) {
                     entity.movement = None;
+                    entity.movement_interpolation = None;
                     entity.idle = true;
                 }
                 sim_events.push(SimEvent::DamageEffect {
@@ -677,7 +680,7 @@ impl SimulationState {
                             entity_id: entity_data.entity_id,
                             position: world_pos,
                             tile_position: tile_pos,
-                            direction: Direction::South,
+                            direction: entity_data.position.direction,
                             movement: None,
                             idle: true,
                             movement_interpolation: None,
@@ -780,7 +783,7 @@ impl SimulationState {
                             entity_id: entity_data.entity_id,
                             position: Point3::new(0.0, 0.0, 0.0),
                             tile_position: tile_pos,
-                            direction: Direction::South,
+                            direction: entity_data.position.direction,
                             movement: None,
                             idle: true,
                             movement_interpolation: None,

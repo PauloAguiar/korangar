@@ -7845,4 +7845,172 @@ mod sim_state_tests {
         orch.pump(vec![LobbyCommand::DisconnectFromCharacter], vec![], vec![], &mut login, &mut character, &mut map);
         assert_eq!(character.disconnect_count, before + 1);
     }
+
+    // ── ChangeMap clears stale movement_interpolation ───────────────
+
+    /// Regression test: when the player walks through a portal,
+    /// ChangeMap must clear both `movement` AND `movement_interpolation`.
+    /// Previously only `movement` was cleared, leaving stale interpolation
+    /// data from the old map. The render thread would then interpolate the
+    /// player to old-map coordinates on the new map.
+    #[test]
+    fn change_map_clears_movement_interpolation() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_map();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+
+        // Set up player at (1,1) with active movement and interpolation.
+        let mut player = make_player(EntityId(1), 1, 1, 150);
+        player.movement = Some(crate::entity_state::SimMovement::new(vec![
+            crate::entity_state::SimStep {
+                arrival_position: TilePosition { x: 1, y: 1 },
+                arrival_timestamp: 100,
+            },
+            crate::entity_state::SimStep {
+                arrival_position: TilePosition { x: 2, y: 1 },
+                arrival_timestamp: 300,
+            },
+        ]));
+        player.movement_interpolation = Some(crate::entity_state::MovementInterpolation {
+            from_position: cgmath::Point3::new(7.5, 0.0, 7.5),
+            to_position: cgmath::Point3::new(12.5, 0.0, 7.5),
+            from_tick: 100,
+            to_tick: 300,
+        });
+        player.idle = false;
+        state.player = Some(player);
+
+        // Portal triggers ChangeMap.
+        state.tick(
+            vec![],
+            vec![NetworkEvent::ChangeMap {
+                map_name: "new_map".to_string(),
+                position: TilePosition { x: 50, y: 50 },
+            }],
+            &mut net,
+        );
+
+        let player = state.player.as_ref().unwrap();
+        assert_eq!(player.tile_position, TilePosition { x: 50, y: 50 });
+        assert!(player.movement.is_none(), "movement should be cleared on ChangeMap");
+        assert!(
+            player.movement_interpolation.is_none(),
+            "movement_interpolation should be cleared on ChangeMap"
+        );
+        assert!(player.idle);
+    }
+
+    /// AddEntity preserves the direction from the server.
+    #[test]
+    fn add_entity_preserves_direction() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_map();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+
+        state.tick(
+            vec![],
+            vec![NetworkEvent::AddEntity {
+                entity_data: EntityData {
+                    entity_id: EntityId(42),
+                    movement_speed: 200,
+                    job_id: JobId(86),
+                    head: 0,
+                    position: WorldPosition {
+                        x: 2,
+                        y: 2,
+                        direction: ragnarok_packets::Direction::NorthWest,
+                    },
+                    destination: None,
+                    health_points: 100,
+                    maximum_health_points: 100,
+                    head_direction: 0,
+                    sex: Sex::Female,
+                },
+            }],
+            &mut net,
+        );
+
+        let entity = state.entities.get(&EntityId(42)).unwrap();
+        assert_eq!(
+            u16::from(entity.direction),
+            u16::from(ragnarok_packets::Direction::NorthWest),
+            "entity direction should match what the server sent, not default to South"
+        );
+    }
+
+    /// AddEntity without collision data also preserves direction.
+    #[test]
+    fn add_entity_without_collision_preserves_direction() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_map();
+        // No collision data — placeholder path.
+
+        state.tick(
+            vec![],
+            vec![NetworkEvent::AddEntity {
+                entity_data: EntityData {
+                    entity_id: EntityId(42),
+                    movement_speed: 200,
+                    job_id: JobId(86),
+                    head: 0,
+                    position: WorldPosition {
+                        x: 2,
+                        y: 2,
+                        direction: ragnarok_packets::Direction::West,
+                    },
+                    destination: None,
+                    health_points: 100,
+                    maximum_health_points: 100,
+                    head_direction: 0,
+                    sex: Sex::Female,
+                },
+            }],
+            &mut net,
+        );
+
+        let entity = state.entities.get(&EntityId(42)).unwrap();
+        assert_eq!(
+            u16::from(entity.direction),
+            u16::from(ragnarok_packets::Direction::West),
+            "entity direction should be preserved even without collision data"
+        );
+    }
+
+    /// DamageEffect clears both movement and movement_interpolation.
+    #[test]
+    fn damage_effect_clears_movement_interpolation() {
+        let mut state = SimulationState::default();
+        let mut net = new_mock_map();
+        state.collision_data = Some(test_collision_5x5());
+        state.ready = true;
+
+        // Set up player with active interpolation.
+        let mut player = make_player(EntityId(1), 1, 1, 150);
+        player.movement_interpolation = Some(crate::entity_state::MovementInterpolation {
+            from_position: cgmath::Point3::new(7.5, 0.0, 7.5),
+            to_position: cgmath::Point3::new(12.5, 0.0, 7.5),
+            from_tick: 100,
+            to_tick: 300,
+        });
+        player.idle = false;
+        state.player = Some(player);
+
+        state.tick(
+            vec![],
+            vec![NetworkEvent::DamageEffect {
+                source_entity_id: EntityId(99),
+                destination_entity_id: EntityId(1),
+                damage_amount: Some(10),
+                attack_duration: 100,
+                is_critical: false,
+            }],
+            &mut net,
+        );
+
+        let player = state.player.as_ref().unwrap();
+        assert!(player.movement_interpolation.is_none(), "damage should clear interpolation");
+        assert!(player.idle);
+    }
 }
