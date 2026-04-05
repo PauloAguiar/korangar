@@ -81,6 +81,24 @@ impl Table for MapSkyData {
 }
 
 impl MapSkyData {
+    /// Debug: whether fog is enabled.
+    #[cfg(feature = "debug")]
+    pub fn bg_fog(&self) -> bool {
+        self.bg_fog
+    }
+
+    /// Debug: whether stars are enabled.
+    #[cfg(feature = "debug")]
+    pub fn star_effect(&self) -> bool {
+        self.star_effect
+    }
+
+    /// Debug: number of cloud effects.
+    #[cfg(feature = "debug")]
+    pub fn cloud_effect_count(&self) -> usize {
+        self.cloud_effect.len()
+    }
+
     fn parse_map_sky_data(table: &mlua::Table) -> MapSkyData {
         let mut cloud_effect = Vec::new();
 

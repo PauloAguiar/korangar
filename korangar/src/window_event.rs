@@ -76,12 +76,12 @@ impl ApplicationHandler for Client {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
         // Forward events to the debug overlay and check if egui wants input.
         #[cfg(feature = "debug")]
-        let (egui_wants_pointer, egui_wants_keyboard) = if let Some(overlay) = self.debug_overlay.as_mut()
-            && overlay.is_visible()
+        let (egui_wants_pointer, egui_wants_keyboard) = if let Some(bridge) = self.debug_overlay_bridge.as_mut()
+            && bridge.is_visible()
             && let Some(window) = self.window.as_ref()
         {
-            let _ = overlay.handle_event(window, &event);
-            (overlay.wants_pointer_input(), overlay.wants_keyboard_input())
+            let _ = bridge.handle_event(window, &event);
+            (bridge.wants_pointer_input(), bridge.wants_keyboard_input())
         } else {
             (false, false)
         };

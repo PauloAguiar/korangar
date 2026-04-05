@@ -7,10 +7,10 @@ use crate::loaders::GameFileLoader;
 
 #[derive(Debug, Clone)]
 pub struct ItemInfo {
-    pub(super) identified_name: ItemName,
-    pub(super) unidentified_name: ItemName,
-    pub(super) identified_resource: ItemResource,
-    pub(super) unidentified_resource: ItemResource,
+    pub identified_name: ItemName,
+    pub unidentified_name: ItemName,
+    pub identified_resource: ItemResource,
+    pub unidentified_resource: ItemResource,
 }
 
 impl Table for ItemInfo {

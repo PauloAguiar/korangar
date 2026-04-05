@@ -73,6 +73,54 @@ impl Library {
     pub fn try_get<T: Table>(&self, key: T::Key<'_>) -> Option<&T> {
         T::try_get(self, key)
     }
+
+    /// Debug: iterate over the job identity table.
+    #[cfg(feature = "debug")]
+    pub fn job_identities(&self) -> &HashMap<korangar_simulation::JobId, JobIdentity> {
+        &self.job_identity_table
+    }
+
+    /// Debug: iterate over the item info table.
+    #[cfg(feature = "debug")]
+    pub fn item_infos(&self) -> &HashMap<korangar_simulation::ItemId, ItemInfo> {
+        &self.item_info_table
+    }
+
+    /// Debug: iterate over the map sky data table.
+    #[cfg(feature = "debug")]
+    pub fn map_sky_data_entries(&self) -> &HashMap<String, MapSkyData> {
+        &self.map_sky_data_table
+    }
+
+    /// Debug: iterate over the skill information table.
+    #[cfg(feature = "debug")]
+    pub fn skill_informations(&self) -> &HashMap<korangar_simulation::SkillId, SkillListInformation> {
+        &self.skill_information_table
+    }
+
+    /// Debug: iterate over the skill requirements table.
+    #[cfg(feature = "debug")]
+    pub fn skill_requirements(&self) -> &HashMap<SkillListKey, SkillListRequirements> {
+        &self.skill_requirements_table
+    }
+
+    /// Debug: iterate over the skill tree table.
+    #[cfg(feature = "debug")]
+    pub fn skill_trees(&self) -> &HashMap<korangar_simulation::JobId, SkillTreeLayout> {
+        &self.skill_tree_table
+    }
+
+    /// Debug: iterate over the baby job table.
+    #[cfg(feature = "debug")]
+    pub fn baby_jobs(&self) -> &HashMap<korangar_simulation::JobId, IsBabyJob> {
+        &self.baby_job_table
+    }
+
+    /// Debug: iterate over the state icon info table.
+    #[cfg(feature = "debug")]
+    pub fn state_icon_infos(&self) -> &HashMap<u16, StateIconInfo> {
+        &self.state_icon_info_table
+    }
 }
 
 /// Trait for compacting a hash map after it is completely populated.

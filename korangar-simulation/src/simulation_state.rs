@@ -188,6 +188,9 @@ impl SimulationState {
                 GameCommand::ActivateHotbarSlot { slot } => {
                     self.process_hotbar_activation(slot, net, sim_events);
                 }
+                GameCommand::RequestSkillTargeting { skill_id, skill_level } => {
+                    self.process_direct_skill_targeting(skill_id, skill_level, net, sim_events);
+                }
                 GameCommand::ResolveSkillTarget {
                     target_entity,
                     target_position,
@@ -320,6 +323,68 @@ impl SimulationState {
                 let account_id = ragnarok_packets::AccountId(self.player.as_ref().map(|p| p.entity_id.0).unwrap_or(0));
                 drop(shared);
                 net.send(MapServerPacket::UseItem { index, account_id });
+            }
+        }
+    }
+
+    /// Enter skill targeting mode for a skill directly (not from hotbar).
+    /// Looks up the skill type from the skill tree and either casts
+    /// immediately (SelfCast) or enters targeting mode (Attack/Support/Ground/Trap).
+    fn process_direct_skill_targeting(
+        &mut self,
+        skill_id: ragnarok_packets::SkillId,
+        skill_level: ragnarok_packets::SkillLevel,
+        net: &mut impl MapConnectionSender,
+        sim_events: &mut Vec<SimEvent>,
+    ) {
+        let shared = self.shared_state.read().unwrap();
+
+        let Some(skill_info) = shared.skill_tree.read().iter().find(|s| s.skill_id == skill_id) else {
+            return; // Skill not learned.
+        };
+        let skill_type = skill_info.skill_type;
+        let player_entity_id = self.player.as_ref().map(|p| p.entity_id).unwrap_or(EntityId(0));
+        drop(shared);
+
+        match skill_type {
+            ragnarok_packets::SkillType::Passive => {}
+            ragnarok_packets::SkillType::SelfCast => {
+                if skill_id == Self::ROLLING_CUTTER_ID {
+                    net.send(MapServerPacket::CastChannelingSkill {
+                        skill_id,
+                        skill_level,
+                        target_id: player_entity_id,
+                    });
+                } else {
+                    net.send(MapServerPacket::CastSkill {
+                        skill_id,
+                        skill_level,
+                        target_id: player_entity_id,
+                    });
+                }
+            }
+            ragnarok_packets::SkillType::Attack => {
+                let request = crate::shared_state::SkillTargetingRequest::Entity {
+                    skill_id,
+                    skill_level,
+                    fallback_self_cast: false,
+                };
+                self.pending_skill_targeting = Some(request.clone());
+                sim_events.push(SimEvent::SkillTargetingRequested { request });
+            }
+            ragnarok_packets::SkillType::Support => {
+                let request = crate::shared_state::SkillTargetingRequest::Entity {
+                    skill_id,
+                    skill_level,
+                    fallback_self_cast: true,
+                };
+                self.pending_skill_targeting = Some(request.clone());
+                sim_events.push(SimEvent::SkillTargetingRequested { request });
+            }
+            ragnarok_packets::SkillType::Ground | ragnarok_packets::SkillType::Trap => {
+                let request = crate::shared_state::SkillTargetingRequest::Ground { skill_id, skill_level };
+                self.pending_skill_targeting = Some(request.clone());
+                sim_events.push(SimEvent::SkillTargetingRequested { request });
             }
         }
     }

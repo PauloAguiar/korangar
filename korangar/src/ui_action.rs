@@ -169,27 +169,18 @@ impl Client {
             }
             #[cfg(feature = "debug")]
             UiEvent::ToggleDebugOverlay => {
-                if let Some(overlay) = self.debug_overlay.as_mut() {
-                    overlay.toggle_visibility();
+                if let Some(bridge) = self.debug_overlay_bridge.as_mut() {
+                    bridge.toggle_visibility();
                 } else if let Some(window) = self.window.as_ref() {
                     if let Some(surface_format) = self.graphics_engine.get_surface_format() {
-                        let mut overlay = if let Some(receiver) = self.packet_receiver.take() {
-                            korangar_debug::overlay::DebugOverlay::with_packet_receiver(
-                                self.graphics_engine.device(),
-                                surface_format,
-                                window,
-                                receiver,
-                            )
-                        } else {
-                            korangar_debug::overlay::DebugOverlay::new(
-                                self.graphics_engine.device(),
-                                surface_format,
-                                window,
-                            )
-                        };
-                        overlay.set_keybindings(Self::build_keybinding_display_entries(&self.keybinding_settings));
-                        overlay.set_packet_templates(Self::build_packet_templates());
-                        self.debug_overlay = Some(overlay);
+                        let bridge = crate::debug_overlay_bridge::DebugOverlayBridge::new(
+                            self.graphics_engine.device(),
+                            surface_format,
+                            window,
+                            self.packet_receiver.take(),
+                            &self.keybinding_settings,
+                        );
+                        self.debug_overlay_bridge = Some(bridge);
                     }
                 }
             }

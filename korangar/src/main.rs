@@ -44,6 +44,8 @@ mod system;
 mod world;
 
 mod async_loads;
+#[cfg(feature = "debug")]
+mod debug_overlay_bridge;
 mod game_action;
 mod game_settings;
 mod init;
@@ -226,16 +228,6 @@ fn initialize_shutdown_signal() {
     .expect("Error setting Ctrl-C handler");
 }
 
-#[cfg(feature = "debug")]
-struct ActiveStatusEffect {
-    index: u16,
-    entity_id: korangar_simulation::EntityId,
-    started: std::time::Instant,
-    duration_ms: u32,
-    remaining_ms: u32,
-    values: [u32; 3],
-}
-
 use crate::rendering::FrameContext;
 use crate::state_sync::SharedStateGenerations;
 
@@ -328,8 +320,6 @@ struct Client {
     pub(crate) hotkey_rotates: std::collections::HashMap<u16, u8>,
     #[cfg(feature = "debug")]
     pub(crate) cached_combat_stats: Vec<(String, String)>,
-    #[cfg(feature = "debug")]
-    pub(crate) active_status_effects: Vec<ActiveStatusEffect>,
     pub(crate) graphics_engine: GraphicsEngine,
     pub(crate) queue: Queue,
     #[cfg(feature = "debug")]
@@ -352,11 +342,7 @@ struct Client {
 
     // ── Debug overlay (egui) ──────────────────────────────
     #[cfg(feature = "debug")]
-    pub(crate) debug_overlay: Option<korangar_debug::overlay::DebugOverlay>,
-    #[cfg(feature = "debug")]
-    pub(crate) action_history: crate::interface::debug_overlay::ActionHistory,
-    #[cfg(feature = "debug")]
-    pub(crate) perf_rate_tracker: crate::interface::debug_overlay::PerformanceRateTracker,
+    pub(crate) debug_overlay_bridge: Option<crate::debug_overlay_bridge::DebugOverlayBridge>,
     #[cfg(feature = "debug")]
     pub(crate) packet_receiver: Option<std::sync::mpsc::Receiver<korangar_debug::overlay::PacketEntry>>,
 }
@@ -390,10 +376,16 @@ impl Client {
 
         // TODO: Shouldn't this happen later? After the scaling has been potentially
         // changed by the UI.
+        #[cfg(feature = "debug")]
+        let scaling_measurement = Profiler::start_measurement("update scaling");
+
         let scaling = *self.client_state.follow(client_state().interface_settings().scaling());
         self.bottom_interface_renderer.update_scaling(scaling);
         self.middle_interface_renderer.update_scaling(scaling);
         self.top_interface_renderer.update_scaling(scaling);
+
+        #[cfg(feature = "debug")]
+        scaling_measurement.stop();
 
         let frame = self.graphics_engine.wait_for_next_frame();
 
@@ -410,7 +402,16 @@ impl Client {
         let mut input_report = self.input_system.update_delta(client_tick);
         input_report.mouse_target = PickerTarget::from(self.graphics_engine.get_picker_value());
 
+        #[cfg(feature = "debug")]
+        let consume_state_measurement = Profiler::start_measurement("consume shared state");
+
         let mut snapshot = self.consume_shared_state();
+
+        #[cfg(feature = "debug")]
+        consume_state_measurement.stop();
+
+        #[cfg(feature = "debug")]
+        let sync_entities_measurement = Profiler::start_measurement("sync entities");
 
         self.sync_entities(
             &snapshot.entity_states,
@@ -419,6 +420,9 @@ impl Client {
             client_tick,
             delta_time,
         );
+
+        #[cfg(feature = "debug")]
+        sync_entities_measurement.stop();
 
         // For the debug overlay, always read the latest sim entity states
         // directly from shared state (the snapshot only contains them on
@@ -450,27 +454,42 @@ impl Client {
         picker_measurement.stop();
 
         #[cfg(feature = "debug")]
-        let network_event_measurement = Profiler::start_measurement("process ui effects");
+        let ui_effects_measurement = Profiler::start_measurement("process ui effects");
 
-        // Apply persistent state (skills, inventory, hotbar, dialog, etc.)
-        // and process one-shot sim events (damage particles, entity
-        // animations) and interface effects (window open/close) from the
-        // simulation thread's frame output.
-        self.apply_persistent_state(snapshot, client_tick);
+        {
+            #[cfg(feature = "debug")]
+            profile_block!("apply persistent state");
 
-        // Poll shared state for transitions AFTER SimEvents and persistent
-        // state so that SetInventory, stats, skills from the same frame are
-        // applied first. ChangeToMap resets generation counters, forcing
-        // re-application on the next frame.
-        self.poll_lobby_state(client_tick);
+            // Apply persistent state (skills, inventory, hotbar, dialog, etc.)
+            // and process one-shot sim events (damage particles, entity
+            // animations) and interface effects (window open/close) from the
+            // simulation thread's frame output.
+            self.apply_persistent_state(snapshot, client_tick);
+        }
 
-        // Drain accumulated interface effects (window open/close, sound
-        // effects, error dialogs) produced by sim event processing, lobby
-        // polling, and persistent state application above.
-        self.process_interface_effects();
+        {
+            #[cfg(feature = "debug")]
+            profile_block!("poll lobby state");
+
+            // Poll shared state for transitions AFTER SimEvents and persistent
+            // state so that SetInventory, stats, skills from the same frame are
+            // applied first. ChangeToMap resets generation counters, forcing
+            // re-application on the next frame.
+            self.poll_lobby_state(client_tick);
+        }
+
+        {
+            #[cfg(feature = "debug")]
+            profile_block!("process interface effects");
+
+            // Drain accumulated interface effects (window open/close, sound
+            // effects, error dialogs) produced by sim event processing, lobby
+            // polling, and persistent state application above.
+            self.process_interface_effects();
+        }
 
         #[cfg(feature = "debug")]
-        network_event_measurement.stop();
+        ui_effects_measurement.stop();
 
         #[cfg(feature = "debug")]
         let input_event_measurement = Profiler::start_measurement("process user events");
@@ -591,6 +610,9 @@ impl Client {
             },
         );
 
+        #[cfg(feature = "debug")]
+        let apply_state_measurement = Profiler::start_measurement("apply state");
+
         // Unset the highlighted skill just before applying. That way, if the skill is
         // still hovered the value will be the same as before, if not it will clear the
         // highlighted.
@@ -604,6 +626,9 @@ impl Client {
                 _errors.into_iter().for_each(|error| print_debug!("path: {}", error.type_name));
             }
         }
+
+        #[cfg(feature = "debug")]
+        apply_state_measurement.stop();
     }
 
     fn process_input_event(

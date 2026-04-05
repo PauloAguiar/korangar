@@ -419,8 +419,6 @@ impl Client {
             hotkey_rotates: std::collections::HashMap::new(),
             #[cfg(feature = "debug")]
             cached_combat_stats: Vec::new(),
-            #[cfg(feature = "debug")]
-            active_status_effects: Vec::new(),
             graphics_engine,
             queue,
             #[cfg(feature = "debug")]
@@ -445,11 +443,7 @@ impl Client {
             interface_effects: Vec::new(),
 
             #[cfg(feature = "debug")]
-            debug_overlay: None,
-            #[cfg(feature = "debug")]
-            action_history: crate::interface::debug_overlay::ActionHistory::new(),
-            #[cfg(feature = "debug")]
-            perf_rate_tracker: crate::interface::debug_overlay::PerformanceRateTracker::new(),
+            debug_overlay_bridge: None,
             #[cfg(feature = "debug")]
             packet_receiver: Some(egui_packet_receiver),
         })

@@ -103,6 +103,9 @@ impl Client {
         // Movement is interpolated per-frame from pre-computed sim data
         // for smooth animation at any render rate.
         {
+            #[cfg(feature = "debug")]
+            profile_block!("animation and fade");
+
             let client = self.client_state.follow_mut(client_state());
 
             client
@@ -120,6 +123,9 @@ impl Client {
         // Phase 2: Process animation-driven events (sound effects).
         // Needs camera for frame selection and audio engine for playback.
         {
+            #[cfg(feature = "debug")]
+            profile_block!("animation events");
+
             let client = self.client_state.follow_mut(client_state());
 
             client.entities.iter_mut().for_each(|entity| {

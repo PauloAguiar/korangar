@@ -118,6 +118,12 @@ pub enum GameCommand {
     UseItem(ragnarok_packets::InventoryIndex),
 
     // ── Skills ─────────────────────────────────
+    /// Enter skill targeting mode for a skill directly (bypasses hotbar).
+    /// Used by the debug overlay's skill inspector.
+    RequestSkillTargeting {
+        skill_id: ragnarok_packets::SkillId,
+        skill_level: ragnarok_packets::SkillLevel,
+    },
     CastSkill {
         skill_id: ragnarok_packets::SkillId,
         skill_level: ragnarok_packets::SkillLevel,
@@ -208,6 +214,7 @@ impl GameCommand {
                 | GameCommand::PlayerInteractRequest { .. }
                 | GameCommand::PickUpItemRequest { .. }
                 | GameCommand::ActivateHotbarSlot { .. }
+                | GameCommand::RequestSkillTargeting { .. }
                 | GameCommand::ResolveSkillTarget { .. }
                 | GameCommand::SetHotkeyData { .. }
                 | GameCommand::StopHotbarSlot { .. }

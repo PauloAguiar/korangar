@@ -10,6 +10,14 @@ use crate::loaders::GameFileLoader;
 
 pub struct JobIdentity(Cow<'static, str>);
 
+impl JobIdentity {
+    /// Get the identity string.
+    #[cfg(feature = "debug")]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl Display for JobIdentity {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
