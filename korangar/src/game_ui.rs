@@ -797,14 +797,22 @@ impl GameUi {
         min_size: f32,
         max_size: f32,
         layout: Option<(&mut LayoutDirection, bool)>,
+        extra_controls: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
         let area_id = egui::Id::new(window_id).with("controls");
-        let screen = ctx.screen_rect();
         let gap = 4.0;
+        // Estimate controls panel height (~22px). If not enough room above, flip below.
+        let panel_height = 22.0;
+        let above = window_rect.min.y - gap - panel_height >= 0.0;
+        let (anchor_y, pivot) = if above {
+            (window_rect.min.y - gap, egui::Align2::CENTER_BOTTOM)
+        } else {
+            (window_rect.max.y + gap, egui::Align2::CENTER_TOP)
+        };
 
         egui::Area::new(area_id)
-            .fixed_pos(egui::pos2(window_rect.center().x, window_rect.min.y - gap))
-            .pivot(egui::Align2::CENTER_BOTTOM)
+            .fixed_pos(egui::pos2(window_rect.center().x, anchor_y))
+            .pivot(pivot)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::NONE
@@ -855,6 +863,11 @@ impl GameUi {
                                         *layout = layout.toggle_growth();
                                     }
                                 }
+                            }
+
+                            // Extra controls (e.g. per-line, preview count for status effects).
+                            if let Some(extra) = extra_controls {
+                                extra(ui);
                             }
                         });
                     });
@@ -1017,94 +1030,45 @@ impl GameUi {
             let rect = inner.response.rect;
             state.status_effects_pos = Some([rect.min.x, rect.min.y]);
             if edit_mode {
-                Self::render_effects_controls(ctx, rect, state);
+                let mut extra = |ui: &mut egui::Ui| {
+                    let btn = |text: &str| {
+                        egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE).size(12.0))
+                            .fill(egui::Color32::from_black_alpha(100))
+                            .min_size(egui::vec2(18.0, 14.0))
+                    };
+
+                    ui.separator();
+                    ui.label(egui::RichText::new("Per line:").color(egui::Color32::from_white_alpha(160)).size(10.0));
+                    if ui.add(btn("\u{2212}")).clicked() {
+                        state.status_effects_per_line = state.status_effects_per_line.saturating_sub(1).max(1);
+                    }
+                    ui.label(egui::RichText::new(format!("{}", state.status_effects_per_line)).color(egui::Color32::WHITE).size(11.0));
+                    if ui.add(btn("+")).clicked() {
+                        state.status_effects_per_line = (state.status_effects_per_line + 1).min(30);
+                    }
+
+                    ui.separator();
+                    ui.label(egui::RichText::new("Preview:").color(egui::Color32::from_white_alpha(160)).size(10.0));
+                    if ui.add(btn("\u{2212}")).clicked() {
+                        state.status_effects_preview_count = state.status_effects_preview_count.saturating_sub(1).max(1);
+                    }
+                    ui.label(egui::RichText::new(format!("{}", state.status_effects_preview_count)).color(egui::Color32::WHITE).size(11.0));
+                    if ui.add(btn("+")).clicked() {
+                        state.status_effects_preview_count = (state.status_effects_preview_count + 1).min(100);
+                    }
+                };
+                Self::render_controls_panel(
+                    ctx, "status_effects", rect, "Status Effects",
+                    &mut state.status_effects_size, 12.0, 64.0,
+                    Some((&mut state.status_effects_layout, true)),
+                    Some(&mut extra),
+                );
             }
             return Some(rect);
         }
         None
     }
 
-    /// Controls panel specific to status effects — includes per-line, preview count, size, layout.
-    fn render_effects_controls(ctx: &egui::Context, window_rect: egui::Rect, state: &mut GameUiState) {
-        let area_id = egui::Id::new("status_effects").with("controls");
-        let gap = 4.0;
-
-        egui::Area::new(area_id)
-            .fixed_pos(egui::pos2(window_rect.center().x, window_rect.min.y - gap))
-            .pivot(egui::Align2::CENTER_BOTTOM)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(egui::Color32::from_black_alpha(200))
-                    .corner_radius(3.0)
-                    .inner_margin(egui::Margin::symmetric(6, 3))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-
-                            ui.label(egui::RichText::new("Status Effects").color(egui::Color32::from_white_alpha(220)).size(11.0));
-                            ui.separator();
-
-                            let btn = |text: &str| {
-                                egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE).size(12.0))
-                                    .fill(egui::Color32::from_black_alpha(100))
-                                    .min_size(egui::vec2(18.0, 14.0))
-                            };
-
-                            // Size controls.
-                            if ui.add(btn("\u{2212}")).clicked() {
-                                state.status_effects_size = (state.status_effects_size - 4.0).max(12.0);
-                            }
-                            ui.label(egui::RichText::new(format!("{}px", state.status_effects_size as u32)).color(egui::Color32::from_white_alpha(180)).size(10.0));
-                            if ui.add(btn("+")).clicked() {
-                                state.status_effects_size = (state.status_effects_size + 4.0).min(64.0);
-                            }
-
-                            ui.separator();
-
-                            // Orientation toggle (rows vs columns).
-                            let orient_btn = egui::Button::new(egui::RichText::new(state.status_effects_layout.orientation_label()).color(egui::Color32::WHITE).size(11.0))
-                                .fill(egui::Color32::from_black_alpha(100))
-                                .min_size(egui::vec2(58.0, 14.0));
-                            if ui.add(orient_btn).clicked() {
-                                state.status_effects_layout = state.status_effects_layout.toggle_orientation();
-                            }
-
-                            // Growth direction toggle (within current orientation).
-                            let growth_btn = egui::Button::new(egui::RichText::new(state.status_effects_layout.growth_label()).color(egui::Color32::WHITE).size(11.0))
-                                .fill(egui::Color32::from_black_alpha(100))
-                                .min_size(egui::vec2(52.0, 14.0));
-                            if ui.add(growth_btn).clicked() {
-                                state.status_effects_layout = state.status_effects_layout.toggle_growth();
-                            }
-
-                            ui.separator();
-
-                            // Per-line control.
-                            ui.label(egui::RichText::new("Per line:").color(egui::Color32::from_white_alpha(160)).size(10.0));
-                            if ui.add(btn("\u{2212}")).clicked() {
-                                state.status_effects_per_line = state.status_effects_per_line.saturating_sub(1).max(1);
-                            }
-                            ui.label(egui::RichText::new(format!("{}", state.status_effects_per_line)).color(egui::Color32::WHITE).size(11.0));
-                            if ui.add(btn("+")).clicked() {
-                                state.status_effects_per_line = (state.status_effects_per_line + 1).min(30);
-                            }
-
-                            ui.separator();
-
-                            // Preview count control.
-                            ui.label(egui::RichText::new("Preview:").color(egui::Color32::from_white_alpha(160)).size(10.0));
-                            if ui.add(btn("\u{2212}")).clicked() {
-                                state.status_effects_preview_count = state.status_effects_preview_count.saturating_sub(1).max(1);
-                            }
-                            ui.label(egui::RichText::new(format!("{}", state.status_effects_preview_count)).color(egui::Color32::WHITE).size(11.0));
-                            if ui.add(btn("+")).clicked() {
-                                state.status_effects_preview_count = (state.status_effects_preview_count + 1).min(100);
-                            }
-                        });
-                    });
-            });
-    }
 
     // ── Independent hotbar bar ───────────────────────────────
 
@@ -1284,6 +1248,7 @@ impl GameUi {
                     ctx, &window_id, rect, bar_label(bar_index),
                     &mut bar.size, 20.0, 80.0,
                     Some((&mut bar.layout, false)),
+                    None,
                 );
             }
             return Some(rect);
@@ -1411,6 +1376,7 @@ impl GameUi {
                 Self::render_controls_panel(
                     ctx, &window_id, rect, &fl_label,
                     &mut state.floating_slots[floating_index].size, 20.0, 80.0,
+                    None,
                     None,
                 );
             }
