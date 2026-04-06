@@ -429,10 +429,11 @@ impl SimulationState {
                 return;
             }
             NetworkEvent::SetHotkeyData { tab, rotate: _, hotkeys } => {
-                // Only store tab 0 (current single hotbar).
-                if tab.0 == 0 {
-                    let mut state = self.shared_state.write().unwrap();
-                    state.hotbar_slots.replace(hotkeys);
+                let mut state = self.shared_state.write().unwrap();
+                match tab.0 {
+                    0 => state.hotbar_slots.replace(hotkeys),
+                    1 => state.hotbar_slots_tab1.replace(hotkeys),
+                    _ => {} // Ignore higher tabs for now.
                 }
                 return;
             }

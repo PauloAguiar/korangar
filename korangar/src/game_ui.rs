@@ -1,21 +1,249 @@
 //! Non-debug game UI rendered with egui.
 //!
-//! Currently shows a status effect bar at the top-right of the screen.
-//! Each effect is a colored square (buff=green, debuff=red, toggle=blue)
-//! with a hover tooltip showing name, category, description, and time.
+//! Shows a status effect bar and multiple independent hotbar windows.
+//! A toggle button switches into "edit mode" where elements become
+//! movable and a panel lists all bars with enable/disable toggles.
+
+use std::path::PathBuf;
 
 use egui_wgpu::RendererOptions;
+use korangar_simulation::shared_state::SharedStatusEffect;
+use korangar_simulation::HotbarSlot;
+use serde::{Deserialize, Serialize};
 use winit::window::Window;
 
-use crate::world::StateIconCategory;
+use crate::state::hotbar::{Hotbar, HotbarSlotContent, SLOTS_PER_ROW};
+use crate::world::{Library, StateIconCategory, StateIconInfo};
 
-/// Data for a single active status effect, pre-resolved from the library.
-pub(crate) struct StatusEffectData {
-    pub name: String,
-    pub category: StateIconCategory,
-    pub description: Vec<String>,
-    pub remaining_secs: f32,
-    pub duration_secs: f32,
+const GAME_UI_STATE_FILE: &str = "client/game_ui_state.ron";
+
+/// Maximum number of independent hotbar bars.
+const MAX_BARS: usize = 6;
+
+/// Number of floating individual slot buttons (slots 30-37 per tab, 2 tabs).
+const MAX_FLOATING: usize = 16;
+
+/// Direction in which new rows/columns are added.
+///
+/// - `Down`: rows fill left→right, new rows added below.
+/// - `Up`: rows fill left→right, new rows added above.
+/// - `Right`: columns fill top→down, new columns added to the right.
+/// - `Left`: columns fill top→down, new columns added to the left.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum LayoutDirection {
+    Down,
+    Up,
+    Right,
+    Left,
+}
+
+impl LayoutDirection {
+    /// Whether the primary axis is horizontal (rows) or vertical (columns).
+    fn is_row_major(self) -> bool {
+        matches!(self, Self::Down | Self::Up)
+    }
+
+    /// Toggle orientation (rows ↔ columns), keeping the same "positive" growth sense.
+    fn toggle_orientation(self) -> Self {
+        match self {
+            Self::Down => Self::Right,
+            Self::Up => Self::Left,
+            Self::Right => Self::Down,
+            Self::Left => Self::Up,
+        }
+    }
+
+    /// Toggle growth direction within the current orientation.
+    fn toggle_growth(self) -> Self {
+        match self {
+            Self::Down => Self::Up,
+            Self::Up => Self::Down,
+            Self::Right => Self::Left,
+            Self::Left => Self::Right,
+        }
+    }
+
+    fn orientation_label(self) -> &'static str {
+        if self.is_row_major() { "\u{2194} Rows" } else { "\u{2195} Columns" }
+    }
+
+    fn growth_label(self) -> &'static str {
+        match self {
+            Self::Down => "\u{2195} Down",
+            Self::Up => "\u{2195} Up",
+            Self::Right => "\u{2194} Right",
+            Self::Left => "\u{2194} Left",
+        }
+    }
+}
+
+impl Default for LayoutDirection {
+    fn default() -> Self {
+        Self::Down
+    }
+}
+
+/// Persisted state for a single hotbar bar.
+#[derive(Clone, Serialize, Deserialize)]
+struct HotbarBarState {
+    enabled: bool,
+    pos: Option<[f32; 2]>,
+    #[serde(default = "default_bar_size")]
+    size: f32,
+    #[serde(default)]
+    layout: LayoutDirection,
+}
+
+fn default_bar_size() -> f32 {
+    36.0
+}
+
+impl Default for HotbarBarState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            pos: None,
+            size: 36.0,
+            layout: LayoutDirection::Down,
+        }
+    }
+}
+
+/// Persisted state for a single floating hotbar slot button.
+#[derive(Clone, Serialize, Deserialize)]
+struct FloatingSlotState {
+    enabled: bool,
+    pos: Option<[f32; 2]>,
+    #[serde(default = "default_bar_size")]
+    size: f32,
+}
+
+impl Default for FloatingSlotState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            pos: None,
+            size: 36.0,
+        }
+    }
+}
+
+/// Label shown in the edit panel for each bar.
+fn bar_label(index: usize) -> &'static str {
+    match index {
+        0 => "Tab 0: 1-10",
+        1 => "Tab 0: 11-20",
+        2 => "Tab 0: 21-30",
+        3 => "Tab 1: 1-10",
+        4 => "Tab 1: 11-20",
+        5 => "Tab 1: 21-30",
+        _ => "Unknown",
+    }
+}
+
+/// Map a floating slot index (0-15) to (tab, absolute_slot_index).
+/// Indices 0-7 → tab 0, slots 30-37. Indices 8-15 → tab 1, slots 30-37.
+fn floating_slot_mapping(index: usize) -> (u16, u16) {
+    if index < 8 {
+        (0, 30 + index as u16)
+    } else {
+        (1, 30 + (index - 8) as u16)
+    }
+}
+
+/// Human-readable label for a floating slot.
+fn floating_slot_label(index: usize) -> String {
+    let (tab, slot) = floating_slot_mapping(index);
+    format!("T{}: Slot {}", tab, slot + 1)
+}
+
+/// Persisted positions, sizes, and layout for all game UI windows.
+#[derive(Serialize, Deserialize)]
+struct GameUiState {
+    status_effects_pos: Option<[f32; 2]>,
+    #[serde(default = "default_effect_size")]
+    status_effects_size: f32,
+    #[serde(default)]
+    status_effects_layout: LayoutDirection,
+    /// Items per row (horizontal-first) or per column (vertical-first).
+    #[serde(default = "default_items_per_line")]
+    status_effects_per_line: u8,
+    /// Number of preview items shown in edit mode.
+    #[serde(default = "default_preview_count")]
+    status_effects_preview_count: u8,
+    /// Grid snap size in pixels (default 10).
+    #[serde(default = "default_grid_size")]
+    grid_size: f32,
+    /// Whether the grid is visible and snap is active.
+    #[serde(default)]
+    show_grid: bool,
+    /// Independent hotbar bars (up to 6: 3 from tab 0, 3 from tab 1).
+    #[serde(default = "default_bars")]
+    bars: Vec<HotbarBarState>,
+    /// Individual floating slot buttons (slots 30-37 per tab).
+    #[serde(default = "default_floating")]
+    floating_slots: Vec<FloatingSlotState>,
+}
+
+fn default_effect_size() -> f32 {
+    24.0
+}
+
+fn default_grid_size() -> f32 {
+    10.0
+}
+
+fn default_items_per_line() -> u8 {
+    10
+}
+
+fn default_preview_count() -> u8 {
+    30
+}
+
+fn default_bars() -> Vec<HotbarBarState> {
+    let mut bars = vec![HotbarBarState::default(); MAX_BARS];
+    // Only the first bar is enabled by default.
+    bars[0].enabled = true;
+    bars
+}
+
+fn default_floating() -> Vec<FloatingSlotState> {
+    vec![FloatingSlotState::default(); MAX_FLOATING]
+}
+
+impl Default for GameUiState {
+    fn default() -> Self {
+        Self {
+            status_effects_pos: None,
+            status_effects_size: 24.0,
+            status_effects_layout: LayoutDirection::Down,
+            status_effects_per_line: 10,
+            status_effects_preview_count: 30,
+            grid_size: 10.0,
+            show_grid: false,
+            bars: default_bars(),
+            floating_slots: default_floating(),
+        }
+    }
+}
+
+/// Actions produced by the game UI that the main loop should handle.
+pub(crate) enum GameUiAction {
+    /// Activate a hotbar slot (tab, slot).
+    ActivateHotbarSlot { tab: u16, slot: u16 },
+    /// Clear a hotbar slot (set to unbound).
+    ClearHotbarSlot { tab: u16, slot: u16 },
+    /// Change the skill level stored in a hotbar slot.
+    SetHotbarSlotLevel { tab: u16, slot: u16, level: u16 },
+    /// Rebind the keybinding for a hotbar slot (only tab 0, slots 0-9).
+    ChangeHotbarKeybinding {
+        slot: u16,
+        key_name: String,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+    },
 }
 
 /// Non-debug game UI overlay backed by its own egui context.
@@ -24,11 +252,21 @@ pub(crate) struct GameUi {
     egui_winit_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
     wants_pointer: bool,
+    saved_state: GameUiState,
+    edit_mode: bool,
+    /// When set, a modal captures the next key press to rebind this slot.
+    capturing_key_for_slot: Option<u16>,
 }
 
 impl GameUi {
     pub fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat, window: &Window) -> Self {
         let egui_ctx = egui::Context::default();
+
+        let saved_state: GameUiState = std::fs::read_to_string(GAME_UI_STATE_FILE)
+            .ok()
+            .and_then(|data| ron::from_str(&data).ok())
+            .unwrap_or_default();
+
         let egui_winit_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui_ctx.viewport_id(),
@@ -53,20 +291,31 @@ impl GameUi {
             egui_winit_state,
             egui_renderer,
             wants_pointer: false,
+            saved_state,
+            edit_mode: false,
+            capturing_key_for_slot: None,
         }
     }
 
-    /// Forward a winit event to the egui input layer.
+    pub fn save_state(&self) {
+        if let Some(parent) = PathBuf::from(GAME_UI_STATE_FILE).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(data) = ron::to_string(&self.saved_state) {
+            let _ = std::fs::write(GAME_UI_STATE_FILE, data);
+        }
+    }
+
     pub fn handle_event(&mut self, window: &Window, event: &winit::event::WindowEvent) -> egui_winit::EventResponse {
         self.egui_winit_state.on_window_event(window, event)
     }
 
-    /// Whether the game UI is currently consuming pointer input (hover/click on a tooltip).
     pub fn wants_pointer_input(&self) -> bool {
         self.wants_pointer
     }
 
-    /// Render the game UI and return a GPU command buffer.
+    /// Render the game UI and return a GPU command buffer plus any actions.
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         device: &wgpu::Device,
@@ -74,14 +323,138 @@ impl GameUi {
         window: &Window,
         frame_view: &wgpu::TextureView,
         window_size: [u32; 2],
-        effects: &[StatusEffectData],
-    ) -> wgpu::CommandBuffer {
+        status_effects: &[SharedStatusEffect],
+        hotbar: &Hotbar,
+        extended_tab0: &[Option<HotbarSlotContent>],
+        extended_tab1: &[Option<HotbarSlotContent>],
+        library: &Library,
+        hotbar_key_labels: &[String],
+    ) -> (wgpu::CommandBuffer, Vec<GameUiAction>) {
         let raw_input = self.egui_winit_state.take_egui_input(window);
 
+        let mut actions = Vec::new();
+        let mut saved_state = std::mem::take(&mut self.saved_state);
+        let edit_mode = self.edit_mode;
+        let mut toggle_edit = false;
+        let mut capturing_key_for_slot = self.capturing_key_for_slot;
+
         let full_output = self.egui_ctx.run(raw_input, |ctx| {
-            Self::render_status_bar(ctx, effects);
+            ctx.style_mut(|style| style.interaction.tooltip_delay = 0.05);
+
+            // Dimmed background overlay in edit mode.
+            if edit_mode {
+                let screen = ctx.screen_rect();
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Background,
+                    egui::Id::new("edit_dim"),
+                ));
+                painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(120));
+            }
+
+            // Collect rects from each rendered panel for guide lines.
+            let mut panel_rects: Vec<egui::Rect> = Vec::new();
+
+            if let Some(rect) = Self::render_status_bar(ctx, status_effects, library, &mut saved_state, edit_mode) {
+                panel_rects.push(rect);
+            }
+
+            // Render each enabled hotbar bar as an independent window.
+            for bar_index in 0..MAX_BARS {
+                if !saved_state.bars.get(bar_index).map_or(false, |b| b.enabled) {
+                    continue;
+                }
+                if let Some(rect) = Self::render_hotbar_bar(
+                    ctx, bar_index, hotbar, extended_tab0, extended_tab1,
+                    &mut actions, &mut saved_state, edit_mode,
+                    hotbar_key_labels, &mut capturing_key_for_slot,
+                ) {
+                    panel_rects.push(rect);
+                }
+            }
+
+            // Render enabled floating slot buttons.
+            while saved_state.floating_slots.len() < MAX_FLOATING {
+                saved_state.floating_slots.push(FloatingSlotState::default());
+            }
+            for fi in 0..MAX_FLOATING {
+                if !saved_state.floating_slots[fi].enabled {
+                    continue;
+                }
+                if let Some(rect) = Self::render_floating_slot(
+                    ctx, fi, hotbar, extended_tab0, extended_tab1,
+                    &mut actions, &mut saved_state, edit_mode,
+                    hotbar_key_labels, &mut capturing_key_for_slot,
+                ) {
+                    panel_rects.push(rect);
+                }
+            }
+
+            toggle_edit = Self::render_edit_panel(ctx, edit_mode, &mut saved_state);
+
+            if let Some(slot) = capturing_key_for_slot {
+                Self::render_key_capture_modal(ctx, slot, &mut capturing_key_for_slot, &mut actions);
+            }
+
+            if edit_mode {
+                let alt_held = ctx.input(|i| i.modifiers.alt);
+                let grid_size = saved_state.grid_size;
+                let snap = saved_state.show_grid || alt_held;
+
+                if snap {
+                    // Snap status effects position.
+                    if let Some(pos) = &mut saved_state.status_effects_pos {
+                        pos[0] = (pos[0] / grid_size).round() * grid_size;
+                        pos[1] = (pos[1] / grid_size).round() * grid_size;
+                    }
+                    // Snap each bar position.
+                    for bar in &mut saved_state.bars {
+                        if let Some(pos) = &mut bar.pos {
+                            pos[0] = (pos[0] / grid_size).round() * grid_size;
+                            pos[1] = (pos[1] / grid_size).round() * grid_size;
+                        }
+                    }
+                    // Snap floating slot positions.
+                    for fs in &mut saved_state.floating_slots {
+                        if let Some(pos) = &mut fs.pos {
+                            pos[0] = (pos[0] / grid_size).round() * grid_size;
+                            pos[1] = (pos[1] / grid_size).round() * grid_size;
+                        }
+                    }
+                }
+
+                if saved_state.show_grid || alt_held {
+                    Self::draw_grid(ctx, grid_size);
+                }
+
+                Self::draw_guide_lines_for_dragged(ctx, &panel_rects);
+            }
         });
 
+        self.capturing_key_for_slot = capturing_key_for_slot;
+
+        if toggle_edit {
+            self.edit_mode = !self.edit_mode;
+            if !self.edit_mode {
+                self.saved_state = saved_state;
+                self.save_state();
+                return self.finish_frame(device, queue, window, frame_view, window_size, full_output, actions);
+            }
+        }
+
+        self.saved_state = saved_state;
+        self.finish_frame(device, queue, window, frame_view, window_size, full_output, actions)
+    }
+
+    fn finish_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        window: &Window,
+        frame_view: &wgpu::TextureView,
+        window_size: [u32; 2],
+        full_output: egui::FullOutput,
+        actions: Vec<GameUiAction>,
+    ) -> (wgpu::CommandBuffer, Vec<GameUiAction>) {
         self.wants_pointer = self.egui_ctx.is_using_pointer() || self.egui_ctx.wants_pointer_input();
 
         self.egui_winit_state
@@ -99,11 +472,10 @@ impl GameUi {
         };
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("game ui command encoder"),
+            label: Some("game ui encoder"),
         });
 
-        self.egui_renderer
-            .update_buffers(device, queue, &mut encoder, &tris, &screen_descriptor);
+        self.egui_renderer.update_buffers(device, queue, &mut encoder, &tris, &screen_descriptor);
 
         {
             let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -123,7 +495,6 @@ impl GameUi {
                 multiview_mask: None,
             });
             let mut render_pass = render_pass.forget_lifetime();
-
             self.egui_renderer.render(&mut render_pass, &tris, &screen_descriptor);
         }
 
@@ -131,92 +502,1041 @@ impl GameUi {
             self.egui_renderer.free_texture(id);
         }
 
-        encoder.finish()
+        (encoder.finish(), actions)
     }
 
-    fn render_status_bar(ctx: &egui::Context, effects: &[StatusEffectData]) {
-        if effects.is_empty() {
-            return;
+    // ── Edit mode panel ──────────────────────────────────────
+
+    fn render_edit_panel(ctx: &egui::Context, edit_mode: bool, state: &mut GameUiState) -> bool {
+        let mut toggled = false;
+
+        if !edit_mode {
+            egui::Area::new(egui::Id::new("edit_mode_toggle"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-8.0, -8.0))
+                .show(ctx, |ui| {
+                    let button = egui::Button::new(
+                        egui::RichText::new("Edit UI")
+                            .color(egui::Color32::from_white_alpha(180))
+                            .size(11.0),
+                    )
+                    .fill(egui::Color32::from_black_alpha(120));
+
+                    if ui.add(button).clicked() {
+                        toggled = true;
+                    }
+                });
+        } else {
+            // Movable edit panel window.
+            egui::Window::new("edit_panel")
+                .title_bar(false)
+                .resizable(false)
+                .default_pos(egui::pos2(
+                    ctx.screen_rect().center().x - 120.0,
+                    ctx.screen_rect().center().y - 100.0,
+                ))
+                .movable(true)
+                .order(egui::Order::Foreground)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(egui::Color32::from_black_alpha(230))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::same(14))
+                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(50))),
+                )
+                .show(ctx, |ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new("Edit UI Layout")
+                                .color(egui::Color32::WHITE)
+                                .size(16.0)
+                                .strong(),
+                        );
+
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("Drag windows to reposition.")
+                                .color(egui::Color32::from_white_alpha(160))
+                                .size(11.0),
+                        );
+
+                        ui.add_space(8.0);
+
+                        // Grid size control with show/hide toggle.
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+
+                            // Grid on/off toggle.
+                            let (toggle_fill, toggle_text) = if state.show_grid {
+                                (egui::Color32::from_rgb(60, 140, 60), egui::Color32::WHITE)
+                            } else {
+                                (egui::Color32::from_black_alpha(100), egui::Color32::from_white_alpha(140))
+                            };
+                            let toggle_label = if state.show_grid { "Grid: On" } else { "Grid: Off" };
+                            let toggle_btn = egui::Button::new(
+                                egui::RichText::new(toggle_label).color(toggle_text).size(12.0),
+                            )
+                            .fill(toggle_fill)
+                            .min_size(egui::vec2(56.0, 18.0));
+                            if ui.add(toggle_btn).clicked() {
+                                state.show_grid = !state.show_grid;
+                            }
+
+                            let btn = |label: &str| {
+                                egui::Button::new(
+                                    egui::RichText::new(label).color(egui::Color32::WHITE).size(12.0),
+                                )
+                                .fill(egui::Color32::from_black_alpha(100))
+                                .min_size(egui::vec2(20.0, 18.0))
+                            };
+                            if ui.add(btn("\u{2212}")).clicked() {
+                                state.grid_size = (state.grid_size - 5.0).max(5.0);
+                            }
+                            ui.label(
+                                egui::RichText::new(format!("{}px", state.grid_size as u32))
+                                    .color(egui::Color32::WHITE)
+                                    .size(12.0),
+                            );
+                            if ui.add(btn("+")).clicked() {
+                                state.grid_size = (state.grid_size + 5.0).min(100.0);
+                            }
+                        });
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+
+                        // Hotbar bar toggles — numbered buttons.
+                        ui.label(
+                            egui::RichText::new("Bars (10 slots each)")
+                                .color(egui::Color32::from_white_alpha(200))
+                                .size(13.0)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+
+                        // Ensure we have enough bar state entries.
+                        while state.bars.len() < MAX_BARS {
+                            state.bars.push(HotbarBarState::default());
+                        }
+
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for i in 0..MAX_BARS {
+                                let enabled = state.bars[i].enabled;
+                                let (fill, text_color) = if enabled {
+                                    (egui::Color32::from_rgb(60, 140, 60), egui::Color32::WHITE)
+                                } else {
+                                    (egui::Color32::from_black_alpha(100), egui::Color32::from_white_alpha(120))
+                                };
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(format!("{}", i + 1))
+                                        .color(text_color)
+                                        .size(14.0),
+                                )
+                                .fill(fill)
+                                .min_size(egui::vec2(28.0, 24.0));
+                                if ui.add(btn).on_hover_text(bar_label(i)).clicked() {
+                                    state.bars[i].enabled = !enabled;
+                                }
+                            }
+                        });
+
+                        ui.add_space(8.0);
+
+                        // Floating slot toggles.
+                        ui.label(
+                            egui::RichText::new("Individual Slots (31-38)")
+                                .color(egui::Color32::from_white_alpha(200))
+                                .size(13.0)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+
+                        while state.floating_slots.len() < MAX_FLOATING {
+                            state.floating_slots.push(FloatingSlotState::default());
+                        }
+
+                        // Tab 0 floating slots (indices 0-7 → tab 0, slots 30-37).
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.label(egui::RichText::new("T0:").color(egui::Color32::from_white_alpha(140)).size(11.0));
+                            for i in 0..8 {
+                                let enabled = state.floating_slots[i].enabled;
+                                let (fill, text_color) = if enabled {
+                                    (egui::Color32::from_rgb(50, 100, 160), egui::Color32::WHITE)
+                                } else {
+                                    (egui::Color32::from_black_alpha(100), egui::Color32::from_white_alpha(100))
+                                };
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(format!("{}", 31 + i)).color(text_color).size(10.0),
+                                )
+                                .fill(fill)
+                                .min_size(egui::vec2(24.0, 20.0));
+                                if ui.add(btn).clicked() {
+                                    state.floating_slots[i].enabled = !enabled;
+                                }
+                            }
+                        });
+                        // Tab 1 floating slots (indices 8-15 → tab 1, slots 30-37).
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.label(egui::RichText::new("T1:").color(egui::Color32::from_white_alpha(140)).size(11.0));
+                            for i in 8..16 {
+                                let enabled = state.floating_slots[i].enabled;
+                                let (fill, text_color) = if enabled {
+                                    (egui::Color32::from_rgb(50, 100, 160), egui::Color32::WHITE)
+                                } else {
+                                    (egui::Color32::from_black_alpha(100), egui::Color32::from_white_alpha(100))
+                                };
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(format!("{}", 31 + i - 8)).color(text_color).size(10.0),
+                                )
+                                .fill(fill)
+                                .min_size(egui::vec2(24.0, 20.0));
+                                if ui.add(btn).clicked() {
+                                    state.floating_slots[i].enabled = !enabled;
+                                }
+                            }
+                        });
+
+                        ui.add_space(10.0);
+
+                        let done_btn = egui::Button::new(
+                            egui::RichText::new("Done")
+                                .color(egui::Color32::WHITE)
+                                .size(14.0),
+                        )
+                        .fill(egui::Color32::from_rgb(60, 140, 60))
+                        .min_size(egui::vec2(80.0, 28.0));
+
+                        if ui.add(done_btn).clicked() {
+                            toggled = true;
+                        }
+                    });
+                });
+        }
+
+        toggled
+    }
+
+    // ── Grid and guide lines ──────────────────────────────────
+
+    fn draw_grid(ctx: &egui::Context, grid_size: f32) {
+        let screen = ctx.screen_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::new("snap_grid"),
+        ));
+        let grid_color = egui::Color32::from_white_alpha(15);
+        let stroke = egui::Stroke::new(1.0, grid_color);
+
+        let mut x = (screen.min.x / grid_size).ceil() * grid_size;
+        while x < screen.max.x {
+            painter.line_segment([egui::pos2(x, screen.min.y), egui::pos2(x, screen.max.y)], stroke);
+            x += grid_size;
+        }
+        let mut y = (screen.min.y / grid_size).ceil() * grid_size;
+        while y < screen.max.y {
+            painter.line_segment([egui::pos2(screen.min.x, y), egui::pos2(screen.max.x, y)], stroke);
+            y += grid_size;
+        }
+    }
+
+    fn draw_guide_lines_for_dragged(ctx: &egui::Context, panels: &[egui::Rect]) {
+        let screen = ctx.screen_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("guide_lines"),
+        ));
+
+        let border_color = egui::Color32::from_rgba_unmultiplied(255, 80, 80, 200);
+        let line_color = egui::Color32::from_rgba_unmultiplied(255, 60, 60, 160);
+        let text_color = egui::Color32::from_rgba_unmultiplied(255, 100, 100, 220);
+        let stroke = egui::Stroke::new(1.0, line_color);
+        let font = egui::FontId::proportional(14.0);
+
+        let is_dragging = ctx.input(|i| i.pointer.is_decidedly_dragging());
+        let mouse_pos = ctx.input(|i| i.pointer.interact_pos());
+
+        for rect in panels {
+            painter.rect_stroke(*rect, 4.0, egui::Stroke::new(2.0, border_color), egui::StrokeKind::Outside);
+
+            // Only draw measurement lines if THIS window is being dragged.
+            let is_this_dragged = is_dragging && mouse_pos.map_or(false, |p| rect.expand(4.0).contains(p));
+            if !is_this_dragged { continue; }
+
+            let center = rect.center();
+
+            if rect.min.x > screen.min.x + 1.0 {
+                painter.line_segment([egui::pos2(screen.min.x, center.y), egui::pos2(rect.min.x, center.y)], stroke);
+                painter.text(egui::pos2((screen.min.x + rect.min.x) / 2.0, center.y - 8.0), egui::Align2::CENTER_BOTTOM, format!("{:.0}", rect.min.x - screen.min.x), font.clone(), text_color);
+            }
+            if rect.max.x < screen.max.x - 1.0 {
+                painter.line_segment([egui::pos2(rect.max.x, center.y), egui::pos2(screen.max.x, center.y)], stroke);
+                painter.text(egui::pos2((rect.max.x + screen.max.x) / 2.0, center.y - 8.0), egui::Align2::CENTER_BOTTOM, format!("{:.0}", screen.max.x - rect.max.x), font.clone(), text_color);
+            }
+            if rect.min.y > screen.min.y + 1.0 {
+                painter.line_segment([egui::pos2(center.x, screen.min.y), egui::pos2(center.x, rect.min.y)], stroke);
+                painter.text(egui::pos2(center.x + 4.0, (screen.min.y + rect.min.y) / 2.0), egui::Align2::LEFT_CENTER, format!("{:.0}", rect.min.y - screen.min.y), font.clone(), text_color);
+            }
+            if rect.max.y < screen.max.y - 1.0 {
+                painter.line_segment([egui::pos2(center.x, rect.max.y), egui::pos2(center.x, screen.max.y)], stroke);
+                painter.text(egui::pos2(center.x + 4.0, (rect.max.y + screen.max.y) / 2.0), egui::Align2::LEFT_CENTER, format!("{:.0}", screen.max.y - rect.max.y), font.clone(), text_color);
+            }
+        }
+    }
+
+    // ── Size buttons (shared) ────────────────────────────────
+
+    fn render_controls_panel(
+        ctx: &egui::Context,
+        window_id: &str,
+        window_rect: egui::Rect,
+        label: &str,
+        size: &mut f32,
+        min_size: f32,
+        max_size: f32,
+        layout: Option<(&mut LayoutDirection, bool)>,
+        extra_controls: Option<&mut dyn FnMut(&mut egui::Ui)>,
+    ) {
+        let area_id = egui::Id::new(window_id).with("controls");
+        let gap = 4.0;
+        // Estimate controls panel height (~22px). If not enough room above, flip below.
+        let panel_height = 22.0;
+        let above = window_rect.min.y - gap - panel_height >= 0.0;
+        let (anchor_y, pivot) = if above {
+            (window_rect.min.y - gap, egui::Align2::CENTER_BOTTOM)
+        } else {
+            (window_rect.max.y + gap, egui::Align2::CENTER_TOP)
+        };
+
+        egui::Area::new(area_id)
+            .fixed_pos(egui::pos2(window_rect.center().x, anchor_y))
+            .pivot(pivot)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_black_alpha(200))
+                    .corner_radius(3.0)
+                    .inner_margin(egui::Margin::symmetric(6, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+
+                            // Label.
+                            ui.label(
+                                egui::RichText::new(label)
+                                    .color(egui::Color32::from_white_alpha(220))
+                                    .size(11.0),
+                            );
+
+                            ui.separator();
+
+                            // Size controls.
+                            let btn = |text: &str| {
+                                egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE).size(12.0))
+                                    .fill(egui::Color32::from_black_alpha(100))
+                                    .min_size(egui::vec2(18.0, 14.0))
+                            };
+                            if ui.add(btn("\u{2212}")).clicked() {
+                                *size = (*size - 4.0).max(min_size);
+                            }
+                            ui.label(egui::RichText::new(format!("{}px", *size as u32)).color(egui::Color32::from_white_alpha(180)).size(10.0));
+                            if ui.add(btn("+")).clicked() {
+                                *size = (*size + 4.0).min(max_size);
+                            }
+
+                            // Orientation toggle (optional), growth toggle (if requested).
+                            if let Some((layout, show_growth)) = layout {
+                                ui.separator();
+                                let orient_btn = egui::Button::new(egui::RichText::new(layout.orientation_label()).color(egui::Color32::WHITE).size(11.0))
+                                    .fill(egui::Color32::from_black_alpha(100))
+                                    .min_size(egui::vec2(58.0, 14.0));
+                                if ui.add(orient_btn).clicked() {
+                                    *layout = layout.toggle_orientation();
+                                }
+                                if show_growth {
+                                    let growth_btn = egui::Button::new(egui::RichText::new(layout.growth_label()).color(egui::Color32::WHITE).size(11.0))
+                                        .fill(egui::Color32::from_black_alpha(100))
+                                        .min_size(egui::vec2(52.0, 14.0));
+                                    if ui.add(growth_btn).clicked() {
+                                        *layout = layout.toggle_growth();
+                                    }
+                                }
+                            }
+
+                            // Extra controls (e.g. per-line, preview count for status effects).
+                            if let Some(extra) = extra_controls {
+                                extra(ui);
+                            }
+                        });
+                    });
+            });
+    }
+
+    // ── Status effects bar ───────────────────────────────────
+
+    fn render_status_bar(
+        ctx: &egui::Context,
+        raw_effects: &[SharedStatusEffect],
+        library: &Library,
+        state: &mut GameUiState,
+        edit_mode: bool,
+    ) -> Option<egui::Rect> {
+        let effects: Vec<_> = raw_effects
+            .iter()
+            .filter(|e| e.active)
+            .filter_map(|e| {
+                let info = library.try_get::<StateIconInfo>(e.index)?;
+                let elapsed_secs = e.started.elapsed().as_secs_f32();
+                let remaining_secs = (e.remaining_ms as f32 / 1000.0 - elapsed_secs).max(0.0);
+                let duration_secs = e.duration_ms as f32 / 1000.0;
+                Some((info, remaining_secs, duration_secs))
+            })
+            .collect();
+
+        let item_count = if edit_mode {
+            state.status_effects_preview_count as usize
+        } else {
+            effects.len()
+        };
+
+        if item_count == 0 {
+            return None;
         }
 
         let frame = egui::Frame::NONE
-            .fill(egui::Color32::from_black_alpha(120))
             .corner_radius(4.0)
             .inner_margin(egui::Margin::same(4));
 
-        egui::Window::new("status_effects")
+        let saved_pos = state.status_effects_pos.map(|p| egui::pos2(p[0], p[1]));
+        let fallback_pos = egui::pos2(ctx.screen_rect().right() - 200.0, 10.0);
+
+        let mut win = egui::Window::new("status_effects")
             .title_bar(false)
             .resizable(false)
-            .default_pos(egui::pos2(ctx.screen_rect().right() - 200.0, 10.0))
-            .frame(frame)
-            .movable(true)
+            .default_pos(fallback_pos)
+            .frame(frame);
+        if let Some(pos) = saved_pos {
+            win = win.current_pos(pos);
+        }
+        let response = win
+            .movable(edit_mode)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    for effect in effects {
-                        let color = match effect.category {
+                let icon_px = state.status_effects_size;
+                let per_line = (state.status_effects_per_line as usize).max(1);
+                let layout = state.status_effects_layout;
+                let spacing = 4.0;
+
+                // Determine grid dimensions.
+                // Row-major (Down/Up): `per_line` columns, rows grow.
+                // Column-major (Right/Left): `per_line` rows, columns grow.
+                let (cols, rows) = if layout.is_row_major() {
+                    let cols = per_line;
+                    let rows = (item_count + cols - 1) / cols;
+                    (cols, rows)
+                } else {
+                    let rows = per_line;
+                    let cols = (item_count + rows - 1) / rows;
+                    (cols, rows)
+                };
+
+                let cell = icon_px + spacing;
+                let total_w = cols as f32 * icon_px + (cols.saturating_sub(1)) as f32 * spacing;
+                let total_h = rows as f32 * icon_px + (rows.saturating_sub(1)) as f32 * spacing;
+                let (grid_rect, _) = ui.allocate_exact_size(egui::vec2(total_w, total_h), egui::Sense::hover());
+
+                for idx in 0..item_count {
+                    // Compute logical (col, row) based on fill order.
+                    let (col, row) = if layout.is_row_major() {
+                        (idx % cols, idx / cols)
+                    } else {
+                        (idx / rows, idx % rows)
+                    };
+
+                    // Flip axes for Up / Left so new lines appear in the opposite direction.
+                    let x = match layout {
+                        LayoutDirection::Left => grid_rect.max.x - icon_px - col as f32 * cell,
+                        _ => grid_rect.min.x + col as f32 * cell,
+                    };
+                    let y = match layout {
+                        LayoutDirection::Up => grid_rect.max.y - icon_px - row as f32 * cell,
+                        _ => grid_rect.min.y + row as f32 * cell,
+                    };
+                    let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(icon_px, icon_px));
+
+                    if let Some((info, remaining_secs, duration_secs)) = effects.get(idx) {
+                        // Real effect.
+                        let color = match info.category {
                             StateIconCategory::Buff => egui::Color32::from_rgb(60, 180, 80),
                             StateIconCategory::Debuff => egui::Color32::from_rgb(200, 60, 60),
                             StateIconCategory::Toggle => egui::Color32::from_rgb(60, 120, 200),
                             StateIconCategory::Unknown => egui::Color32::from_rgb(150, 150, 150),
                         };
-
-                        let icon_size = egui::vec2(24.0, 24.0);
-                        let (rect, response) = ui.allocate_exact_size(icon_size, egui::Sense::hover());
-
-                        // Draw the colored icon square.
                         ui.painter().rect_filled(rect, 3.0, color);
-
-                        // Draw first letter of name as a label inside the square.
-                        let initial = effect.name.chars().next().unwrap_or('?').to_string();
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            &initial,
-                            egui::FontId::proportional(14.0),
-                            egui::Color32::WHITE,
-                        );
-
-                        // Draw remaining time as a small progress bar under the icon.
-                        if effect.duration_secs > 0.0 {
-                            let fraction = (effect.remaining_secs / effect.duration_secs).clamp(0.0, 1.0);
-                            let bar_rect = egui::Rect::from_min_size(
-                                egui::pos2(rect.min.x, rect.max.y),
-                                egui::vec2(icon_size.x * fraction, 2.0),
-                            );
+                        let initial = info.name.chars().next().unwrap_or('?').to_string();
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(icon_px * 0.6), egui::Color32::WHITE);
+                        if *duration_secs > 0.0 {
+                            let fraction = (remaining_secs / duration_secs).clamp(0.0, 1.0);
+                            let bar_rect = egui::Rect::from_min_size(egui::pos2(rect.min.x, rect.max.y), egui::vec2(icon_px * fraction, (icon_px * 0.08).max(2.0)));
                             ui.painter().rect_filled(bar_rect, 0.0, egui::Color32::WHITE);
                         }
-
-                        // Hover tooltip with full info.
-                        response.on_hover_ui(|ui| {
-                            ui.set_max_width(300.0);
-
-                            let category_label = match effect.category {
-                                StateIconCategory::Buff => "Buff",
-                                StateIconCategory::Debuff => "Debuff",
-                                StateIconCategory::Toggle => "Toggle",
-                                StateIconCategory::Unknown => "Unknown",
-                            };
-
-                            ui.horizontal(|ui| {
-                                ui.strong(&effect.name);
-                                ui.weak(format!("({})", category_label));
-                            });
-
-                            if effect.duration_secs > 0.0 {
-                                let mins = (effect.remaining_secs / 60.0) as u32;
-                                let secs = (effect.remaining_secs % 60.0) as u32;
-                                ui.label(format!("Time remaining: {}:{:02}", mins, secs));
-                            }
-
-                            if !effect.description.is_empty() {
-                                ui.separator();
-                                for line in &effect.description {
-                                    ui.label(line);
+                        if !edit_mode {
+                            let response = ui.interact(rect, ui.id().with(idx), egui::Sense::hover());
+                            response.on_hover_ui(|ui| {
+                                ui.set_max_width(300.0);
+                                let category_label = match info.category {
+                                    StateIconCategory::Buff => "Buff",
+                                    StateIconCategory::Debuff => "Debuff",
+                                    StateIconCategory::Toggle => "Toggle",
+                                    StateIconCategory::Unknown => "Unknown",
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.strong(&info.name);
+                                    ui.weak(format!("({})", category_label));
+                                });
+                                if *duration_secs > 0.0 {
+                                    let mins = (*remaining_secs / 60.0) as u32;
+                                    let secs = (*remaining_secs % 60.0) as u32;
+                                    ui.label(format!("Time remaining: {}:{:02}", mins, secs));
                                 }
+                                if !info.description.is_empty() {
+                                    ui.separator();
+                                    for line in &info.description {
+                                        ui.label(line);
+                                    }
+                                }
+                            });
+                        }
+                    } else {
+                        // Preview placeholder in edit mode — cycle through category colors.
+                        let preview_colors = [
+                            egui::Color32::from_rgb(60, 180, 80),   // buff green
+                            egui::Color32::from_rgb(200, 60, 60),   // debuff red
+                            egui::Color32::from_rgb(60, 120, 200),  // toggle blue
+                            egui::Color32::from_rgb(180, 140, 60),  // yellow
+                            egui::Color32::from_rgb(140, 60, 180),  // purple
+                        ];
+                        let color = preview_colors[idx % preview_colors.len()];
+                        let dimmed = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 140);
+                        ui.painter().rect_filled(rect, 3.0, dimmed);
+                        let label = format!("{}", idx + 1);
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(icon_px * 0.45), egui::Color32::from_white_alpha(140));
+                    }
+                }
+            });
+
+        if let Some(inner) = response {
+            let rect = inner.response.rect;
+            state.status_effects_pos = Some([rect.min.x, rect.min.y]);
+            if edit_mode {
+                let mut extra = |ui: &mut egui::Ui| {
+                    let btn = |text: &str| {
+                        egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE).size(12.0))
+                            .fill(egui::Color32::from_black_alpha(100))
+                            .min_size(egui::vec2(18.0, 14.0))
+                    };
+
+                    ui.separator();
+                    ui.label(egui::RichText::new("Per line:").color(egui::Color32::from_white_alpha(160)).size(10.0));
+                    if ui.add(btn("\u{2212}")).clicked() {
+                        state.status_effects_per_line = state.status_effects_per_line.saturating_sub(1).max(1);
+                    }
+                    ui.label(egui::RichText::new(format!("{}", state.status_effects_per_line)).color(egui::Color32::WHITE).size(11.0));
+                    if ui.add(btn("+")).clicked() {
+                        state.status_effects_per_line = (state.status_effects_per_line + 1).min(30);
+                    }
+
+                    ui.separator();
+                    ui.label(egui::RichText::new("Preview:").color(egui::Color32::from_white_alpha(160)).size(10.0));
+                    if ui.add(btn("\u{2212}")).clicked() {
+                        state.status_effects_preview_count = state.status_effects_preview_count.saturating_sub(1).max(1);
+                    }
+                    ui.label(egui::RichText::new(format!("{}", state.status_effects_preview_count)).color(egui::Color32::WHITE).size(11.0));
+                    if ui.add(btn("+")).clicked() {
+                        state.status_effects_preview_count = (state.status_effects_preview_count + 1).min(100);
+                    }
+                };
+                Self::render_controls_panel(
+                    ctx, "status_effects", rect, "Status Effects",
+                    &mut state.status_effects_size, 12.0, 64.0,
+                    Some((&mut state.status_effects_layout, true)),
+                    Some(&mut extra),
+                );
+            }
+            return Some(rect);
+        }
+        None
+    }
+
+
+    // ── Independent hotbar bar ───────────────────────────────
+
+    /// Map a bar index to (tab, first_slot_index).
+    fn bar_mapping(bar_index: usize) -> (u16, u16) {
+        match bar_index {
+            0 => (0, 0),
+            1 => (0, 10),
+            2 => (0, 20),
+            3 => (1, 0),
+            4 => (1, 10),
+            5 => (1, 20),
+            _ => (0, 0),
+        }
+    }
+
+    /// Get slot content for a given (tab, slot_index) from the combined data sources.
+    fn get_slot_content<'a>(
+        tab: u16,
+        slot_index: u16,
+        hotbar: &'a Hotbar,
+        extended_tab0: &'a [Option<HotbarSlotContent>],
+        extended_tab1: &'a [Option<HotbarSlotContent>],
+    ) -> &'a Option<HotbarSlotContent> {
+        match tab {
+            0 if (slot_index as usize) < 10 => hotbar.get_slot(HotbarSlot(slot_index)),
+            0 => extended_tab0.get(slot_index as usize - 10).unwrap_or(&None),
+            1 => extended_tab1.get(slot_index as usize).unwrap_or(&None),
+            _ => &None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_hotbar_bar(
+        ctx: &egui::Context,
+        bar_index: usize,
+        hotbar: &Hotbar,
+        extended_tab0: &[Option<HotbarSlotContent>],
+        extended_tab1: &[Option<HotbarSlotContent>],
+        actions: &mut Vec<GameUiAction>,
+        state: &mut GameUiState,
+        edit_mode: bool,
+        hotbar_key_labels: &[String],
+        capturing_key_for_slot: &mut Option<u16>,
+    ) -> Option<egui::Rect> {
+        let bar_state = &state.bars[bar_index];
+        let slot_size = bar_state.size;
+        let layout = bar_state.layout;
+        let (tab, first_slot) = Self::bar_mapping(bar_index);
+
+        let frame = egui::Frame::NONE
+            .fill(egui::Color32::from_black_alpha(210))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::same(4));
+
+        let total_width = SLOTS_PER_ROW as f32 * slot_size + (SLOTS_PER_ROW - 1) as f32 * 4.0 + 8.0;
+        let screen = ctx.screen_rect();
+
+        let saved_pos = bar_state.pos.map(|p| egui::pos2(p[0], p[1]));
+        let fallback_pos = egui::pos2(
+            (screen.width() - total_width) / 2.0,
+            screen.height() - 50.0 - bar_index as f32 * (slot_size + 20.0),
+        );
+
+        let window_id = format!("hotbar_bar_{}", bar_index);
+        let mut win = egui::Window::new(&window_id)
+            .title_bar(false)
+            .resizable(false)
+            .default_pos(fallback_pos)
+            .frame(frame)
+            .movable(edit_mode);
+        if let Some(pos) = saved_pos {
+            win = win.current_pos(pos);
+        }
+        let response = win
+            .show(ctx, |ui| {
+                let slot_count = SLOTS_PER_ROW.min(38usize.saturating_sub(first_slot as usize));
+                let add_slots = |ui: &mut egui::Ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    for i in 0..slot_count as u16 {
+                        let absolute_slot = first_slot + i;
+                        let slot = Self::get_slot_content(tab, absolute_slot, hotbar, extended_tab0, extended_tab1);
+
+                        let sense = if edit_mode {
+                            egui::Sense::hover()
+                        } else {
+                            egui::Sense::click_and_drag()
+                        };
+                        let (rect, response) = ui.allocate_exact_size(egui::vec2(slot_size, slot_size), sense);
+
+                        let was_clicked = !edit_mode && response.clicked();
+                        if was_clicked {
+                            actions.push(GameUiAction::ActivateHotbarSlot { tab, slot: absolute_slot });
+                        }
+
+                        // Hover/click animation.
+                        let hover_id = response.id.with("hover");
+                        let is_hovered = !edit_mode && response.hovered();
+                        let hover_t = ctx.animate_bool_with_time(hover_id, is_hovered, 0.15);
+                        let click_id = response.id.with("click");
+                        if was_clicked {
+                            ctx.animate_value_with_time(click_id, 1.0, 0.0);
+                        }
+                        let click_t = ctx.animate_value_with_time(click_id, 0.0, 0.25);
+
+                        let expand = hover_t * 2.0;
+                        let draw_rect = rect.expand(expand);
+
+                        let bg_alpha = (200u16 + (hover_t * 40.0) as u16 + (click_t * 80.0) as u16).min(255) as u8;
+                        ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_black_alpha(bg_alpha));
+
+                        let border_alpha = (60u16 + (hover_t * 80.0) as u16 + (click_t * 100.0) as u16).min(255) as u8;
+                        ui.painter().rect_stroke(draw_rect, 3.0, egui::Stroke::new(1.0 + hover_t * 0.5, egui::Color32::from_white_alpha(border_alpha)), egui::StrokeKind::Outside);
+
+                        if click_t > 0.01 {
+                            ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_white_alpha((click_t * 60.0) as u8));
+                        }
+
+                        match slot {
+                            Some(HotbarSlotContent::Skill(skill)) => {
+                                let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
+                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), egui::Color32::from_rgb(100, 180, 255));
+                                ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", skill.maximum_level.0), egui::FontId::proportional(slot_size * 0.28), egui::Color32::from_white_alpha(180));
                             }
-                        });
+                            Some(HotbarSlotContent::Item { name, .. }) => {
+                                let initial = name.chars().next().unwrap_or('?').to_string();
+                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), egui::Color32::from_rgb(200, 180, 100));
+                            }
+                            None => {}
+                        }
+
+                        // Key label (only for tab 0, slots 0-9).
+                        if tab == 0 {
+                            let key_label = hotbar_key_labels
+                                .get(absolute_slot as usize)
+                                .map(|s| s.as_str())
+                                .unwrap_or("");
+                            if !key_label.is_empty() {
+                                ui.painter().text(egui::pos2(draw_rect.min.x + 2.0, draw_rect.min.y + 1.0), egui::Align2::LEFT_TOP, key_label, egui::FontId::proportional(slot_size * 0.25), egui::Color32::from_white_alpha(120));
+                            }
+                        }
+
+                        // Tooltip.
+                        if !edit_mode && capturing_key_for_slot.is_none() {
+                            match slot {
+                                Some(HotbarSlotContent::Skill(skill)) => {
+                                    response.clone().on_hover_text(format!("{} (Lv {})", skill.skill_name, skill.maximum_level.0));
+                                }
+                                Some(HotbarSlotContent::Item { name, .. }) => {
+                                    response.clone().on_hover_text(name);
+                                }
+                                None => {}
+                            }
+                        }
+
+                        // Right-click context menu.
+                        if !edit_mode && capturing_key_for_slot.is_none() {
+                            response.context_menu(|ui| {
+                                Self::render_slot_context_menu(ui, slot, tab, absolute_slot, actions, hotbar_key_labels, capturing_key_for_slot);
+                            });
+                        }
+                    }
+                };
+                if layout.is_row_major() {
+                    ui.horizontal(add_slots);
+                } else {
+                    ui.vertical(add_slots);
+                }
+            });
+
+        if let Some(inner) = response {
+            let rect = inner.response.rect;
+            let bar = &mut state.bars[bar_index];
+            bar.pos = Some([rect.min.x, rect.min.y]);
+            if edit_mode {
+                Self::render_controls_panel(
+                    ctx, &window_id, rect, bar_label(bar_index),
+                    &mut bar.size, 20.0, 80.0,
+                    Some((&mut bar.layout, false)),
+                    None,
+                );
+            }
+            return Some(rect);
+        }
+        None
+    }
+
+    // ── Floating individual slot buttons ────────────────────
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_floating_slot(
+        ctx: &egui::Context,
+        floating_index: usize,
+        hotbar: &Hotbar,
+        extended_tab0: &[Option<HotbarSlotContent>],
+        extended_tab1: &[Option<HotbarSlotContent>],
+        actions: &mut Vec<GameUiAction>,
+        state: &mut GameUiState,
+        edit_mode: bool,
+        hotbar_key_labels: &[String],
+        capturing_key_for_slot: &mut Option<u16>,
+    ) -> Option<egui::Rect> {
+        let (tab, absolute_slot) = floating_slot_mapping(floating_index);
+        let slot_size = state.floating_slots[floating_index].size;
+
+        let frame = egui::Frame::NONE
+            .fill(egui::Color32::from_black_alpha(210))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::same(4));
+
+        let screen = ctx.screen_rect();
+        let saved_pos = state.floating_slots[floating_index].pos.map(|p| egui::pos2(p[0], p[1]));
+        let fallback_pos = egui::pos2(
+            10.0 + floating_index as f32 * (slot_size + 16.0),
+            screen.height() - 100.0,
+        );
+
+        let window_id = format!("floating_{}", floating_index);
+        let mut win = egui::Window::new(&window_id)
+            .title_bar(false)
+            .resizable(false)
+            .default_pos(fallback_pos)
+            .frame(frame)
+            .movable(edit_mode);
+        if let Some(pos) = saved_pos {
+            win = win.current_pos(pos);
+        }
+        let response = win
+            .show(ctx, |ui| {
+                let slot = Self::get_slot_content(tab, absolute_slot, hotbar, extended_tab0, extended_tab1);
+
+                let sense = if edit_mode {
+                    egui::Sense::hover()
+                } else {
+                    egui::Sense::click_and_drag()
+                };
+                let (rect, response) = ui.allocate_exact_size(egui::vec2(slot_size, slot_size), sense);
+
+                let was_clicked = !edit_mode && response.clicked();
+                if was_clicked {
+                    actions.push(GameUiAction::ActivateHotbarSlot { tab, slot: absolute_slot });
+                }
+
+                // Hover/click animation.
+                let hover_id = response.id.with("hover");
+                let is_hovered = !edit_mode && response.hovered();
+                let hover_t = ctx.animate_bool_with_time(hover_id, is_hovered, 0.15);
+                let click_id = response.id.with("click");
+                if was_clicked {
+                    ctx.animate_value_with_time(click_id, 1.0, 0.0);
+                }
+                let click_t = ctx.animate_value_with_time(click_id, 0.0, 0.25);
+
+                let expand = hover_t * 2.0;
+                let draw_rect = rect.expand(expand);
+
+                let bg_alpha = (200u16 + (hover_t * 40.0) as u16 + (click_t * 80.0) as u16).min(255) as u8;
+                ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_black_alpha(bg_alpha));
+                let border_alpha = (60u16 + (hover_t * 80.0) as u16 + (click_t * 100.0) as u16).min(255) as u8;
+                ui.painter().rect_stroke(draw_rect, 3.0, egui::Stroke::new(1.0 + hover_t * 0.5, egui::Color32::from_white_alpha(border_alpha)), egui::StrokeKind::Outside);
+
+                if click_t > 0.01 {
+                    ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_white_alpha((click_t * 60.0) as u8));
+                }
+
+                match slot {
+                    Some(HotbarSlotContent::Skill(skill)) => {
+                        let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
+                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), egui::Color32::from_rgb(100, 180, 255));
+                        ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", skill.maximum_level.0), egui::FontId::proportional(slot_size * 0.28), egui::Color32::from_white_alpha(180));
+                    }
+                    Some(HotbarSlotContent::Item { name, .. }) => {
+                        let initial = name.chars().next().unwrap_or('?').to_string();
+                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), egui::Color32::from_rgb(200, 180, 100));
+                    }
+                    None => {}
+                }
+
+                // Tooltip.
+                if !edit_mode && capturing_key_for_slot.is_none() {
+                    match slot {
+                        Some(HotbarSlotContent::Skill(skill)) => {
+                            response.clone().on_hover_text(format!("{} (Lv {})", skill.skill_name, skill.maximum_level.0));
+                        }
+                        Some(HotbarSlotContent::Item { name, .. }) => {
+                            response.clone().on_hover_text(name);
+                        }
+                        None => {}
+                    }
+                }
+
+                // Right-click context menu.
+                if !edit_mode && capturing_key_for_slot.is_none() {
+                    response.context_menu(|ui| {
+                        Self::render_slot_context_menu(ui, slot, tab, absolute_slot, actions, hotbar_key_labels, capturing_key_for_slot);
+                    });
+                }
+            });
+
+        if let Some(inner) = response {
+            let rect = inner.response.rect;
+            state.floating_slots[floating_index].pos = Some([rect.min.x, rect.min.y]);
+            if edit_mode {
+                let fl_label = floating_slot_label(floating_index);
+                Self::render_controls_panel(
+                    ctx, &window_id, rect, &fl_label,
+                    &mut state.floating_slots[floating_index].size, 20.0, 80.0,
+                    None,
+                    None,
+                );
+            }
+            return Some(rect);
+        }
+        None
+    }
+
+    // ── Slot context menu ────────────────────────────────────
+
+    fn render_slot_context_menu(
+        ui: &mut egui::Ui,
+        slot: &Option<HotbarSlotContent>,
+        tab: u16,
+        slot_index: u16,
+        actions: &mut Vec<GameUiAction>,
+        hotbar_key_labels: &[String],
+        capturing_key_for_slot: &mut Option<u16>,
+    ) {
+        // Header.
+        let current_key = if tab == 0 {
+            hotbar_key_labels
+                .get(slot_index as usize)
+                .map(|s| s.as_str())
+                .unwrap_or("None")
+        } else {
+            "—"
+        };
+        ui.label(
+            egui::RichText::new(format!("Slot {} — Key: {}", slot_index + 1, current_key))
+                .size(12.0)
+                .color(egui::Color32::from_white_alpha(160)),
+        );
+        ui.separator();
+
+        // Level slider (only for skills with level > 1).
+        if let Some(HotbarSlotContent::Skill(skill)) = slot {
+            if skill.maximum_level.0 > 1 {
+                let level_id = egui::Id::new("slot_level").with(tab).with(slot_index);
+                let mut level = ui.ctx().data_mut(|d| *d.get_temp_mut_or(level_id, skill.maximum_level.0));
+                let max = skill.maximum_level.0;
+                ui.horizontal(|ui| {
+                    ui.label("Level:");
+                    let slider = egui::Slider::new(&mut level, 1..=max).show_value(true);
+                    if ui.add(slider).changed() {
+                        ui.ctx().data_mut(|d| d.insert_temp(level_id, level));
+                        actions.push(GameUiAction::SetHotbarSlotLevel { tab, slot: slot_index, level });
                     }
                 });
+                ui.separator();
+            }
+        }
+
+        // Change hotkey (only for tab 0, slots 0-9).
+        if tab == 0 && slot_index < 10 {
+            if ui.button("Change Hotkey...").clicked() {
+                *capturing_key_for_slot = Some(slot_index);
+                ui.close_menu();
+            }
+        }
+
+        // Clear.
+        if slot.is_some() && ui.button("Clear").clicked() {
+            actions.push(GameUiAction::ClearHotbarSlot { tab, slot: slot_index });
+            ui.close_menu();
+        }
+    }
+
+    // ── Key capture modal ────────────────────────────────────
+
+    fn render_key_capture_modal(
+        ctx: &egui::Context,
+        slot: u16,
+        capturing_key_for_slot: &mut Option<u16>,
+        actions: &mut Vec<GameUiAction>,
+    ) {
+        let captured = ctx.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
+                    if *key == egui::Key::Escape {
+                        return Some(None);
+                    }
+                    return Some(Some((*key, *modifiers)));
+                }
+            }
+            None
+        });
+
+        match captured {
+            Some(None) => { *capturing_key_for_slot = None; return; }
+            Some(Some((key, modifiers))) => {
+                if let Some(key_name) = egui_key_to_input_key_name(key) {
+                    actions.push(GameUiAction::ChangeHotbarKeybinding {
+                        slot,
+                        key_name,
+                        alt: modifiers.alt,
+                        ctrl: modifiers.ctrl,
+                        shift: modifiers.shift,
+                    });
+                }
+                *capturing_key_for_slot = None;
+                return;
+            }
+            None => {}
+        }
+
+        let screen = ctx.screen_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("key_capture_overlay")));
+        painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(160));
+
+        egui::Area::new(egui::Id::new("key_capture_modal"))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_black_alpha(230))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::same(20))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(60)))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.label(egui::RichText::new(format!("Rebind Slot {}", slot + 1)).color(egui::Color32::WHITE).size(16.0).strong());
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new("Press any key (Escape to cancel)").color(egui::Color32::from_white_alpha(180)).size(13.0));
+                        });
+                    });
             });
     }
+}
+
+/// Map an egui Key to the InputKeyCode name string.
+fn egui_key_to_input_key_name(key: egui::Key) -> Option<String> {
+    Some(match key {
+        egui::Key::A => "KeyA", egui::Key::B => "KeyB", egui::Key::C => "KeyC",
+        egui::Key::D => "KeyD", egui::Key::E => "KeyE", egui::Key::F => "KeyF",
+        egui::Key::G => "KeyG", egui::Key::H => "KeyH", egui::Key::I => "KeyI",
+        egui::Key::J => "KeyJ", egui::Key::K => "KeyK", egui::Key::L => "KeyL",
+        egui::Key::M => "KeyM", egui::Key::N => "KeyN", egui::Key::O => "KeyO",
+        egui::Key::P => "KeyP", egui::Key::Q => "KeyQ", egui::Key::R => "KeyR",
+        egui::Key::S => "KeyS", egui::Key::T => "KeyT", egui::Key::U => "KeyU",
+        egui::Key::V => "KeyV", egui::Key::W => "KeyW", egui::Key::X => "KeyX",
+        egui::Key::Y => "KeyY", egui::Key::Z => "KeyZ",
+        egui::Key::Num0 => "Digit0", egui::Key::Num1 => "Digit1", egui::Key::Num2 => "Digit2",
+        egui::Key::Num3 => "Digit3", egui::Key::Num4 => "Digit4", egui::Key::Num5 => "Digit5",
+        egui::Key::Num6 => "Digit6", egui::Key::Num7 => "Digit7", egui::Key::Num8 => "Digit8",
+        egui::Key::Num9 => "Digit9",
+        egui::Key::F1 => "F1", egui::Key::F2 => "F2", egui::Key::F3 => "F3",
+        egui::Key::F4 => "F4", egui::Key::F5 => "F5", egui::Key::F6 => "F6",
+        egui::Key::F7 => "F7", egui::Key::F8 => "F8", egui::Key::F9 => "F9",
+        egui::Key::F10 => "F10", egui::Key::F11 => "F11", egui::Key::F12 => "F12",
+        egui::Key::Space => "Space", egui::Key::Tab => "Tab", egui::Key::Enter => "Enter",
+        egui::Key::Backspace => "Backspace", egui::Key::Delete => "Delete",
+        egui::Key::Insert => "Insert", egui::Key::Home => "Home", egui::Key::End => "End",
+        egui::Key::PageUp => "PageUp", egui::Key::PageDown => "PageDown",
+        egui::Key::ArrowLeft => "ArrowLeft", egui::Key::ArrowRight => "ArrowRight",
+        egui::Key::ArrowUp => "ArrowUp", egui::Key::ArrowDown => "ArrowDown",
+        egui::Key::Minus => "Minus", egui::Key::Plus => "Equal",
+        egui::Key::OpenBracket => "BracketLeft", egui::Key::CloseBracket => "BracketRight",
+        egui::Key::Backslash => "Backslash", egui::Key::Semicolon => "Semicolon",
+        egui::Key::Comma => "Comma", egui::Key::Period => "Period", egui::Key::Slash => "Slash",
+        _ => return None,
+    }.to_string())
 }

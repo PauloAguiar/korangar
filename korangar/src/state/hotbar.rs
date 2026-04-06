@@ -4,6 +4,9 @@ use rust_state::RustState;
 
 use crate::state::skills::LearnableSkill;
 
+/// Number of slots displayed per hotbar row in the UI.
+pub const SLOTS_PER_ROW: usize = 10;
+
 #[derive(Clone, RustState, StateElement)]
 pub enum HotbarSlotContent {
     Skill(LearnableSkill),
