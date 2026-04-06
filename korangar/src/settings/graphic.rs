@@ -26,6 +26,7 @@ pub struct GraphicsSettings {
     pub shadow_detail: ShadowDetail,
     pub sdsm: bool,
     pub high_quality_interface: bool,
+    pub effect_quality: EffectQuality,
     /// Persisted window width in logical pixels.
     #[hidden_element]
     pub window_width: f32,
@@ -56,6 +57,7 @@ impl Default for GraphicsSettings {
             shadow_detail: ShadowDetail::Medium,
             sdsm: true,
             high_quality_interface: true,
+            effect_quality: EffectQuality::High,
             window_width: 1920.0,
             window_height: 1080.0,
             window_x: None,
@@ -130,6 +132,39 @@ impl DropDownItem<LightingMode> for LightingMode {
     }
 }
 
+/// Quality level for shader-based skill effects.
+#[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize, StateElement)]
+pub enum EffectQuality {
+    Low,
+    Medium,
+    High,
+}
+
+impl EffectQuality {
+    /// Returns the quality level as a 0-based index (0 = Low, 1 = Medium, 2 = High).
+    pub fn as_level_index(self) -> usize {
+        match self {
+            EffectQuality::Low => 0,
+            EffectQuality::Medium => 1,
+            EffectQuality::High => 2,
+        }
+    }
+}
+
+impl DropDownItem<EffectQuality> for EffectQuality {
+    fn text(&self) -> &str {
+        match self {
+            EffectQuality::Low => "Low",
+            EffectQuality::Medium => "Medium",
+            EffectQuality::High => "High",
+        }
+    }
+
+    fn value(&self) -> EffectQuality {
+        *self
+    }
+}
+
 #[derive(RustState, StateElement)]
 pub struct GraphicsSettingsCapabilities {
     lighting_modes: Vec<LightingMode>,
@@ -141,6 +176,7 @@ pub struct GraphicsSettingsCapabilities {
     shadow_method_options: Vec<ShadowMethod>,
     shadow_resolution_options: Vec<ShadowResolution>,
     shadow_detail_options: Vec<ShadowDetail>,
+    effect_quality_options: Vec<EffectQuality>,
     vsync_setting_disabled: bool,
 }
 
@@ -169,6 +205,7 @@ impl Default for GraphicsSettingsCapabilities {
             shadow_method_options: vec![ShadowMethod::Hard, ShadowMethod::SoftPCF, ShadowMethod::SoftPCSS],
             shadow_resolution_options: vec![ShadowResolution::Normal, ShadowResolution::Ultra, ShadowResolution::Insane],
             shadow_detail_options: vec![ShadowDetail::Low, ShadowDetail::Medium, ShadowDetail::High, ShadowDetail::Ultra],
+            effect_quality_options: vec![EffectQuality::Low, EffectQuality::Medium, EffectQuality::High],
             vsync_setting_disabled: true,
         }
     }

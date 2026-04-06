@@ -606,6 +606,9 @@ impl Client {
 
                 self.effect_holder.render(&mut self.effect_renderer, current_camera);
 
+                self.ground_effect_instructions.clear();
+                self.effect_holder.render_ground_effects(&mut self.ground_effect_instructions);
+
                 if let Some(player) = self.client_state.try_follow(this_entity()) {
                     #[cfg(feature = "debug")]
                     profile_block!("render player status");
@@ -951,6 +954,7 @@ impl Client {
                 point_shadow_models: &self.point_shadow_model_instructions,
                 point_shadow_entities: &self.point_shadow_entity_instructions,
                 effects: self.effect_renderer.get_instructions(),
+                ground_effects: &self.ground_effect_instructions,
                 water: water_instruction,
                 map_picker_tile_vertex_buffer: Some(map.get_tile_picker_vertex_buffer()),
                 map_picker_tile_index_buffer: Some(map.get_tile_picker_index_buffer()),

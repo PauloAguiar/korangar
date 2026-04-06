@@ -4,6 +4,7 @@ mod item_name;
 mod item_resource;
 mod job_identity;
 mod map_sky_data;
+mod skill_effect;
 mod skill_information;
 mod skill_requirements;
 mod skill_tree;
@@ -22,6 +23,7 @@ pub use self::item_name::{ItemName, ItemNameKey};
 pub use self::item_resource::{ItemResource, ItemResourceKey};
 pub use self::job_identity::JobIdentity;
 pub use self::map_sky_data::MapSkyData;
+pub use self::skill_effect::{EffectLayerDef, SkillEffectDef};
 pub use self::skill_tree::SkillTreeLayout;
 pub use self::state_icon_info::{StateIconCategory, StateIconInfo};
 use crate::loaders::GameFileLoader;
@@ -35,6 +37,7 @@ pub struct Library {
     /// back to the base `item_info_table`. Loaded from a local filesystem Lua file.
     language_item_overlay: Option<<ItemInfo as Table>::Storage>,
     map_sky_data_table: <MapSkyData as Table>::Storage,
+    skill_effect_table: <SkillEffectDef as Table>::Storage,
     skill_information_table: <SkillListInformation as Table>::Storage,
     skill_requirements_table: <SkillListRequirements as Table>::Storage,
     skill_tree_table: <SkillTreeLayout as Table>::Storage,
@@ -47,6 +50,7 @@ impl Library {
         let job_identity_table = JobIdentity::load(game_file_loader)?;
         let item_info_table = ItemInfo::load(game_file_loader)?;
         let map_sky_data_table = MapSkyData::load(game_file_loader)?;
+        let skill_effect_table = SkillEffectDef::load(game_file_loader)?;
         let skill_information_table = SkillListInformation::load(game_file_loader)?;
         let skill_requirements_table = SkillListRequirements::load(game_file_loader)?;
         let skill_tree_table = SkillTreeLayout::load(game_file_loader)?;
@@ -89,6 +93,7 @@ impl Library {
             item_info_table,
             language_item_overlay,
             map_sky_data_table,
+            skill_effect_table,
             skill_information_table,
             skill_requirements_table,
             skill_tree_table,

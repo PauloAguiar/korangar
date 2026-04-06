@@ -104,65 +104,76 @@ impl Client {
             SimEvent::AddSkillUnit {
                 entity_id,
                 unit_id,
-                position,
+                position: tile_position,
             } => {
                 let Some(collision) = self.map_collision_data.as_ref() else {
                     return;
                 };
 
-                match unit_id {
-                    UnitId::Firewall => {
-                        let Some(position) = collision.get_world_position(position) else {
-                            #[cfg(feature = "debug")]
-                            print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
-                            return;
-                        };
+                let Some(world_position) = collision.get_world_position(tile_position) else {
+                    #[cfg(feature = "debug")]
+                    print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
+                    return;
+                };
 
-                        let effect = self.effect_loader.get_or_load("firewall.str", &self.texture_loader).unwrap();
-                        let frame_timer = effect.new_frame_timer();
+                let effect_def = self.library.get::<SkillEffectDef>(unit_id);
+                let quality_index = self
+                    .client_state
+                    .follow(client_state().graphics_settings().effect_quality())
+                    .as_level_index();
+                let layers = &effect_def.levels[quality_index];
 
-                        self.effect_holder.add_unit(
-                            Box::new(EffectWithLight::new(
-                                effect,
-                                frame_timer,
-                                EffectCenter::Position(position),
-                                Vector3::new(0.0, 0.0, 0.0),
-                                PointLightId::new(unit_id as u32),
-                                Vector3::new(0.0, 6.0, 0.0),
-                                Color::rgb_u8(255, 30, 0),
-                                60.0,
-                                true,
-                            )),
-                            entity_id,
-                        );
-                    }
-                    UnitId::Pneuma => {
-                        let Some(position) = collision.get_world_position(position) else {
-                            #[cfg(feature = "debug")]
-                            print_debug!("[{}] entity with id {:?} is out of map bounds", "error".red(), entity_id);
-                            return;
-                        };
-
-                        let effect = self.effect_loader.get_or_load("pneuma1.str", &self.texture_loader).unwrap();
-                        let frame_timer = effect.new_frame_timer();
-
-                        self.effect_holder.add_unit(
-                            Box::new(EffectWithLight::new(
-                                effect,
-                                frame_timer,
-                                EffectCenter::Position(position),
-                                Vector3::new(0.0, 0.0, 0.0),
-                                PointLightId::new(unit_id as u32),
-                                Vector3::new(0.0, 6.0, 0.0),
-                                Color::rgb_u8(83, 220, 108),
-                                40.0,
-                                false,
-                            )),
-                            entity_id,
-                        );
-                    }
-                    _ => {}
+                if layers.is_empty() {
+                    return;
                 }
+
+                // Collect all unique tile offsets from decal patterns.
+                use korangar_simulation::collision::GAT_TILE_SIZE;
+                const OFFSET: f32 = 0.5;
+                let mut tile_corners = Vec::new();
+                for layer in layers {
+                    if let EffectLayerDef::GroundDecal { pattern, .. } = layer {
+                        for &(dx, dy) in pattern {
+                            let tile_x = tile_position.x as i32 + dx;
+                            let tile_y = tile_position.y as i32 + dy;
+                            if tile_x < 0 || tile_y < 0 {
+                                continue;
+                            }
+                            let offset_pos = TilePosition {
+                                x: tile_x as u16,
+                                y: tile_y as u16,
+                            };
+                            if let Some(corners) = collision.get_tile_corners(offset_pos) {
+                                let bx = offset_pos.x as f32 * GAT_TILE_SIZE;
+                                let by = offset_pos.y as f32 * GAT_TILE_SIZE;
+                                tile_corners.push(TileCorners {
+                                    upper_left: Point3::new(bx, corners[0] + OFFSET, by),
+                                    upper_right: Point3::new(bx + GAT_TILE_SIZE, corners[1] + OFFSET, by),
+                                    lower_left: Point3::new(bx, corners[2] + OFFSET, by + GAT_TILE_SIZE),
+                                    lower_right: Point3::new(bx + GAT_TILE_SIZE, corners[3] + OFFSET, by + GAT_TILE_SIZE),
+                                });
+                            }
+                        }
+                    }
+                }
+
+                // If layers contain a legacy STR effect, load it.
+                let (_, _, legacy_str_info) = classify_layers(layers);
+                let legacy_effect = legacy_str_info.and_then(|(file, repeating)| {
+                    let effect = self.effect_loader.get_or_load(&file, &self.texture_loader).ok()?;
+                    let frame_timer = effect.new_frame_timer();
+                    Some((effect, frame_timer, repeating))
+                });
+
+                let composed = ComposedEffect::new(
+                    layers,
+                    EffectCenter::Position(world_position),
+                    PointLightId::new(unit_id as u32),
+                    tile_corners,
+                    legacy_effect,
+                );
+
+                self.effect_holder.add_unit(Box::new(composed), entity_id);
             }
             SimEvent::RemoveSkillUnit { entity_id } => {
                 self.effect_holder.remove_unit(entity_id);

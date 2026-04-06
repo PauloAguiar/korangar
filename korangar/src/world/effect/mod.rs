@@ -7,12 +7,13 @@ use korangar_simulation::EntityId;
 use ragnarok_formats::map::EffectSource;
 use wgpu::BlendFactor;
 
-use crate::graphics::{Color, Texture};
+use crate::graphics::{Color, GroundEffectInstruction, Texture};
 use crate::renderer::EffectRenderer;
 #[cfg(feature = "debug")]
 use crate::renderer::MarkerRenderer;
 #[cfg(feature = "debug")]
 use crate::world::MarkerIdentifier;
+use crate::world::library::EffectLayerDef;
 use crate::world::{Camera, PointLightId, PointLightManager};
 
 pub trait EffectBase {
@@ -23,6 +24,8 @@ pub trait EffectBase {
     fn register_point_lights(&self, point_light_manager: &mut PointLightManager, camera: &dyn Camera);
 
     fn render(&self, renderer: &mut EffectRenderer, camera: &dyn Camera);
+
+    fn render_ground_effect(&self, _instructions: &mut Vec<GroundEffectInstruction>) {}
 }
 
 pub trait EffectSourceExt {
@@ -401,6 +404,216 @@ impl EffectBase for EffectWithLight {
     }
 }
 
+/// Extracted point light parameters from Lua layer definitions.
+#[derive(Debug, Clone)]
+pub struct PointLightParams {
+    pub color: Color,
+    pub intensity: f32,
+    pub offset_y: f32,
+}
+
+/// Classifies effect layers into shader layers (for GPU rendering) and
+/// extracted point light parameters.
+pub fn classify_layers(layers: &[EffectLayerDef]) -> (Vec<EffectLayerDef>, Vec<PointLightParams>, Option<(String, bool)>) {
+    let mut shader_layers = Vec::new();
+    let mut point_lights = Vec::new();
+    let mut legacy_str = None;
+
+    for layer in layers {
+        match layer {
+            EffectLayerDef::GroundDecal { .. } | EffectLayerDef::Dome { .. } => {
+                shader_layers.push(layer.clone());
+            }
+            EffectLayerDef::PointLight {
+                color,
+                intensity,
+                offset_y,
+            } => {
+                point_lights.push(PointLightParams {
+                    color: *color,
+                    intensity: *intensity,
+                    offset_y: *offset_y,
+                });
+            }
+            EffectLayerDef::LegacyStr { file, repeating } => {
+                legacy_str = Some((file.clone(), *repeating));
+            }
+        }
+    }
+
+    (shader_layers, point_lights, legacy_str)
+}
+
+/// A composed skill effect built from Lua-defined layers.
+///
+/// Handles both shader-based layers (ground decal, dome) and legacy STR
+/// effects in a single unified structure.
+/// Tile corner positions for terrain-conforming decal rendering.
+#[derive(Debug, Clone)]
+pub struct TileCorners {
+    pub upper_left: Point3<f32>,
+    pub upper_right: Point3<f32>,
+    pub lower_left: Point3<f32>,
+    pub lower_right: Point3<f32>,
+}
+
+pub struct ComposedEffect {
+    center: EffectCenter,
+    shader_layers: Vec<EffectLayerDef>,
+    point_light_params: Vec<PointLightParams>,
+    point_light_id: PointLightId,
+    tile_corners: Vec<TileCorners>,
+    legacy_effect: Option<(Arc<Effect>, FrameTimer, bool)>,
+    total_time: f32,
+    opacity: f32,
+    current_light_intensity: f32,
+    gets_deleted: bool,
+}
+
+impl ComposedEffect {
+    /// Creates a new composed effect. The `legacy_effect` is provided pre-loaded
+    /// by the caller (since loading requires file I/O through EffectLoader).
+    /// `tile_corners` provides terrain-conforming positions for decal rendering.
+    pub fn new(
+        layers: &[EffectLayerDef],
+        center: EffectCenter,
+        point_light_id: PointLightId,
+        tile_corners: Vec<TileCorners>,
+        legacy_effect: Option<(Arc<Effect>, FrameTimer, bool)>,
+    ) -> Self {
+        let (shader_layers, point_light_params, _legacy_str) = classify_layers(layers);
+
+        Self {
+            center,
+            shader_layers,
+            point_light_params,
+            point_light_id,
+            tile_corners,
+            legacy_effect,
+            total_time: 0.0,
+            opacity: 0.0,
+            current_light_intensity: 0.0,
+            gets_deleted: false,
+        }
+    }
+}
+
+impl EffectBase for ComposedEffect {
+    fn update(&mut self, entities: &[crate::world::Entity], delta_time: f32) -> bool {
+        const FADE_SPEED: f32 = 5.0;
+
+        if let EffectCenter::Entity(entity_id, position) = &mut self.center
+            && let Some(entity) = entities.iter().find(|entity| entity.get_entity_id() == *entity_id)
+        {
+            let new_position = entity.get_position();
+            *position = new_position;
+        }
+
+        self.total_time += delta_time;
+
+        // Update legacy STR effect frame timer.
+        if let Some((_, frame_timer, repeating)) = &mut self.legacy_effect {
+            if !self.gets_deleted && !frame_timer.update(delta_time) && !*repeating {
+                self.gets_deleted = true;
+            }
+        }
+
+        // Fade opacity in/out.
+        let (target_opacity, opacity_clamp): (f32, fn(f32, f32) -> f32) = match self.gets_deleted {
+            true => (0.0, f32::max),
+            false => (1.0, f32::min),
+        };
+        self.opacity += (target_opacity - self.opacity) * FADE_SPEED * delta_time;
+        self.opacity = opacity_clamp(self.opacity, target_opacity);
+
+        // Fade point light intensity.
+        if let Some(params) = self.point_light_params.first() {
+            let (target_intensity, intensity_clamp): (f32, fn(f32, f32) -> f32) = match self.gets_deleted {
+                true => (0.0, f32::max),
+                false => (params.intensity, f32::min),
+            };
+            self.current_light_intensity += (target_intensity - self.current_light_intensity) * FADE_SPEED * delta_time;
+            self.current_light_intensity = intensity_clamp(self.current_light_intensity, target_intensity);
+        }
+
+        !self.gets_deleted || self.opacity > 0.01 || self.current_light_intensity > 0.1
+    }
+
+    fn mark_for_deletion(&mut self) {
+        self.gets_deleted = true;
+    }
+
+    fn register_point_lights(&self, point_light_manager: &mut PointLightManager, camera: &dyn Camera) {
+        if let Some(params) = self.point_light_params.first() {
+            let frustum = Frustum::new(camera.view_projection_matrix(), true);
+            let light_position = self.center.to_position() + Vector3::new(0.0, params.offset_y, 0.0);
+
+            if frustum.intersects_sphere(&Sphere::new(light_position, self.current_light_intensity)) {
+                point_light_manager.register_fading(
+                    self.point_light_id,
+                    light_position,
+                    params.color,
+                    self.current_light_intensity,
+                    params.intensity,
+                );
+            }
+        }
+    }
+
+    fn render(&self, renderer: &mut EffectRenderer, camera: &dyn Camera) {
+        if !self.gets_deleted {
+            if let Some((effect, frame_timer, _)) = &self.legacy_effect {
+                effect.render(renderer, camera, frame_timer, self.center.to_position());
+            }
+        }
+    }
+
+    fn render_ground_effect(&self, instructions: &mut Vec<GroundEffectInstruction>) {
+        if self.opacity <= 0.01 {
+            return;
+        }
+
+        let position = self.center.to_position();
+
+        for layer in &self.shader_layers {
+            match layer {
+                EffectLayerDef::GroundDecal {
+                    color,
+                    border_width,
+                    transparency,
+                    ..
+                } => {
+                    for corners in &self.tile_corners {
+                        instructions.push(GroundEffectInstruction::Decal {
+                            upper_left: corners.upper_left,
+                            upper_right: corners.upper_right,
+                            lower_left: corners.lower_left,
+                            lower_right: corners.lower_right,
+                            color: *color,
+                            border_width: *border_width,
+                            transparency: *transparency,
+                            animation_timer: self.total_time,
+                            opacity: self.opacity,
+                        });
+                    }
+                }
+                EffectLayerDef::Dome { color, radius, height } => {
+                    instructions.push(GroundEffectInstruction::Dome {
+                        position,
+                        color: *color,
+                        radius: *radius,
+                        height: *height,
+                        animation_timer: self.total_time,
+                        opacity: self.opacity,
+                    });
+                }
+                // PointLight and LegacyStr are handled elsewhere.
+                _ => {}
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct EffectHolder {
     effects: Vec<(Box<dyn EffectBase + Send + Sync>, Option<EntityId>)>,
@@ -438,5 +651,216 @@ impl EffectHolder {
 
     pub fn render(&self, renderer: &mut EffectRenderer, camera: &dyn Camera) {
         self.effects.iter().for_each(|(effect, _)| effect.render(renderer, camera));
+    }
+
+    pub fn render_ground_effects(&self, instructions: &mut Vec<GroundEffectInstruction>) {
+        self.effects
+            .iter()
+            .for_each(|(effect, _)| effect.render_ground_effect(instructions));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn green() -> Color {
+        Color::rgba(0.33, 0.86, 0.42, 0.5)
+    }
+
+    #[test]
+    fn classify_layers_separates_shader_and_point_light() {
+        let layers = vec![
+            EffectLayerDef::GroundDecal {
+                color: green(),
+                border_width: 0.06,
+                transparency: 0.2,
+                pattern: vec![(0, 0)],
+            },
+            EffectLayerDef::PointLight {
+                color: green(),
+                intensity: 40.0,
+                offset_y: 6.0,
+            },
+            EffectLayerDef::Dome {
+                color: green(),
+                radius: 5.0,
+                height: 4.0,
+            },
+        ];
+
+        let (shader, lights, legacy) = classify_layers(&layers);
+        assert_eq!(shader.len(), 2); // GroundDecal + Dome
+        assert_eq!(lights.len(), 1);
+        assert!(legacy.is_none());
+    }
+
+    #[test]
+    fn classify_layers_extracts_legacy_str() {
+        let layers = vec![
+            EffectLayerDef::LegacyStr {
+                file: "firewall.str".to_string(),
+                repeating: true,
+            },
+            EffectLayerDef::PointLight {
+                color: green(),
+                intensity: 60.0,
+                offset_y: 6.0,
+            },
+        ];
+
+        let (shader, lights, legacy) = classify_layers(&layers);
+        assert_eq!(shader.len(), 0);
+        assert_eq!(lights.len(), 1);
+        assert_eq!(legacy, Some(("firewall.str".to_string(), true)));
+    }
+
+    #[test]
+    fn composed_effect_shader_only_no_legacy() {
+        let layers = vec![
+            EffectLayerDef::GroundDecal {
+                color: green(),
+                border_width: 0.06,
+                transparency: 0.2,
+                pattern: vec![(0, 0)],
+            },
+            EffectLayerDef::Dome {
+                color: green(),
+                radius: 5.0,
+                height: 4.0,
+            },
+        ];
+
+        let effect = ComposedEffect::new(
+            &layers,
+            EffectCenter::Position(Point3::new(0.0, 0.0, 0.0)),
+            PointLightId::new(1),
+            Vec::new(),
+            None,
+        );
+
+        assert!(effect.legacy_effect.is_none());
+        assert_eq!(effect.shader_layers.len(), 2);
+    }
+
+    #[test]
+    fn composed_effect_extracts_point_light() {
+        let layers = vec![EffectLayerDef::PointLight {
+            color: Color::rgba(0.33, 0.86, 0.42, 1.0),
+            intensity: 40.0,
+            offset_y: 6.0,
+        }];
+
+        let effect = ComposedEffect::new(
+            &layers,
+            EffectCenter::Position(Point3::new(0.0, 0.0, 0.0)),
+            PointLightId::new(1),
+            Vec::new(),
+            None,
+        );
+
+        assert_eq!(effect.point_light_params.len(), 1);
+        assert!((effect.point_light_params[0].intensity - 40.0).abs() < 0.01);
+        assert!((effect.point_light_params[0].offset_y - 6.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn render_ground_effect_instruction_count() {
+        let layers = vec![
+            EffectLayerDef::GroundDecal {
+                color: green(),
+                border_width: 0.06,
+                transparency: 0.2,
+                pattern: vec![(0, 0)],
+            },
+            EffectLayerDef::Dome {
+                color: green(),
+                radius: 5.0,
+                height: 4.0,
+            },
+            EffectLayerDef::PointLight {
+                color: green(),
+                intensity: 40.0,
+                offset_y: 6.0,
+            },
+        ];
+
+        let test_corners = vec![TileCorners {
+            upper_left: Point3::new(10.0, 5.0, 10.0),
+            upper_right: Point3::new(15.0, 5.0, 10.0),
+            lower_left: Point3::new(10.0, 5.0, 15.0),
+            lower_right: Point3::new(15.0, 5.0, 15.0),
+        }];
+
+        let mut effect = ComposedEffect::new(
+            &layers,
+            EffectCenter::Position(Point3::new(10.0, 5.0, 10.0)),
+            PointLightId::new(1),
+            test_corners,
+            None,
+        );
+
+        // Force opacity to 1.0 for testing.
+        effect.opacity = 1.0;
+
+        let mut instructions = Vec::new();
+        effect.render_ground_effect(&mut instructions);
+
+        // Should produce 2 instructions (decal + dome), not 3 (point light is skipped).
+        assert_eq!(instructions.len(), 2);
+    }
+
+    #[test]
+    fn render_ground_effect_skips_when_invisible() {
+        let layers = vec![EffectLayerDef::GroundDecal {
+            color: green(),
+            border_width: 0.06,
+            transparency: 0.2,
+            pattern: vec![(0, 0)],
+        }];
+
+        let effect = ComposedEffect::new(
+            &layers,
+            EffectCenter::Position(Point3::new(0.0, 0.0, 0.0)),
+            PointLightId::new(1),
+            Vec::new(),
+            None,
+        );
+
+        // opacity starts at 0.0
+        let mut instructions = Vec::new();
+        effect.render_ground_effect(&mut instructions);
+        assert_eq!(instructions.len(), 0);
+    }
+
+    #[test]
+    fn deletion_fades_opacity() {
+        let layers = vec![EffectLayerDef::GroundDecal {
+            color: green(),
+            border_width: 0.06,
+            transparency: 0.2,
+            pattern: vec![(0, 0)],
+        }];
+
+        let mut effect = ComposedEffect::new(
+            &layers,
+            EffectCenter::Position(Point3::new(0.0, 0.0, 0.0)),
+            PointLightId::new(1),
+            Vec::new(),
+            None,
+        );
+
+        // Simulate fade-in.
+        for _ in 0..100 {
+            effect.update(&[], 0.016);
+        }
+        assert!(effect.opacity > 0.9);
+
+        // Mark for deletion and simulate fade-out.
+        effect.mark_for_deletion();
+        for _ in 0..100 {
+            effect.update(&[], 0.016);
+        }
+        assert!(effect.opacity < 0.02);
     }
 }

@@ -380,6 +380,7 @@ impl Client {
             point_shadow_entity_instructions,
             point_light_with_shadow_instructions,
             point_light_instructions,
+            ground_effect_instructions: Vec::new(),
             input_system,
             interface,
             mouse_cursor,

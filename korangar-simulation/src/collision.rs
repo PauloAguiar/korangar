@@ -39,6 +39,19 @@ impl MapCollisionData {
         self.walkable[y * self.width + x]
     }
 
+    /// Get the 4 corner heights for a tile. Returns `[sw, se, nw, ne]`.
+    /// Returns `None` if the position is out of bounds.
+    pub fn get_tile_corners(&self, position: TilePosition) -> Option<[f32; 4]> {
+        let x = position.x as usize;
+        let y = position.y as usize;
+
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+
+        Some(self.heights[y * self.width + x])
+    }
+
     /// Convert a tile position to a 3D world position.
     /// Returns `None` if the position is out of bounds.
     ///
