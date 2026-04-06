@@ -111,6 +111,9 @@ impl ApplicationHandler for Client {
 
         match event {
             WindowEvent::CloseRequested => {
+                if let Some(game_ui) = self.game_ui.as_ref() {
+                    game_ui.save_state();
+                }
                 event_loop.exit();
             }
             WindowEvent::Resized(screen_size) => {

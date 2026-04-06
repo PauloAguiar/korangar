@@ -341,6 +341,11 @@ struct Client {
     /// Side effects from gameplay event processing, consumed after each event.
     pub(crate) interface_effects: Vec<crate::interface::effect::InterfaceEffect>,
 
+    /// Extended hotbar slots not tracked by the RustState path system.
+    /// Tab 0 slots 10..37 and all of tab 1 (0..37).
+    pub(crate) extended_hotbar_tab0: Vec<Option<crate::state::hotbar::HotbarSlotContent>>,
+    pub(crate) extended_hotbar_tab1: Vec<Option<crate::state::hotbar::HotbarSlotContent>>,
+
     // ── Game UI (egui, always active) ──────────────────────
     pub(crate) game_ui: Option<crate::game_ui::GameUi>,
 
@@ -435,6 +440,7 @@ impl Client {
         let sim_entity_states = self.sim_thread.lock_game_state().entity_states.read().clone();
         #[cfg(feature = "debug")]
         let sim_performance = snapshot.sim_performance.clone();
+        let shared_status_effects = std::mem::take(&mut snapshot.status_effects);
         let sim_buffered_target = snapshot.buffered_target.take();
 
         #[cfg(feature = "debug")]
@@ -611,6 +617,7 @@ impl Client {
                 sim_performance,
                 interface_has_focus,
                 scaling,
+                shared_status_effects,
             },
         );
 

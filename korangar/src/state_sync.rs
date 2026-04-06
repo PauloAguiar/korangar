@@ -23,6 +23,8 @@ pub(crate) struct SharedStateSnapshot {
     pub(crate) inventory_generation: u64,
     pub(crate) hotbar: Option<Vec<korangar_simulation::HotkeyState>>,
     pub(crate) hotbar_generation: u64,
+    pub(crate) hotbar_tab1: Option<Vec<korangar_simulation::HotkeyState>>,
+    pub(crate) hotbar_tab1_generation: u64,
     pub(crate) dialog: Option<korangar_simulation::SharedDialogState>,
     pub(crate) dialog_generation: u64,
     pub(crate) shop: Option<korangar_simulation::SharedShopState>,
@@ -31,6 +33,7 @@ pub(crate) struct SharedStateSnapshot {
     pub(crate) ground_items_generation: u64,
     pub(crate) client_tick_sync: Option<(ClientTick, std::time::Instant)>,
     pub(crate) pending_map_change: Option<korangar_simulation::PendingMapChange>,
+    pub(crate) status_effects: Vec<korangar_simulation::shared_state::SharedStatusEffect>,
     #[cfg(feature = "debug")]
     pub(crate) sim_performance: korangar_simulation::SimPerformanceMetrics,
 }
@@ -45,6 +48,7 @@ pub(crate) struct SharedStateGenerations {
     pub(crate) friend_list: u64,
     pub(crate) inventory: u64,
     pub(crate) hotbar: u64,
+    pub(crate) hotbar_tab1: u64,
     pub(crate) dialog: u64,
     pub(crate) shop: u64,
     pub(crate) ground_items: u64,
@@ -62,6 +66,7 @@ impl SharedStateGenerations {
             friend_list: 0,
             inventory: 0,
             hotbar: 0,
+            hotbar_tab1: 0,
             dialog: 0,
             shop: 0,
             ground_items: 0,
@@ -131,6 +136,12 @@ impl Client {
         } else {
             None
         };
+        let hotbar_tab1_generation = sim_state.hotbar_slots_tab1.generation();
+        let hotbar_tab1 = if hotbar_tab1_generation != self.generations.hotbar_tab1 {
+            Some(sim_state.hotbar_slots_tab1.read().clone())
+        } else {
+            None
+        };
         let dialog_generation = sim_state.dialog.generation();
         let dialog = if dialog_generation != self.generations.dialog {
             Some(sim_state.dialog.read().clone())
@@ -149,6 +160,7 @@ impl Client {
         } else {
             None
         };
+        let status_effects = sim_state.status_effects.read().clone();
         #[cfg(feature = "debug")]
         let sim_performance = sim_state.sim_performance.clone();
         drop(sim_state);
@@ -177,12 +189,15 @@ impl Client {
             inventory_generation,
             hotbar,
             hotbar_generation,
+            hotbar_tab1,
+            hotbar_tab1_generation,
             dialog,
             dialog_generation,
             shop,
             shop_generation,
             ground_items,
             ground_items_generation,
+            status_effects,
             client_tick_sync: frame.client_tick_sync,
             pending_map_change: frame.pending_map_change,
             #[cfg(feature = "debug")]
@@ -277,7 +292,8 @@ impl Client {
             }
 
             if let Some(job_id) = self.client_state.try_follow(this_entity()).map(Entity::get_job_id) {
-                for (index, hotkey) in hotkeys.into_iter().take(10).enumerate() {
+                // First 10 slots go into the RustState-tracked Hotbar.
+                for (index, hotkey) in hotkeys.iter().take(10).enumerate() {
                     match hotkey {
                         HotkeyState::Bound(hotkey) => match hotkey.hotkey_type {
                             HotkeyType::Skill => {
@@ -313,8 +329,25 @@ impl Client {
                             .unset_slot(HotbarSlot(index as u16)),
                     }
                 }
+
+                // Extended slots (10..37) go into the separate Vec for the egui game UI.
+                Self::resolve_hotkey_slots(
+                    &self.async_loader, &self.library, job_id, client_tick,
+                    hotkeys.iter().skip(10), &mut self.extended_hotbar_tab0,
+                );
             }
             self.generations.hotbar = snapshot.hotbar_generation;
+        }
+
+        // Hotbar tab 1 -- populate extended slots for egui game UI.
+        if let Some(hotkeys) = snapshot.hotbar_tab1 {
+            if let Some(job_id) = self.client_state.try_follow(this_entity()).map(Entity::get_job_id) {
+                Self::resolve_hotkey_slots(
+                    &self.async_loader, &self.library, job_id, client_tick,
+                    hotkeys.iter(), &mut self.extended_hotbar_tab1,
+                );
+            }
+            self.generations.hotbar_tab1 = snapshot.hotbar_tab1_generation;
         }
 
         // Dialog -- apply from shared state when generation changes.
@@ -458,6 +491,49 @@ impl Client {
 
         if snapshot.return_to_lobby {
             self.handle_return_to_lobby(client_tick);
+        }
+    }
+
+    /// Resolve an iterator of `HotkeyState` into a Vec of `Option<HotbarSlotContent>`.
+    fn resolve_hotkey_slots<'a>(
+        async_loader: &crate::loaders::AsyncLoader,
+        library: &crate::world::Library,
+        job_id: korangar_simulation::JobId,
+        client_tick: ClientTick,
+        hotkeys: impl Iterator<Item = &'a korangar_simulation::HotkeyState>,
+        target: &mut Vec<Option<crate::state::hotbar::HotbarSlotContent>>,
+    ) {
+        use korangar_simulation::{HotkeyState, HotkeyType, ItemId, SkillId};
+        use crate::world::{ItemName, ItemNameKey};
+
+        for (i, hotkey) in hotkeys.enumerate() {
+            let content = match hotkey {
+                HotkeyState::Bound(hk) => match hk.hotkey_type {
+                    HotkeyType::Skill => {
+                        let skill_id = SkillId(hk.item_or_skill_id as u16);
+                        async_loader
+                            .request_learnable_skill_load(job_id, skill_id, client_tick)
+                            .map(|mut skill| {
+                                skill.maximum_level.0 = hk.quantity_or_skill_level;
+                                crate::state::hotbar::HotbarSlotContent::Skill(skill)
+                            })
+                    }
+                    HotkeyType::Item => {
+                        let item_id = ItemId(hk.item_or_skill_id);
+                        let name = library
+                            .get::<ItemName>(ItemNameKey {
+                                item_id,
+                                is_identified: true,
+                            })
+                            .to_string();
+                        Some(crate::state::hotbar::HotbarSlotContent::Item { item_id, name })
+                    }
+                },
+                HotkeyState::Unbound => None,
+            };
+            if i < target.len() {
+                target[i] = content;
+            }
         }
     }
 }

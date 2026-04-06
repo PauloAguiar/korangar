@@ -190,7 +190,10 @@ pub struct SharedGameState {
     pub skill_tree: Generational<Vec<SkillInformation>>,
 
     // ── Hotbar ────────────────────────────────────────────────
+    /// Tab 0 hotbar slots (up to 38 per tab).
     pub hotbar_slots: Generational<Vec<HotkeyState>>,
+    /// Tab 1 hotbar slots.
+    pub hotbar_slots_tab1: Generational<Vec<HotkeyState>>,
 
     // ── Dialog ────────────────────────────────────────────────
     pub dialog: Generational<SharedDialogState>,
@@ -221,6 +224,7 @@ impl Default for SharedGameState {
             player_stats: Generational::default(),
             skill_tree: Generational::default(),
             hotbar_slots: Generational::default(),
+            hotbar_slots_tab1: Generational::default(),
             dialog: Generational::default(),
             shop: Generational::default(),
             status_effects: Generational::default(),
