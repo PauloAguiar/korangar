@@ -74,16 +74,7 @@ pub enum BindingAction {
     ToggleAudioSettingsWindow,
     ToggleShowInterface,
     CloseTopWindow,
-    ActivateHotbarSlot0,
-    ActivateHotbarSlot1,
-    ActivateHotbarSlot2,
-    ActivateHotbarSlot3,
-    ActivateHotbarSlot4,
-    ActivateHotbarSlot5,
-    ActivateHotbarSlot6,
-    ActivateHotbarSlot7,
-    ActivateHotbarSlot8,
-    ActivateHotbarSlot9,
+    ActivateHotbarSlot(u8),
     #[cfg(feature = "debug")]
     ToggleMapsWindow,
     #[cfg(feature = "debug")]
@@ -129,19 +120,7 @@ impl BindingAction {
 
     /// Whether this action has a paired release event.
     pub fn has_release_event(self) -> bool {
-        matches!(
-            self,
-            Self::ActivateHotbarSlot0
-                | Self::ActivateHotbarSlot1
-                | Self::ActivateHotbarSlot2
-                | Self::ActivateHotbarSlot3
-                | Self::ActivateHotbarSlot4
-                | Self::ActivateHotbarSlot5
-                | Self::ActivateHotbarSlot6
-                | Self::ActivateHotbarSlot7
-                | Self::ActivateHotbarSlot8
-                | Self::ActivateHotbarSlot9
-        ) || {
+        matches!(self, Self::ActivateHotbarSlot(_)) || {
             #[cfg(feature = "debug")]
             { matches!(self, Self::CameraAccelerate) }
             #[cfg(not(feature = "debug"))]
@@ -165,16 +144,7 @@ impl BindingAction {
             Self::ToggleAudioSettingsWindow => "Toggle Audio Settings",
             Self::ToggleShowInterface => "Toggle Interface Visibility",
             Self::CloseTopWindow => "Close Top Window",
-            Self::ActivateHotbarSlot0 => "Hotbar Slot 1",
-            Self::ActivateHotbarSlot1 => "Hotbar Slot 2",
-            Self::ActivateHotbarSlot2 => "Hotbar Slot 3",
-            Self::ActivateHotbarSlot3 => "Hotbar Slot 4",
-            Self::ActivateHotbarSlot4 => "Hotbar Slot 5",
-            Self::ActivateHotbarSlot5 => "Hotbar Slot 6",
-            Self::ActivateHotbarSlot6 => "Hotbar Slot 7",
-            Self::ActivateHotbarSlot7 => "Hotbar Slot 8",
-            Self::ActivateHotbarSlot8 => "Hotbar Slot 9",
-            Self::ActivateHotbarSlot9 => "Hotbar Slot 10",
+            Self::ActivateHotbarSlot(_) => "Hotbar Slot",
             Self::ToggleMapsWindow => "Toggle Maps Window",
             Self::ToggleClientStateInspectorWindow => "Toggle Client Inspector",
             Self::ToggleRenderOptionsWindow => "Toggle Render Options",
@@ -207,16 +177,7 @@ impl BindingAction {
             | Self::ToggleInterfaceSettingsWindow
             | Self::ToggleGraphicsSettingsWindow
             | Self::ToggleAudioSettingsWindow => "Settings",
-            Self::ActivateHotbarSlot0
-            | Self::ActivateHotbarSlot1
-            | Self::ActivateHotbarSlot2
-            | Self::ActivateHotbarSlot3
-            | Self::ActivateHotbarSlot4
-            | Self::ActivateHotbarSlot5
-            | Self::ActivateHotbarSlot6
-            | Self::ActivateHotbarSlot7
-            | Self::ActivateHotbarSlot8
-            | Self::ActivateHotbarSlot9 => "Hotbar",
+            Self::ActivateHotbarSlot(_) => "Hotbar",
             Self::ToggleMapsWindow
             | Self::ToggleClientStateInspectorWindow
             | Self::ToggleRenderOptionsWindow
@@ -395,55 +356,55 @@ impl Default for KeybindingSettings {
                     action: BindingAction::CloseTopWindow,
                     trigger: TriggerMode::OnPress,
                 },
-                // Skill hotbar (keys 1-9, 0)
+                // Skill hotbar (keys 1-9, 0 → slots 0-9)
                 Keybinding {
                     combo: KeyCombo::new(Digit1),
-                    action: BindingAction::ActivateHotbarSlot0,
+                    action: BindingAction::ActivateHotbarSlot(0),
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(Digit2),
-                    action: BindingAction::ActivateHotbarSlot1,
+                    action: BindingAction::ActivateHotbarSlot(1),
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(Digit3),
-                    action: BindingAction::ActivateHotbarSlot2,
+                    action: BindingAction::ActivateHotbarSlot(2),
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(Digit4),
-                    action: BindingAction::ActivateHotbarSlot3,
+                    action: BindingAction::ActivateHotbarSlot(3),
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(Digit5),
-                    action: BindingAction::ActivateHotbarSlot4,
+                    action: BindingAction::ActivateHotbarSlot(4),
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(Digit6),
-                    action: BindingAction::ActivateHotbarSlot5,
+                    action: BindingAction::ActivateHotbarSlot(5),
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(Digit7),
-                    action: BindingAction::ActivateHotbarSlot6,
+                    action: BindingAction::ActivateHotbarSlot(6),
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(Digit8),
-                    action: BindingAction::ActivateHotbarSlot7,
+                    action: BindingAction::ActivateHotbarSlot(7),
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(Digit9),
-                    action: BindingAction::ActivateHotbarSlot8,
+                    action: BindingAction::ActivateHotbarSlot(8),
                     trigger: TriggerMode::PressAndRelease,
                 },
                 Keybinding {
                     combo: KeyCombo::new(Digit0),
-                    action: BindingAction::ActivateHotbarSlot9,
+                    action: BindingAction::ActivateHotbarSlot(9),
                     trigger: TriggerMode::PressAndRelease,
                 },
                 // Debug-only bindings
@@ -570,19 +531,7 @@ mod tests {
     fn hotbar_bindings_use_press_and_release() {
         let settings = KeybindingSettings::default();
         for binding in &settings.bindings {
-            if matches!(
-                binding.action,
-                BindingAction::ActivateHotbarSlot0
-                    | BindingAction::ActivateHotbarSlot1
-                    | BindingAction::ActivateHotbarSlot2
-                    | BindingAction::ActivateHotbarSlot3
-                    | BindingAction::ActivateHotbarSlot4
-                    | BindingAction::ActivateHotbarSlot5
-                    | BindingAction::ActivateHotbarSlot6
-                    | BindingAction::ActivateHotbarSlot7
-                    | BindingAction::ActivateHotbarSlot8
-                    | BindingAction::ActivateHotbarSlot9
-            ) {
+            if matches!(binding.action, BindingAction::ActivateHotbarSlot(_)) {
                 assert_eq!(
                     binding.trigger,
                     TriggerMode::PressAndRelease,
@@ -595,8 +544,8 @@ mod tests {
 
     #[test]
     fn hotbar_actions_have_release_events() {
-        assert!(BindingAction::ActivateHotbarSlot0.has_release_event());
-        assert!(BindingAction::ActivateHotbarSlot9.has_release_event());
+        assert!(BindingAction::ActivateHotbarSlot(0).has_release_event());
+        assert!(BindingAction::ActivateHotbarSlot(9).has_release_event());
     }
 
     #[test]

@@ -40,7 +40,7 @@ where
                     children: std::array::from_fn::<_, N, _>(|slot| {
                         let label = ComputedSelector::new_default(move |state: &ClientState| {
                             match &hotbar_path.follow_safe(state)[slot] {
-                                Some(HotbarSlotContent::Skill(skill)) => format!("{}", skill.skill_name),
+                                Some(HotbarSlotContent::Skill { skill, .. }) => format!("{}", skill.skill_name),
                                 Some(HotbarSlotContent::Item { name, .. }) => name.clone(),
                                 None => format!("{}", slot + 1),
                             }

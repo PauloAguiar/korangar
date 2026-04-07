@@ -1,5 +1,5 @@
 use korangar_interface::element::StateElement;
-use korangar_simulation::{HotbarSlot, HotkeyData, HotkeyType, ItemId};
+use korangar_simulation::{HotbarSlot, HotkeyData, HotkeyType, ItemId, SkillLevel};
 use rust_state::RustState;
 
 use crate::state::skills::LearnableSkill;
@@ -9,17 +9,20 @@ pub const SLOTS_PER_ROW: usize = 10;
 
 #[derive(Clone, RustState, StateElement)]
 pub enum HotbarSlotContent {
-    Skill(LearnableSkill),
+    Skill {
+        skill: LearnableSkill,
+        selected_level: SkillLevel,
+    },
     Item { item_id: ItemId, name: String },
 }
 
 impl HotbarSlotContent {
     pub fn to_hotkey_data(&self) -> HotkeyData {
         match self {
-            HotbarSlotContent::Skill(skill) => HotkeyData {
+            HotbarSlotContent::Skill { skill, selected_level } => HotkeyData {
                 hotkey_type: HotkeyType::Skill,
                 item_or_skill_id: skill.skill_id.0 as u32,
-                quantity_or_skill_level: skill.maximum_level.0,
+                quantity_or_skill_level: selected_level.0,
             },
             HotbarSlotContent::Item { item_id, .. } => HotkeyData {
                 hotkey_type: HotkeyType::Item,
@@ -37,8 +40,8 @@ pub struct Hotbar {
 
 impl Hotbar {
     /// Set a skill slot without notifying the map server.
-    pub fn set_skill_slot(&mut self, slot: HotbarSlot, skill: LearnableSkill) {
-        self.slots[slot.0 as usize] = Some(HotbarSlotContent::Skill(skill));
+    pub fn set_skill_slot(&mut self, slot: HotbarSlot, skill: LearnableSkill, selected_level: SkillLevel) {
+        self.slots[slot.0 as usize] = Some(HotbarSlotContent::Skill { skill, selected_level });
     }
 
     /// Set an item slot without notifying the map server.

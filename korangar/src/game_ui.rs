@@ -236,8 +236,16 @@ pub(crate) enum GameUiAction {
     ClearHotbarSlot { tab: u16, slot: u16 },
     /// Change the skill level stored in a hotbar slot.
     SetHotbarSlotLevel { tab: u16, slot: u16, level: u16 },
-    /// Rebind the keybinding for a hotbar slot (only tab 0, slots 0-9).
+    /// Swap the contents of two hotbar slots (or move if the target is empty).
+    SwapHotbarSlots {
+        from_tab: u16,
+        from_slot: u16,
+        to_tab: u16,
+        to_slot: u16,
+    },
+    /// Rebind the keybinding for a hotbar slot.
     ChangeHotbarKeybinding {
+        tab: u16,
         slot: u16,
         key_name: String,
         alt: bool,
@@ -254,8 +262,12 @@ pub(crate) struct GameUi {
     wants_pointer: bool,
     saved_state: GameUiState,
     edit_mode: bool,
-    /// When set, a modal captures the next key press to rebind this slot.
-    capturing_key_for_slot: Option<u16>,
+    /// When set, a modal captures the next key press to rebind this slot (tab, absolute_slot).
+    capturing_key_for_slot: Option<(u16, u16)>,
+    /// Slot currently being dragged: `(tab, absolute_slot)`.
+    dragging_from: Option<(u16, u16)>,
+    /// Draw data produced by [`Self::update`], consumed by [`Self::draw`].
+    pending_output: Option<egui::FullOutput>,
 }
 
 impl GameUi {
@@ -294,6 +306,8 @@ impl GameUi {
             saved_state,
             edit_mode: false,
             capturing_key_for_slot: None,
+            dragging_from: None,
+            pending_output: None,
         }
     }
 
@@ -314,22 +328,21 @@ impl GameUi {
         self.wants_pointer
     }
 
-    /// Render the game UI and return a GPU command buffer plus any actions.
+    /// Run the egui UI logic: layout, input handling, and action collection.
+    ///
+    /// Returns any game actions produced by user interaction. The resulting
+    /// draw data is stored internally and consumed by [`Self::draw`].
     #[allow(clippy::too_many_arguments)]
-    pub fn render(
+    pub fn update(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         window: &Window,
-        frame_view: &wgpu::TextureView,
-        window_size: [u32; 2],
         status_effects: &[SharedStatusEffect],
         hotbar: &Hotbar,
         extended_tab0: &[Option<HotbarSlotContent>],
         extended_tab1: &[Option<HotbarSlotContent>],
         library: &Library,
         hotbar_key_labels: &[String],
-    ) -> (wgpu::CommandBuffer, Vec<GameUiAction>) {
+    ) -> Vec<GameUiAction> {
         let raw_input = self.egui_winit_state.take_egui_input(window);
 
         let mut actions = Vec::new();
@@ -337,8 +350,9 @@ impl GameUi {
         let edit_mode = self.edit_mode;
         let mut toggle_edit = false;
         let mut capturing_key_for_slot = self.capturing_key_for_slot;
+        let mut dragging_from = self.dragging_from;
 
-        let full_output = self.egui_ctx.run(raw_input, |ctx| {
+        let mut full_output = self.egui_ctx.run(raw_input, |ctx| {
             ctx.style_mut(|style| style.interaction.tooltip_delay = 0.05);
 
             // Dimmed background overlay in edit mode.
@@ -367,6 +381,7 @@ impl GameUi {
                     ctx, bar_index, hotbar, extended_tab0, extended_tab1,
                     &mut actions, &mut saved_state, edit_mode,
                     hotbar_key_labels, &mut capturing_key_for_slot,
+                    &mut dragging_from,
                 ) {
                     panel_rects.push(rect);
                 }
@@ -384,8 +399,44 @@ impl GameUi {
                     ctx, fi, hotbar, extended_tab0, extended_tab1,
                     &mut actions, &mut saved_state, edit_mode,
                     hotbar_key_labels, &mut capturing_key_for_slot,
+                    &mut dragging_from,
                 ) {
                     panel_rects.push(rect);
+                }
+            }
+
+            // If a drag ended this frame without landing on a slot, clear the
+            // source slot (user dragged the icon "away").
+            if let Some((from_tab, from_slot)) = dragging_from {
+                if ctx.input(|i| i.pointer.any_released()) {
+                    actions.push(GameUiAction::ClearHotbarSlot { tab: from_tab, slot: from_slot });
+                    dragging_from = None;
+                }
+            }
+
+            // Render a ghost icon at the cursor while dragging.
+            if let Some((drag_tab, drag_slot)) = dragging_from {
+                let slot_content = Self::get_slot_content(drag_tab, drag_slot, hotbar, extended_tab0, extended_tab1);
+                if let Some(content) = slot_content {
+                    if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                        let painter = ctx.layer_painter(egui::LayerId::new(
+                            egui::Order::Tooltip,
+                            egui::Id::new("drag_ghost"),
+                        ));
+                        let ghost_size = 28.0;
+                        let ghost_rect = egui::Rect::from_center_size(pos, egui::vec2(ghost_size, ghost_size));
+                        painter.rect_filled(ghost_rect, 4.0, egui::Color32::from_black_alpha(180));
+                        painter.rect_stroke(ghost_rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(120)), egui::StrokeKind::Outside);
+                        let (label, color) = match content {
+                            HotbarSlotContent::Skill { skill, .. } => {
+                                (skill.skill_name.chars().next().unwrap_or('?').to_string(), egui::Color32::from_rgb(100, 180, 255))
+                            }
+                            HotbarSlotContent::Item { name, .. } => {
+                                (name.chars().next().unwrap_or('?').to_string(), egui::Color32::from_rgb(200, 180, 100))
+                            }
+                        };
+                        painter.text(ghost_rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(ghost_size * 0.5), color);
+                    }
                 }
             }
 
@@ -431,34 +482,37 @@ impl GameUi {
         });
 
         self.capturing_key_for_slot = capturing_key_for_slot;
+        self.dragging_from = dragging_from;
 
         if toggle_edit {
             self.edit_mode = !self.edit_mode;
             if !self.edit_mode {
-                self.saved_state = saved_state;
                 self.save_state();
-                return self.finish_frame(device, queue, window, frame_view, window_size, full_output, actions);
             }
         }
 
         self.saved_state = saved_state;
-        self.finish_frame(device, queue, window, frame_view, window_size, full_output, actions)
+        self.wants_pointer = self.egui_ctx.is_using_pointer() || self.egui_ctx.wants_pointer_input();
+
+        let platform_output = std::mem::take(&mut full_output.platform_output);
+        self.egui_winit_state
+            .handle_platform_output(window, platform_output);
+
+        self.pending_output = Some(full_output);
+
+        actions
     }
 
-    fn finish_frame(
+    /// Tessellate and submit the draw data produced by the last [`Self::update`]
+    /// call. Returns a GPU command buffer ready for submission.
+    pub fn draw(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        window: &Window,
         frame_view: &wgpu::TextureView,
         window_size: [u32; 2],
-        full_output: egui::FullOutput,
-        actions: Vec<GameUiAction>,
-    ) -> (wgpu::CommandBuffer, Vec<GameUiAction>) {
-        self.wants_pointer = self.egui_ctx.is_using_pointer() || self.egui_ctx.wants_pointer_input();
-
-        self.egui_winit_state
-            .handle_platform_output(window, full_output.platform_output);
+    ) -> Option<wgpu::CommandBuffer> {
+        let full_output = self.pending_output.take()?;
 
         let tris = self.egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
 
@@ -502,7 +556,7 @@ impl GameUi {
             self.egui_renderer.free_texture(id);
         }
 
-        (encoder.finish(), actions)
+        Some(encoder.finish())
     }
 
     // ── Edit mode panel ──────────────────────────────────────
@@ -1112,7 +1166,8 @@ impl GameUi {
         state: &mut GameUiState,
         edit_mode: bool,
         hotbar_key_labels: &[String],
-        capturing_key_for_slot: &mut Option<u16>,
+        capturing_key_for_slot: &mut Option<(u16, u16)>,
+        dragging_from: &mut Option<(u16, u16)>,
     ) -> Option<egui::Rect> {
         let bar_state = &state.bars[bar_index];
         let slot_size = bar_state.size;
@@ -1157,16 +1212,42 @@ impl GameUi {
                         } else {
                             egui::Sense::click_and_drag()
                         };
-                        let (rect, response) = ui.allocate_exact_size(egui::vec2(slot_size, slot_size), sense);
+                        let response = ui.push_id(egui::Id::new("hotbar_slot").with(tab).with(absolute_slot), |ui| {
+                            ui.allocate_exact_size(egui::vec2(slot_size, slot_size), sense)
+                        }).inner;
+                        let (rect, response) = response;
 
-                        let was_clicked = !edit_mode && response.clicked();
+                        // Drag-and-drop: start drag on non-empty slots.
+                        let is_drag_source = dragging_from.is_some_and(|d| d == (tab, absolute_slot));
+                        if !edit_mode && slot.is_some() && response.drag_started() {
+                            *dragging_from = Some((tab, absolute_slot));
+                        }
+
+                        // Drag-and-drop: accept drop on this slot.
+                        if let Some((from_tab, from_slot)) = *dragging_from {
+                            if (from_tab, from_slot) != (tab, absolute_slot)
+                                && response.hovered()
+                                && ctx.input(|i| i.pointer.any_released())
+                            {
+                                actions.push(GameUiAction::SwapHotbarSlots {
+                                    from_tab,
+                                    from_slot,
+                                    to_tab: tab,
+                                    to_slot: absolute_slot,
+                                });
+                                *dragging_from = None;
+                            }
+                        }
+
+                        // Only activate on click when not dragging.
+                        let was_clicked = !edit_mode && dragging_from.is_none() && response.clicked();
                         if was_clicked {
                             actions.push(GameUiAction::ActivateHotbarSlot { tab, slot: absolute_slot });
                         }
 
                         // Hover/click animation.
                         let hover_id = response.id.with("hover");
-                        let is_hovered = !edit_mode && response.hovered();
+                        let is_hovered = !edit_mode && !is_drag_source && response.hovered();
                         let hover_t = ctx.animate_bool_with_time(hover_id, is_hovered, 0.15);
                         let click_id = response.id.with("click");
                         if was_clicked {
@@ -1177,45 +1258,61 @@ impl GameUi {
                         let expand = hover_t * 2.0;
                         let draw_rect = rect.expand(expand);
 
-                        let bg_alpha = (200u16 + (hover_t * 40.0) as u16 + (click_t * 80.0) as u16).min(255) as u8;
+                        // Dim the source slot while dragging.
+                        let alpha_mul = if is_drag_source { 0.4 } else { 1.0 };
+
+                        let bg_alpha = ((200u16 + (hover_t * 40.0) as u16 + (click_t * 80.0) as u16).min(255) as f32 * alpha_mul) as u8;
                         ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_black_alpha(bg_alpha));
 
-                        let border_alpha = (60u16 + (hover_t * 80.0) as u16 + (click_t * 100.0) as u16).min(255) as u8;
-                        ui.painter().rect_stroke(draw_rect, 3.0, egui::Stroke::new(1.0 + hover_t * 0.5, egui::Color32::from_white_alpha(border_alpha)), egui::StrokeKind::Outside);
+                        // Highlight valid drop targets while dragging.
+                        let is_drop_target = dragging_from.is_some_and(|d| d != (tab, absolute_slot)) && response.hovered();
+                        let border_alpha = if is_drop_target {
+                            220u8
+                        } else {
+                            ((60u16 + (hover_t * 80.0) as u16 + (click_t * 100.0) as u16).min(255) as f32 * alpha_mul) as u8
+                        };
+                        let border_color = if is_drop_target {
+                            egui::Color32::from_rgb(100, 200, 100)
+                        } else {
+                            egui::Color32::from_white_alpha(border_alpha)
+                        };
+                        ui.painter().rect_stroke(draw_rect, 3.0, egui::Stroke::new(if is_drop_target { 2.0 } else { 1.0 + hover_t * 0.5 }, border_color), egui::StrokeKind::Outside);
 
                         if click_t > 0.01 {
                             ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_white_alpha((click_t * 60.0) as u8));
                         }
 
+                        let content_alpha = if is_drag_source { 80 } else { 255 };
                         match slot {
-                            Some(HotbarSlotContent::Skill(skill)) => {
+                            Some(HotbarSlotContent::Skill { skill, selected_level }) => {
                                 let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
-                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), egui::Color32::from_rgb(100, 180, 255));
-                                ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", skill.maximum_level.0), egui::FontId::proportional(slot_size * 0.28), egui::Color32::from_white_alpha(180));
+                                let color = egui::Color32::from_rgba_premultiplied(100, 180, 255, content_alpha);
+                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), color);
+                                ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", selected_level.0), egui::FontId::proportional(slot_size * 0.28), egui::Color32::from_white_alpha((180.0 * alpha_mul) as u8));
                             }
                             Some(HotbarSlotContent::Item { name, .. }) => {
                                 let initial = name.chars().next().unwrap_or('?').to_string();
-                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), egui::Color32::from_rgb(200, 180, 100));
+                                let color = egui::Color32::from_rgba_premultiplied(200, 180, 100, content_alpha);
+                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), color);
                             }
                             None => {}
                         }
 
-                        // Key label (only for tab 0, slots 0-9).
-                        if tab == 0 {
-                            let key_label = hotbar_key_labels
-                                .get(absolute_slot as usize)
-                                .map(|s| s.as_str())
-                                .unwrap_or("");
-                            if !key_label.is_empty() {
-                                ui.painter().text(egui::pos2(draw_rect.min.x + 2.0, draw_rect.min.y + 1.0), egui::Align2::LEFT_TOP, key_label, egui::FontId::proportional(slot_size * 0.25), egui::Color32::from_white_alpha(120));
-                            }
+                        // Key label.
+                        let global_index = tab as usize * 38 + absolute_slot as usize;
+                        let key_label = hotbar_key_labels
+                            .get(global_index)
+                            .map(|s| s.as_str())
+                            .unwrap_or("");
+                        if !key_label.is_empty() {
+                            ui.painter().text(egui::pos2(draw_rect.min.x + 2.0, draw_rect.min.y + 1.0), egui::Align2::LEFT_TOP, key_label, egui::FontId::proportional(slot_size * 0.25), egui::Color32::from_white_alpha(120));
                         }
 
                         // Tooltip.
                         if !edit_mode && capturing_key_for_slot.is_none() {
                             match slot {
-                                Some(HotbarSlotContent::Skill(skill)) => {
-                                    response.clone().on_hover_text(format!("{} (Lv {})", skill.skill_name, skill.maximum_level.0));
+                                Some(HotbarSlotContent::Skill { skill, selected_level }) => {
+                                    response.clone().on_hover_text(format!("{} (Lv {})", skill.skill_name, selected_level.0));
                                 }
                                 Some(HotbarSlotContent::Item { name, .. }) => {
                                     response.clone().on_hover_text(name);
@@ -1269,7 +1366,8 @@ impl GameUi {
         state: &mut GameUiState,
         edit_mode: bool,
         hotbar_key_labels: &[String],
-        capturing_key_for_slot: &mut Option<u16>,
+        capturing_key_for_slot: &mut Option<(u16, u16)>,
+        dragging_from: &mut Option<(u16, u16)>,
     ) -> Option<egui::Rect> {
         let (tab, absolute_slot) = floating_slot_mapping(floating_index);
         let slot_size = state.floating_slots[floating_index].size;
@@ -1305,16 +1403,41 @@ impl GameUi {
                 } else {
                     egui::Sense::click_and_drag()
                 };
-                let (rect, response) = ui.allocate_exact_size(egui::vec2(slot_size, slot_size), sense);
+                let (rect, response) = ui.push_id(egui::Id::new("hotbar_slot").with(tab).with(absolute_slot), |ui| {
+                    ui.allocate_exact_size(egui::vec2(slot_size, slot_size), sense)
+                }).inner;
 
-                let was_clicked = !edit_mode && response.clicked();
+                // Drag-and-drop: start drag on non-empty slots.
+                let is_drag_source = dragging_from.is_some_and(|d| d == (tab, absolute_slot));
+                if !edit_mode && slot.is_some() && response.drag_started() {
+                    *dragging_from = Some((tab, absolute_slot));
+                }
+
+                // Drag-and-drop: accept drop on this slot.
+                if let Some((from_tab, from_slot)) = *dragging_from {
+                    if (from_tab, from_slot) != (tab, absolute_slot)
+                        && response.hovered()
+                        && ctx.input(|i| i.pointer.any_released())
+                    {
+                        actions.push(GameUiAction::SwapHotbarSlots {
+                            from_tab,
+                            from_slot,
+                            to_tab: tab,
+                            to_slot: absolute_slot,
+                        });
+                        *dragging_from = None;
+                    }
+                }
+
+                // Only activate on click when not dragging.
+                let was_clicked = !edit_mode && dragging_from.is_none() && response.clicked();
                 if was_clicked {
                     actions.push(GameUiAction::ActivateHotbarSlot { tab, slot: absolute_slot });
                 }
 
                 // Hover/click animation.
                 let hover_id = response.id.with("hover");
-                let is_hovered = !edit_mode && response.hovered();
+                let is_hovered = !edit_mode && !is_drag_source && response.hovered();
                 let hover_t = ctx.animate_bool_with_time(hover_id, is_hovered, 0.15);
                 let click_id = response.id.with("click");
                 if was_clicked {
@@ -1325,24 +1448,42 @@ impl GameUi {
                 let expand = hover_t * 2.0;
                 let draw_rect = rect.expand(expand);
 
-                let bg_alpha = (200u16 + (hover_t * 40.0) as u16 + (click_t * 80.0) as u16).min(255) as u8;
+                // Dim the source slot while dragging.
+                let alpha_mul = if is_drag_source { 0.4 } else { 1.0 };
+
+                let bg_alpha = ((200u16 + (hover_t * 40.0) as u16 + (click_t * 80.0) as u16).min(255) as f32 * alpha_mul) as u8;
                 ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_black_alpha(bg_alpha));
-                let border_alpha = (60u16 + (hover_t * 80.0) as u16 + (click_t * 100.0) as u16).min(255) as u8;
-                ui.painter().rect_stroke(draw_rect, 3.0, egui::Stroke::new(1.0 + hover_t * 0.5, egui::Color32::from_white_alpha(border_alpha)), egui::StrokeKind::Outside);
+
+                // Highlight valid drop targets while dragging.
+                let is_drop_target = dragging_from.is_some_and(|d| d != (tab, absolute_slot)) && response.hovered();
+                let border_alpha = if is_drop_target {
+                    220u8
+                } else {
+                    ((60u16 + (hover_t * 80.0) as u16 + (click_t * 100.0) as u16).min(255) as f32 * alpha_mul) as u8
+                };
+                let border_color = if is_drop_target {
+                    egui::Color32::from_rgb(100, 200, 100)
+                } else {
+                    egui::Color32::from_white_alpha(border_alpha)
+                };
+                ui.painter().rect_stroke(draw_rect, 3.0, egui::Stroke::new(if is_drop_target { 2.0 } else { 1.0 + hover_t * 0.5 }, border_color), egui::StrokeKind::Outside);
 
                 if click_t > 0.01 {
                     ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_white_alpha((click_t * 60.0) as u8));
                 }
 
+                let content_alpha = if is_drag_source { 80 } else { 255 };
                 match slot {
-                    Some(HotbarSlotContent::Skill(skill)) => {
+                    Some(HotbarSlotContent::Skill { skill, selected_level }) => {
                         let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
-                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), egui::Color32::from_rgb(100, 180, 255));
-                        ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", skill.maximum_level.0), egui::FontId::proportional(slot_size * 0.28), egui::Color32::from_white_alpha(180));
+                        let color = egui::Color32::from_rgba_premultiplied(100, 180, 255, content_alpha);
+                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), color);
+                        ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", selected_level.0), egui::FontId::proportional(slot_size * 0.28), egui::Color32::from_white_alpha((180.0 * alpha_mul) as u8));
                     }
                     Some(HotbarSlotContent::Item { name, .. }) => {
                         let initial = name.chars().next().unwrap_or('?').to_string();
-                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), egui::Color32::from_rgb(200, 180, 100));
+                        let color = egui::Color32::from_rgba_premultiplied(200, 180, 100, content_alpha);
+                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), color);
                     }
                     None => {}
                 }
@@ -1350,8 +1491,8 @@ impl GameUi {
                 // Tooltip.
                 if !edit_mode && capturing_key_for_slot.is_none() {
                     match slot {
-                        Some(HotbarSlotContent::Skill(skill)) => {
-                            response.clone().on_hover_text(format!("{} (Lv {})", skill.skill_name, skill.maximum_level.0));
+                        Some(HotbarSlotContent::Skill { skill, selected_level }) => {
+                            response.clone().on_hover_text(format!("{} (Lv {})", skill.skill_name, selected_level.0));
                         }
                         Some(HotbarSlotContent::Item { name, .. }) => {
                             response.clone().on_hover_text(name);
@@ -1394,17 +1535,14 @@ impl GameUi {
         slot_index: u16,
         actions: &mut Vec<GameUiAction>,
         hotbar_key_labels: &[String],
-        capturing_key_for_slot: &mut Option<u16>,
+        capturing_key_for_slot: &mut Option<(u16, u16)>,
     ) {
         // Header.
-        let current_key = if tab == 0 {
-            hotbar_key_labels
-                .get(slot_index as usize)
-                .map(|s| s.as_str())
-                .unwrap_or("None")
-        } else {
-            "—"
-        };
+        let global_index = tab as usize * 38 + slot_index as usize;
+        let current_key = hotbar_key_labels
+            .get(global_index)
+            .map(|s| s.as_str())
+            .unwrap_or("None");
         ui.label(
             egui::RichText::new(format!("Slot {} — Key: {}", slot_index + 1, current_key))
                 .size(12.0)
@@ -1412,36 +1550,55 @@ impl GameUi {
         );
         ui.separator();
 
-        // Level slider (only for skills with level > 1).
-        if let Some(HotbarSlotContent::Skill(skill)) = slot {
-            if skill.maximum_level.0 > 1 {
+        // Level slider (for skills with max level > 1).
+        if let Some(HotbarSlotContent::Skill { skill, selected_level }) = slot {
+            let max = skill.maximum_level.0;
+            if max > 1 {
                 let level_id = egui::Id::new("slot_level").with(tab).with(slot_index);
-                let mut level = ui.ctx().data_mut(|d| *d.get_temp_mut_or(level_id, skill.maximum_level.0));
-                let max = skill.maximum_level.0;
+                let mut level: u16 = ui.ctx().data(|d| d.get_temp(level_id)).unwrap_or(selected_level.0);
+                level = level.clamp(1, max);
+                let prev = level;
                 ui.horizontal(|ui| {
                     ui.label("Level:");
-                    let slider = egui::Slider::new(&mut level, 1..=max).show_value(true);
-                    if ui.add(slider).changed() {
-                        ui.ctx().data_mut(|d| d.insert_temp(level_id, level));
-                        actions.push(GameUiAction::SetHotbarSlotLevel { tab, slot: slot_index, level });
-                    }
+                    ui.add(egui::Slider::new(&mut level, 1..=max).show_value(true));
                 });
+                ui.ctx().data_mut(|d| d.insert_temp(level_id, level));
+                if level != prev {
+                    actions.push(GameUiAction::SetHotbarSlotLevel { tab, slot: slot_index, level });
+                }
                 ui.separator();
             }
         }
 
-        // Change hotkey (only for tab 0, slots 0-9).
-        if tab == 0 && slot_index < 10 {
+        // Change/set hotkey — available for all slots.
+        let has_key = hotbar_key_labels
+            .get(global_index)
+            .is_some_and(|s| !s.is_empty());
+        if has_key {
             if ui.button("Change Hotkey...").clicked() {
-                *capturing_key_for_slot = Some(slot_index);
+                *capturing_key_for_slot = Some((tab, slot_index));
+                ui.close_menu();
+            }
+        } else {
+            if ui.button("Set Hotkey...").clicked() {
+                *capturing_key_for_slot = Some((tab, slot_index));
                 ui.close_menu();
             }
         }
 
         // Clear.
-        if slot.is_some() && ui.button("Clear").clicked() {
-            actions.push(GameUiAction::ClearHotbarSlot { tab, slot: slot_index });
-            ui.close_menu();
+        if slot.is_some() {
+            if ui.button("Clear").clicked() {
+                actions.push(GameUiAction::ClearHotbarSlot { tab, slot: slot_index });
+                ui.close_menu();
+            }
+        } else {
+            ui.label(
+                egui::RichText::new("Drag a skill or item here")
+                    .size(11.0)
+                    .italics()
+                    .color(egui::Color32::from_white_alpha(100)),
+            );
         }
     }
 
@@ -1449,8 +1606,8 @@ impl GameUi {
 
     fn render_key_capture_modal(
         ctx: &egui::Context,
-        slot: u16,
-        capturing_key_for_slot: &mut Option<u16>,
+        (tab, slot): (u16, u16),
+        capturing_key_for_slot: &mut Option<(u16, u16)>,
         actions: &mut Vec<GameUiAction>,
     ) {
         let captured = ctx.input(|i| {
@@ -1470,6 +1627,7 @@ impl GameUi {
             Some(Some((key, modifiers))) => {
                 if let Some(key_name) = egui_key_to_input_key_name(key) {
                     actions.push(GameUiAction::ChangeHotbarKeybinding {
+                        tab,
                         slot,
                         key_name,
                         alt: modifiers.alt,

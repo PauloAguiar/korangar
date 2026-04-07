@@ -537,7 +537,7 @@ mod tests {
         let mut state = RawInputState::new();
         let lookup = make_lookup(&[Keybinding {
             combo: KeyCombo::new(InputKeyCode::Digit1),
-            action: BindingAction::ActivateHotbarSlot0,
+            action: BindingAction::ActivateHotbarSlot(0),
             trigger: TriggerMode::PressAndRelease,
         }]);
 

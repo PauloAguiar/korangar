@@ -299,12 +299,12 @@ impl Client {
                             HotkeyType::Skill => {
                                 let skill_id = SkillId(hotkey.item_or_skill_id as u16);
 
-                                if let Some(mut skill) = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick) {
-                                    skill.maximum_level.0 = hotkey.quantity_or_skill_level;
+                                if let Some(skill) = self.async_loader.request_learnable_skill_load(job_id, skill_id, client_tick) {
+                                    let selected_level = korangar_simulation::SkillLevel(hotkey.quantity_or_skill_level);
                                     self.client_state
                                         .follow_mut(client_state())
                                         .hotbar
-                                        .set_skill_slot(HotbarSlot(index as u16), skill);
+                                        .set_skill_slot(HotbarSlot(index as u16), skill, selected_level);
                                 }
                             }
                             HotkeyType::Item => {
@@ -513,9 +513,9 @@ impl Client {
                         let skill_id = SkillId(hk.item_or_skill_id as u16);
                         async_loader
                             .request_learnable_skill_load(job_id, skill_id, client_tick)
-                            .map(|mut skill| {
-                                skill.maximum_level.0 = hk.quantity_or_skill_level;
-                                crate::state::hotbar::HotbarSlotContent::Skill(skill)
+                            .map(|skill| {
+                                let selected_level = korangar_simulation::SkillLevel(hk.quantity_or_skill_level);
+                                crate::state::hotbar::HotbarSlotContent::Skill { skill, selected_level }
                             })
                     }
                     HotkeyType::Item => {

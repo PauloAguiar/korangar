@@ -20,7 +20,6 @@ pub(crate) struct FrameContext {
     pub(crate) sim_performance: korangar_simulation::SimPerformanceMetrics,
     pub(crate) interface_has_focus: bool,
     pub(crate) scaling: Scaling,
-    pub(crate) shared_status_effects: Vec<korangar_simulation::shared_state::SharedStatusEffect>,
 }
 
 impl Client {
@@ -44,7 +43,6 @@ impl Client {
             sim_performance,
             interface_has_focus,
             scaling,
-            shared_status_effects,
         } = ctx;
 
         #[cfg(feature = "debug")]
@@ -141,91 +139,18 @@ impl Client {
         #[cfg(feature = "debug")]
         debug_overlay_measurement.stop();
 
-        // Render the game UI (status effects + hotbar) only while in-game.
-        let game_ui_command_buffer: Option<wgpu::CommandBuffer> = if currently_playing
-            && let Some(game_ui) = self.game_ui.as_mut()
-            && let Some(window) = self.window.as_ref()
-        {
-            let client = self.client_state.follow(client_state());
+        // Tessellate and submit the game UI draw data produced during the
+        // logic phase. Only the GPU work happens here.
+        let game_ui_command_buffer: Option<wgpu::CommandBuffer> = if let Some(game_ui) = self.game_ui.as_mut() {
             let window_size = self.graphics_engine.get_window_size();
             let frame_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-            // Build human-readable key labels for each hotbar slot.
-            let hotbar_key_labels = build_hotbar_key_labels(&self.keybinding_settings);
-
-            let (cmd_buf, ui_actions) = game_ui.render(
+            game_ui.draw(
                 self.graphics_engine.device(),
                 &self.queue,
-                window,
                 &frame_view,
                 [window_size.x as u32, window_size.y as u32],
-                &shared_status_effects,
-                &client.hotbar,
-                &self.extended_hotbar_tab0,
-                &self.extended_hotbar_tab1,
-                &self.library,
-                &hotbar_key_labels,
-            );
-
-            for action in ui_actions {
-                match action {
-                    crate::game_ui::GameUiAction::ActivateHotbarSlot { tab: _, slot } => {
-                        self.sim_thread
-                            .send_game(korangar_simulation::GameCommand::ActivateHotbarSlot {
-                                slot: korangar_simulation::HotbarSlot(slot),
-                            });
-                    }
-                    crate::game_ui::GameUiAction::ClearHotbarSlot { tab, slot } => {
-                        self.sim_thread
-                            .send_game(korangar_simulation::GameCommand::SetHotkeyData {
-                                tab: korangar_simulation::HotbarTab(tab),
-                                slot: korangar_simulation::HotbarSlot(slot),
-                                hotkey_data: korangar_simulation::HotkeyData::UNBOUND,
-                            });
-                    }
-                    crate::game_ui::GameUiAction::SetHotbarSlotLevel { tab, slot, level } => {
-                        // Look up the slot content from the correct data source.
-                        let content = match tab {
-                            0 if (slot as usize) < 10 => client.hotbar.get_slot(korangar_simulation::HotbarSlot(slot)).as_ref(),
-                            0 => self.extended_hotbar_tab0.get(slot as usize - 10).and_then(|c| c.as_ref()),
-                            1 => self.extended_hotbar_tab1.get(slot as usize).and_then(|c| c.as_ref()),
-                            _ => None,
-                        };
-                        if let Some(content) = content {
-                            let mut hotkey_data = content.to_hotkey_data();
-                            hotkey_data.quantity_or_skill_level = level;
-                            self.sim_thread
-                                .send_game(korangar_simulation::GameCommand::SetHotkeyData {
-                                    tab: korangar_simulation::HotbarTab(tab),
-                                    slot: korangar_simulation::HotbarSlot(slot),
-                                    hotkey_data,
-                                });
-                        }
-                    }
-                    crate::game_ui::GameUiAction::ChangeHotbarKeybinding {
-                        slot,
-                        key_name,
-                        alt,
-                        ctrl,
-                        shift,
-                    } => {
-                        // Find the keybinding index for this hotbar slot and update it.
-                        if let Some(action) = hotbar_slot_to_binding_action(slot) {
-                            if let Some(index) = self
-                                .keybinding_settings
-                                .bindings
-                                .iter()
-                                .position(|b| b.action == action)
-                            {
-                                self.keybinding_settings.update_key(index, &key_name, alt, ctrl, shift);
-                                self.keybinding_lookup = self.keybinding_settings.build_lookup();
-                            }
-                        }
-                    }
-                }
-            }
-
-            Some(cmd_buf)
+            )
         } else {
             None
         };
@@ -1136,38 +1061,21 @@ fn picker_to_click_target(
     }
 }
 
-/// Build a Vec of human-readable key labels for hotbar slots 0..37.
-/// Only the first 10 slots have keybinding actions; the rest are empty.
-fn build_hotbar_key_labels(settings: &crate::settings::PersistentKeybindingSettings) -> Vec<String> {
+/// Build a Vec of human-readable key labels for all hotbar slots.
+/// Index = tab * 38 + absolute_slot. Length = 76 (2 tabs × 38 slots).
+pub(crate) fn build_hotbar_key_labels(settings: &crate::settings::PersistentKeybindingSettings) -> Vec<String> {
     use korangar_input::BindingAction;
 
-    let slot_actions: [BindingAction; 10] = [
-        BindingAction::ActivateHotbarSlot0,
-        BindingAction::ActivateHotbarSlot1,
-        BindingAction::ActivateHotbarSlot2,
-        BindingAction::ActivateHotbarSlot3,
-        BindingAction::ActivateHotbarSlot4,
-        BindingAction::ActivateHotbarSlot5,
-        BindingAction::ActivateHotbarSlot6,
-        BindingAction::ActivateHotbarSlot7,
-        BindingAction::ActivateHotbarSlot8,
-        BindingAction::ActivateHotbarSlot9,
-    ];
-
-    let mut labels = Vec::with_capacity(38);
-    for i in 0..38 {
-        if i < 10 {
-            let action = slot_actions[i];
-            let label = settings
-                .bindings
-                .iter()
-                .find(|b| b.action == action)
-                .map(|b| format_key_combo(&b.combo))
-                .unwrap_or_default();
-            labels.push(label);
-        } else {
-            labels.push(String::new());
-        }
+    let mut labels = Vec::with_capacity(76);
+    for global_index in 0u8..76 {
+        let action = BindingAction::ActivateHotbarSlot(global_index);
+        let label = settings
+            .bindings
+            .iter()
+            .find(|b| b.action == action)
+            .map(|b| format_key_combo(&b.combo))
+            .unwrap_or_default();
+        labels.push(label);
     }
     labels
 }
@@ -1236,20 +1144,13 @@ fn short_key_name(key: korangar_input::InputKeyCode) -> &'static str {
     }
 }
 
-/// Map a hotbar slot index (0..9) to the corresponding BindingAction.
-fn hotbar_slot_to_binding_action(slot: u16) -> Option<korangar_input::BindingAction> {
-    use korangar_input::BindingAction;
-    match slot {
-        0 => Some(BindingAction::ActivateHotbarSlot0),
-        1 => Some(BindingAction::ActivateHotbarSlot1),
-        2 => Some(BindingAction::ActivateHotbarSlot2),
-        3 => Some(BindingAction::ActivateHotbarSlot3),
-        4 => Some(BindingAction::ActivateHotbarSlot4),
-        5 => Some(BindingAction::ActivateHotbarSlot5),
-        6 => Some(BindingAction::ActivateHotbarSlot6),
-        7 => Some(BindingAction::ActivateHotbarSlot7),
-        8 => Some(BindingAction::ActivateHotbarSlot8),
-        9 => Some(BindingAction::ActivateHotbarSlot9),
-        _ => None,
+/// Map a (tab, absolute_slot) pair to the corresponding BindingAction.
+/// Global index = tab * 38 + absolute_slot. Returns None if out of range.
+pub(crate) fn hotbar_slot_to_binding_action(tab: u16, slot: u16) -> Option<korangar_input::BindingAction> {
+    let global = tab as u32 * 38 + slot as u32;
+    if global < 76 {
+        Some(korangar_input::BindingAction::ActivateHotbarSlot(global as u8))
+    } else {
+        None
     }
 }

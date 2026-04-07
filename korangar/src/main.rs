@@ -229,7 +229,7 @@ fn initialize_shutdown_signal() {
     .expect("Error setting Ctrl-C handler");
 }
 
-use crate::rendering::FrameContext;
+use crate::rendering::{FrameContext, build_hotbar_key_labels, hotbar_slot_to_binding_action};
 use crate::state_sync::SharedStateGenerations;
 
 struct Client {
@@ -583,6 +583,127 @@ impl Client {
 
         let currently_playing = self.client_state.try_follow(this_player()).is_some();
 
+        // Run the game UI logic (egui layout + input) and process the
+        // resulting actions. Only the GPU draw step is deferred to
+        // render_world.
+        if currently_playing
+            && let Some(game_ui) = self.game_ui.as_mut()
+            && let Some(window) = self.window.as_ref()
+        {
+            let client = self.client_state.follow(client_state());
+            let hotbar_key_labels = build_hotbar_key_labels(&self.keybinding_settings);
+
+            let ui_actions = game_ui.update(
+                window,
+                &shared_status_effects,
+                &client.hotbar,
+                &self.extended_hotbar_tab0,
+                &self.extended_hotbar_tab1,
+                &self.library,
+                &hotbar_key_labels,
+            );
+
+            for action in ui_actions {
+                match action {
+                    crate::game_ui::GameUiAction::ActivateHotbarSlot { tab: _, slot } => {
+                        self.sim_thread
+                            .send_game(korangar_simulation::GameCommand::ActivateHotbarSlot {
+                                slot: korangar_simulation::HotbarSlot(slot),
+                            });
+                    }
+                    crate::game_ui::GameUiAction::ClearHotbarSlot { tab, slot } => {
+                        self.sim_thread
+                            .send_game(korangar_simulation::GameCommand::SetHotkeyData {
+                                tab: korangar_simulation::HotbarTab(tab),
+                                slot: korangar_simulation::HotbarSlot(slot),
+                                hotkey_data: korangar_simulation::HotkeyData::UNBOUND,
+                            });
+                    }
+                    crate::game_ui::GameUiAction::SetHotbarSlotLevel { tab, slot, level } => {
+                        let content = match tab {
+                            0 if (slot as usize) < 10 => client.hotbar.get_slot(korangar_simulation::HotbarSlot(slot)).as_ref(),
+                            0 => self.extended_hotbar_tab0.get(slot as usize - 10).and_then(|c| c.as_ref()),
+                            1 => self.extended_hotbar_tab1.get(slot as usize).and_then(|c| c.as_ref()),
+                            _ => None,
+                        };
+                        if let Some(content) = content {
+                            let mut hotkey_data = content.to_hotkey_data();
+                            hotkey_data.quantity_or_skill_level = level;
+                            self.sim_thread
+                                .send_game(korangar_simulation::GameCommand::SetHotkeyData {
+                                    tab: korangar_simulation::HotbarTab(tab),
+                                    slot: korangar_simulation::HotbarSlot(slot),
+                                    hotkey_data,
+                                });
+                        }
+                    }
+                    crate::game_ui::GameUiAction::SwapHotbarSlots {
+                        from_tab,
+                        from_slot,
+                        to_tab,
+                        to_slot,
+                    } => {
+                        // Read both slot contents, then send SetHotkeyData for each.
+                        let get_hotkey = |tab: u16, slot: u16| -> korangar_simulation::HotkeyData {
+                            let content = match tab {
+                                0 if (slot as usize) < 10 => {
+                                    client.hotbar.get_slot(korangar_simulation::HotbarSlot(slot)).as_ref()
+                                }
+                                0 => self.extended_hotbar_tab0.get(slot as usize - 10).and_then(|c| c.as_ref()),
+                                1 => self.extended_hotbar_tab1.get(slot as usize).and_then(|c| c.as_ref()),
+                                _ => None,
+                            };
+                            content
+                                .map(|c| c.to_hotkey_data())
+                                .unwrap_or(korangar_simulation::HotkeyData::UNBOUND)
+                        };
+                        let from_data = get_hotkey(from_tab, from_slot);
+                        let to_data = get_hotkey(to_tab, to_slot);
+
+                        self.sim_thread
+                            .send_game(korangar_simulation::GameCommand::SetHotkeyData {
+                                tab: korangar_simulation::HotbarTab(from_tab),
+                                slot: korangar_simulation::HotbarSlot(from_slot),
+                                hotkey_data: to_data,
+                            });
+                        self.sim_thread
+                            .send_game(korangar_simulation::GameCommand::SetHotkeyData {
+                                tab: korangar_simulation::HotbarTab(to_tab),
+                                slot: korangar_simulation::HotbarSlot(to_slot),
+                                hotkey_data: from_data,
+                            });
+                    }
+                    crate::game_ui::GameUiAction::ChangeHotbarKeybinding {
+                        tab,
+                        slot,
+                        key_name,
+                        alt,
+                        ctrl,
+                        shift,
+                    } => {
+                        if let Some(action) = hotbar_slot_to_binding_action(tab, slot) {
+                            if let Some(index) = self
+                                .keybinding_settings
+                                .bindings
+                                .iter()
+                                .position(|b| b.action == action)
+                            {
+                                self.keybinding_settings.update_key(index, &key_name, alt, ctrl, shift);
+                            } else if let Some(key_code) = korangar_input::InputKeyCode::from_name(&key_name) {
+                                // No existing binding — add a new one.
+                                self.keybinding_settings.inner.bindings.push(korangar_input::Keybinding {
+                                    combo: korangar_input::KeyCombo { key: key_code, alt, ctrl, shift },
+                                    action,
+                                    trigger: korangar_input::TriggerMode::PressAndRelease,
+                                });
+                            }
+                            self.keybinding_lookup = self.keybinding_settings.build_lookup();
+                        }
+                    }
+                }
+            }
+        }
+
         // Update entities (before borrowing map for rendering).
         if self.map.is_some() {
             #[cfg(feature = "debug")]
@@ -617,7 +738,6 @@ impl Client {
                 sim_performance,
                 interface_has_focus,
                 scaling,
-                shared_status_effects,
             },
         );
 

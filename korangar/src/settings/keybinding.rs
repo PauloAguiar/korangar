@@ -102,16 +102,7 @@ pub fn binding_action_to_press_event(action: BindingAction) -> InputEvent {
         BindingAction::ToggleAudioSettingsWindow => InputEvent::Ui(UiEvent::ToggleAudioSettingsWindow),
         BindingAction::ToggleShowInterface => InputEvent::Ui(UiEvent::ToggleShowInterface),
         BindingAction::CloseTopWindow => InputEvent::Ui(UiEvent::CloseTopWindow),
-        BindingAction::ActivateHotbarSlot0 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(0) }),
-        BindingAction::ActivateHotbarSlot1 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(1) }),
-        BindingAction::ActivateHotbarSlot2 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(2) }),
-        BindingAction::ActivateHotbarSlot3 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(3) }),
-        BindingAction::ActivateHotbarSlot4 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(4) }),
-        BindingAction::ActivateHotbarSlot5 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(5) }),
-        BindingAction::ActivateHotbarSlot6 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(6) }),
-        BindingAction::ActivateHotbarSlot7 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(7) }),
-        BindingAction::ActivateHotbarSlot8 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(8) }),
-        BindingAction::ActivateHotbarSlot9 => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(9) }),
+        BindingAction::ActivateHotbarSlot(n) => InputEvent::Game(GameEvent::ActivateHotbarSlot { slot: HotbarSlot(n as u16) }),
         #[cfg(feature = "debug")]
         BindingAction::ToggleMapsWindow => InputEvent::Ui(UiEvent::ToggleMapsWindow),
         #[cfg(feature = "debug")]
@@ -144,16 +135,7 @@ pub fn binding_action_to_press_event(action: BindingAction) -> InputEvent {
 /// Convert a `BindingAction` release into the corresponding `InputEvent`, if any.
 pub fn binding_action_to_release_event(action: BindingAction) -> Option<InputEvent> {
     match action {
-        BindingAction::ActivateHotbarSlot0 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(0) })),
-        BindingAction::ActivateHotbarSlot1 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(1) })),
-        BindingAction::ActivateHotbarSlot2 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(2) })),
-        BindingAction::ActivateHotbarSlot3 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(3) })),
-        BindingAction::ActivateHotbarSlot4 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(4) })),
-        BindingAction::ActivateHotbarSlot5 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(5) })),
-        BindingAction::ActivateHotbarSlot6 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(6) })),
-        BindingAction::ActivateHotbarSlot7 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(7) })),
-        BindingAction::ActivateHotbarSlot8 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(8) })),
-        BindingAction::ActivateHotbarSlot9 => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(9) })),
+        BindingAction::ActivateHotbarSlot(n) => Some(InputEvent::Game(GameEvent::StopSkill { slot: HotbarSlot(n as u16) })),
         #[cfg(feature = "debug")]
         BindingAction::CameraAccelerate => Some(InputEvent::Camera(CameraEvent::Decelerate)),
         _ => None,

@@ -152,7 +152,8 @@ impl Client {
             } => {
                 match (source, destination) {
                     (SkillSource::SkillTree, SkillSource::Hotbar { slot }) => {
-                        let hotkey_data = HotbarSlotContent::Skill(skill).to_hotkey_data();
+                        let selected_level = skill.maximum_level;
+                        let hotkey_data = HotbarSlotContent::Skill { skill, selected_level }.to_hotkey_data();
                         self.sim_thread.send_game(korangar_simulation::GameCommand::SetHotkeyData {
                             tab: HotbarTab(0),
                             slot,

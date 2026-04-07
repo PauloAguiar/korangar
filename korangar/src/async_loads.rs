@@ -98,7 +98,7 @@ impl Client {
                         .iter_mut()
                         .filter_map(|slot| slot.as_mut())
                         .filter_map(|content| match content {
-                            HotbarSlotContent::Skill(skill) => Some(skill),
+                            HotbarSlotContent::Skill { skill, .. } => Some(skill),
                             _ => None,
                         })
                         .filter(|skill| skill.skill_id == skill_id)
@@ -127,7 +127,7 @@ impl Client {
                         .iter_mut()
                         .filter_map(|slot| slot.as_mut())
                         .filter_map(|content| match content {
-                            HotbarSlotContent::Skill(skill) => Some(skill),
+                            HotbarSlotContent::Skill { skill, .. } => Some(skill),
                             _ => None,
                         })
                         .filter(|skill| skill.skill_id == skill_id)
