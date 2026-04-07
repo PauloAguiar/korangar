@@ -87,18 +87,127 @@ SKILL_EFFECTS[0x7F] = {
 
 SKILL_VISUAL_EFFECTS = {}
 
--- Increase AGI (skill_id = 29)
-SKILL_VISUAL_EFFECTS[29] = {
+-- Helper: define a simple buff effect with text + color flash + wiggle
+local function buff_effect(text, color)
+    return {
+        [1] = {
+            { type = "floating_text", text = text, color = color, duration = 1.5, font_size = 24.0 },
+        },
+        [2] = {
+            { type = "floating_text", text = text, color = color, duration = 1.5, font_size = 24.0 },
+            { type = "color_flash", color = color, duration = 0.5 },
+        },
+        [3] = {
+            { type = "floating_text", text = text, color = color, duration = 1.5, font_size = 24.0 },
+            { type = "color_flash", color = color, duration = 0.8 },
+            { type = "screen_wiggle", amplitude = 0.8, frequency = 12.0, duration = 0.3 },
+        },
+    }
+end
+
+-- Helper: offensive/debuff effect with text + red-ish flash
+local function debuff_effect(text, color)
+    return {
+        [1] = {
+            { type = "floating_text", text = text, color = color, duration = 1.2, font_size = 22.0 },
+        },
+        [2] = {
+            { type = "floating_text", text = text, color = color, duration = 1.2, font_size = 22.0 },
+            { type = "color_flash", color = color, duration = 0.4 },
+        },
+        [3] = {
+            { type = "floating_text", text = text, color = color, duration = 1.2, font_size = 22.0 },
+            { type = "color_flash", color = color, duration = 0.6 },
+            { type = "screen_wiggle", amplitude = 1.0, frequency = 14.0, duration = 0.2 },
+        },
+    }
+end
+
+-- Helper: heal effect with green flash
+local function heal_effect(text)
+    return {
+        [1] = {
+            { type = "floating_text", text = text, color = "#44FF66FF", duration = 1.2, font_size = 24.0 },
+        },
+        [2] = {
+            { type = "floating_text", text = text, color = "#44FF66FF", duration = 1.2, font_size = 24.0 },
+            { type = "color_flash", color = "#44FF6660", duration = 0.4 },
+        },
+        [3] = {
+            { type = "floating_text", text = text, color = "#44FF66FF", duration = 1.2, font_size = 24.0 },
+            { type = "color_flash", color = "#44FF6660", duration = 0.6 },
+        },
+    }
+end
+
+-- ── Healing ──────────────────────────────────────────────
+SKILL_VISUAL_EFFECTS[28] = heal_effect("HEAL")                           -- Heal
+
+-- ── Buffs (light blue / holy white / yellow) ─────────────
+SKILL_VISUAL_EFFECTS[29] = buff_effect("AGI UP", "#66CCFFFF")            -- Increase AGI
+SKILL_VISUAL_EFFECTS[35] = buff_effect("BLESSING", "#FFEE88FF")          -- Blessing
+SKILL_VISUAL_EFFECTS[37] = buff_effect("ANGELUS", "#FFFFFFCC")           -- Angelus
+SKILL_VISUAL_EFFECTS[42] = buff_effect("MAGNIFICAT", "#DDBBFFFF")        -- Magnificat
+SKILL_VISUAL_EFFECTS[43] = buff_effect("GLORIA", "#FFD700FF")            -- Gloria
+SKILL_VISUAL_EFFECTS[47] = buff_effect("IMPOSITIO", "#FFCC66FF")         -- Impositio Manus
+SKILL_VISUAL_EFFECTS[48] = buff_effect("SUFFRAGIUM", "#CCDDFFFF")        -- Suffragium
+SKILL_VISUAL_EFFECTS[49] = buff_effect("ASPERSIO", "#EEEEFFFF")          -- Aspersio
+SKILL_VISUAL_EFFECTS[50] = buff_effect("SACRAMENTI", "#FFFFFFDD")        -- B.S. Sacramenti
+
+-- ── Debuffs / Offensive ──────────────────────────────────
+SKILL_VISUAL_EFFECTS[30] = debuff_effect("AGI DOWN", "#FF6666FF")        -- Decrease AGI
+SKILL_VISUAL_EFFECTS[55] = debuff_effect("SILENCED", "#CC88FFFF")        -- Lex Divina
+SKILL_VISUAL_EFFECTS[59] = debuff_effect("LEX AETERNA", "#FF44CCFF")     -- Lex Aeterna
+
+-- ── Cure / Recovery ──────────────────────────────────────
+SKILL_VISUAL_EFFECTS[36] = heal_effect("CURE")                           -- Cure
+SKILL_VISUAL_EFFECTS[46] = heal_effect("RECOVERED")                      -- Status Recovery
+SKILL_VISUAL_EFFECTS[52] = heal_effect("SLOW POISON")                    -- Slow Poison
+SKILL_VISUAL_EFFECTS[60] = heal_effect("RECOVERY")                       -- Recovery
+
+-- ── Resurrection ─────────────────────────────────────────
+SKILL_VISUAL_EFFECTS[40] = {
     [1] = {
-        { type = "floating_text", text = "AGI UP", color = "#66CCFFFF", duration = 1.5, font_size = 24.0 },
+        { type = "floating_text", text = "RESURRECTION", color = "#FFD700FF", duration = 2.0, font_size = 24.0 },
     },
     [2] = {
-        { type = "floating_text", text = "AGI UP", color = "#66CCFFFF", duration = 1.5, font_size = 24.0 },
-        { type = "color_flash", color = "#66CCFF80", duration = 0.5 },
+        { type = "floating_text", text = "RESURRECTION", color = "#FFD700FF", duration = 2.0, font_size = 24.0 },
+        { type = "color_flash", color = "#FFD70060", duration = 1.0 },
     },
     [3] = {
-        { type = "floating_text", text = "AGI UP", color = "#66CCFFFF", duration = 1.5, font_size = 24.0 },
-        { type = "color_flash", color = "#66CCFF60", duration = 0.8 },
-        { type = "screen_wiggle", amplitude = 0.8, frequency = 12.0, duration = 0.3 },
+        { type = "floating_text", text = "RESURRECTION", color = "#FFD700FF", duration = 2.0, font_size = 24.0 },
+        { type = "color_flash", color = "#FFD70060", duration = 1.5 },
+        { type = "screen_wiggle", amplitude = 0.5, frequency = 8.0, duration = 0.5 },
     },
 }
+
+-- ── Holy Light (offensive spell) ─────────────────────────
+SKILL_VISUAL_EFFECTS[38] = {
+    [1] = {
+        { type = "floating_text", text = "HOLY LIGHT", color = "#FFFFFFCC", duration = 1.0, font_size = 22.0 },
+    },
+    [2] = {
+        { type = "color_flash", color = "#FFFFFF80", duration = 0.3 },
+    },
+    [3] = {
+        { type = "color_flash", color = "#FFFFFF80", duration = 0.4 },
+        { type = "screen_wiggle", amplitude = 1.2, frequency = 16.0, duration = 0.2 },
+    },
+}
+
+-- ── Turn Undead ──────────────────────────────────────────
+SKILL_VISUAL_EFFECTS[39] = {
+    [1] = {
+        { type = "floating_text", text = "TURN UNDEAD", color = "#FFD700FF", duration = 1.0, font_size = 22.0 },
+    },
+    [2] = {
+        { type = "color_flash", color = "#FFD70080", duration = 0.5 },
+    },
+    [3] = {
+        { type = "color_flash", color = "#FFD70080", duration = 0.6 },
+        { type = "screen_wiggle", amplitude = 1.0, frequency = 14.0, duration = 0.25 },
+    },
+}
+
+-- ── Ruwach (reveal hidden enemies) ───────────────────────
+SKILL_VISUAL_EFFECTS[32] = buff_effect("RUWACH", "#EEDDFFFF")
