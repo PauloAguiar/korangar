@@ -421,7 +421,7 @@ pub fn classify_layers(layers: &[EffectLayerDef]) -> (Vec<EffectLayerDef>, Vec<P
 
     for layer in layers {
         match layer {
-            EffectLayerDef::GroundDecal { .. } | EffectLayerDef::Dome { .. } => {
+            EffectLayerDef::GroundDecal { .. } | EffectLayerDef::GroundGlow { .. } | EffectLayerDef::Dome { .. } => {
                 shader_layers.push(layer.clone());
             }
             EffectLayerDef::PointLight {
@@ -581,6 +581,7 @@ impl EffectBase for ComposedEffect {
                     color,
                     border_width,
                     transparency,
+                    border_transparency,
                     ..
                 } => {
                     for corners in &self.tile_corners {
@@ -592,6 +593,30 @@ impl EffectBase for ComposedEffect {
                             color: *color,
                             border_width: *border_width,
                             transparency: *transparency,
+                            border_transparency: *border_transparency,
+                            animation_timer: self.total_time,
+                            opacity: self.opacity,
+                        });
+                    }
+                }
+                EffectLayerDef::GroundGlow {
+                    color,
+                    tip_color,
+                    height,
+                    opacity: glow_opacity,
+                    speed,
+                } => {
+                    for corners in &self.tile_corners {
+                        instructions.push(GroundEffectInstruction::Glow {
+                            upper_left: corners.upper_left,
+                            upper_right: corners.upper_right,
+                            lower_left: corners.lower_left,
+                            lower_right: corners.lower_right,
+                            color: *color,
+                            tip_color: *tip_color,
+                            height: *height,
+                            glow_opacity: *glow_opacity,
+                            speed: *speed,
                             animation_timer: self.total_time,
                             opacity: self.opacity,
                         });
@@ -675,6 +700,7 @@ mod tests {
                 color: green(),
                 border_width: 0.06,
                 transparency: 0.2,
+                border_transparency: 0.7,
                 pattern: vec![(0, 0)],
             },
             EffectLayerDef::PointLight {
@@ -722,6 +748,7 @@ mod tests {
                 color: green(),
                 border_width: 0.06,
                 transparency: 0.2,
+                border_transparency: 0.7,
                 pattern: vec![(0, 0)],
             },
             EffectLayerDef::Dome {
@@ -771,6 +798,7 @@ mod tests {
                 color: green(),
                 border_width: 0.06,
                 transparency: 0.2,
+                border_transparency: 0.7,
                 pattern: vec![(0, 0)],
             },
             EffectLayerDef::Dome {
@@ -816,6 +844,7 @@ mod tests {
             color: green(),
             border_width: 0.06,
             transparency: 0.2,
+            border_transparency: 0.7,
             pattern: vec![(0, 0)],
         }];
 
@@ -839,6 +868,7 @@ mod tests {
             color: green(),
             border_width: 0.06,
             transparency: 0.2,
+            border_transparency: 0.7,
             pattern: vec![(0, 0)],
         }];
 

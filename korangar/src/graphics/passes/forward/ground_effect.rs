@@ -32,12 +32,15 @@ pub(crate) struct InstanceData {
     corner2: [f32; 4], // decal: lower_left (xyz, w=1), dome: unused
     corner3: [f32; 4], // decal: lower_right (xyz, w=1), dome: unused
     color: [f32; 4],
+    tip_color: [f32; 4],   // fire: secondary color for flame tips
     animation_timer: f32,
     opacity: f32,
     effect_type: u32,
-    border_width: f32,
-    transparency: f32,
-    _padding: [f32; 7],
+    border_width: f32,      // decal only
+    transparency: f32,      // decal only
+    intensity: f32,         // fire only
+    speed: f32,             // fire only
+    _padding: f32,
 }
 
 pub(crate) struct ForwardGroundEffectDrawer {
@@ -216,6 +219,7 @@ impl Prepare for ForwardGroundEffectDrawer {
                     color,
                     border_width,
                     transparency,
+                    border_transparency,
                     animation_timer,
                     opacity,
                 } => InstanceData {
@@ -224,12 +228,43 @@ impl Prepare for ForwardGroundEffectDrawer {
                     corner2: [lower_left.x, lower_left.y, lower_left.z, 0.0],
                     corner3: [lower_right.x, lower_right.y, lower_right.z, 0.0],
                     color: [color.red, color.green, color.blue, color.alpha],
+                    tip_color: [0.0; 4],
                     animation_timer: *animation_timer,
                     opacity: *opacity,
                     effect_type: 0,
                     border_width: *border_width,
                     transparency: *transparency,
-                    _padding: [0.0; 7],
+                    intensity: 0.0,
+                    speed: *border_transparency,
+                    _padding: 0.0,
+                },
+                GroundEffectInstruction::Glow {
+                    upper_left,
+                    upper_right,
+                    lower_left,
+                    lower_right,
+                    color,
+                    tip_color,
+                    height,
+                    glow_opacity,
+                    speed,
+                    animation_timer,
+                    opacity,
+                } => InstanceData {
+                    corner0: [upper_left.x, upper_left.y, upper_left.z, 0.0],
+                    corner1: [upper_right.x, upper_right.y, upper_right.z, 0.0],
+                    corner2: [lower_left.x, lower_left.y, lower_left.z, 0.0],
+                    corner3: [lower_right.x, lower_right.y, lower_right.z, 0.0],
+                    color: [color.red, color.green, color.blue, color.alpha],
+                    tip_color: [tip_color.red, tip_color.green, tip_color.blue, tip_color.alpha],
+                    animation_timer: *animation_timer,
+                    opacity: *opacity,
+                    effect_type: 2,
+                    border_width: 0.0,
+                    transparency: *glow_opacity,
+                    intensity: *height,
+                    speed: *speed,
+                    _padding: 0.0,
                 },
                 GroundEffectInstruction::Dome {
                     position,
@@ -244,12 +279,15 @@ impl Prepare for ForwardGroundEffectDrawer {
                     corner2: [0.0; 4],
                     corner3: [0.0; 4],
                     color: [color.red, color.green, color.blue, color.alpha],
+                    tip_color: [0.0; 4],
                     animation_timer: *animation_timer,
                     opacity: *opacity,
                     effect_type: 1,
                     border_width: 0.0,
                     transparency: 0.0,
-                    _padding: [0.0; 7],
+                    intensity: 0.0,
+                    speed: 0.0,
+                    _padding: 0.0,
                 },
             };
             self.instance_data.push(instance);

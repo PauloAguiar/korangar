@@ -42,16 +42,19 @@ SKILL_EFFECTS["Pneuma"] = {
 }
 
 SKILL_EFFECTS["Firewall"] = {
+    -- Low: just a fiery ground decal
     [1] = {
-        { type = "legacy_str", file = "firewall.str", repeating = true },
-        { type = "point_light", color = "#FF1E00", intensity = 2.0, offset_y = 6.0 },
+        { type = "ground_decal", color = "#FF3300CC", border_width = 0.1, transparency = 0.3 },
     },
+    -- Medium: decal + fire glow walls
     [2] = {
-        { type = "legacy_str", file = "firewall.str", repeating = true },
-        { type = "point_light", color = "#FF1E00", intensity = 2.0, offset_y = 6.0 },
+        { type = "ground_decal", color = "#FF3300AA", border_width = 0.08, transparency = 0.2 },
+        { type = "ground_glow", color = "#FF3300", tip_color = "#FFCC33", height = 10.0, opacity = 0.7, speed = 2.0 },
     },
+    -- High: decal + taller fire glow walls + point light
     [3] = {
-        { type = "legacy_str", file = "firewall.str", repeating = true },
-        { type = "point_light", color = "#FF1E00", intensity = 2.0, offset_y = 6.0 },
+        { type = "ground_decal", color = "#FF3300AA", border_width = 0.08, transparency = 0.2 },
+        { type = "ground_glow", color = "#FF2200", tip_color = "#FFEE44", height = 14.0, opacity = 0.8, speed = 2.5 },
+        { type = "point_light", color = "#FF4400", intensity = 40.0, offset_y = 6.0 },
     },
 }

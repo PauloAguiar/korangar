@@ -13,12 +13,15 @@ public struct GroundEffectInstanceData {
     public var corner2: float4;  // decal: lower_left
     public var corner3: float4;  // decal: lower_right
     public var color: float4;
+    public var tip_color: float4;
     public var animation_timer: float;
     public var opacity: float;
     public var effect_type: uint;
     public var border_width: float;
     public var transparency: float;
-    public var _padding: float3;
+    public var intensity: float;
+    public var speed: float;
+    public var _padding: float;
 };
 
 struct GroundEffectVertexInput {
@@ -37,6 +40,9 @@ struct GroundEffectVertexOutput {
     [[vk::location(6)]] var effect_type: uint;
     [[vk::location(7)]] var border_width: float;
     [[vk::location(8)]] var transparency: float;
+    [[vk::location(9)]] var tip_color: float4;
+    [[vk::location(10)]] var intensity: float;
+    [[vk::location(11)]] var speed: float;
 };
 
 [[vk::binding(0, 0)]] var global_uniforms: ConstantBuffer<GlobalUniforms>;
@@ -81,9 +87,12 @@ func decal_vertex(uint vertex_index, GroundEffectInstanceData inst) -> GroundEff
     output.opacity = inst.opacity;
     output.animation_timer = inst.animation_timer;
     output.uv = uv;  // -1..1 range
-    output.effect_type = 0;
+    output.effect_type = inst.effect_type;
     output.border_width = inst.border_width;
     output.transparency = inst.transparency;
+    output.tip_color = inst.tip_color;
+    output.intensity = inst.intensity;
+    output.speed = inst.speed;
     return output;
 }
 
@@ -161,6 +170,9 @@ func dome_vertex(uint vertex_index, GroundEffectInstanceData inst) -> GroundEffe
     output.effect_type = 1;
     output.border_width = 0.0;
     output.transparency = 0.0;
+    output.tip_color = float4(0);
+    output.intensity = 0.0;
+    output.speed = 0.0;
     return output;
 }
 
@@ -168,7 +180,28 @@ func dome_vertex(uint vertex_index, GroundEffectInstanceData inst) -> GroundEffe
 func vs_main(input: GroundEffectVertexInput) -> GroundEffectVertexOutput {
     let inst = instance_data[input.instance_index];
 
-    if (inst.effect_type == 0) {
+    if (inst.effect_type == 2) {
+        // Glow walls (24 vertices)
+        if (input.vertex_index < GLOW_VERTICES_PER_INSTANCE) {
+            return glow_vertex(input.vertex_index, inst);
+        }
+        // Degenerate vertices beyond the box.
+        var output: GroundEffectVertexOutput;
+        output.position = float4(0, 0, 0, 1);
+        output.world_position = float3(0);
+        output.normal = float3(0, 1, 0);
+        output.color = float4(0);
+        output.opacity = 0;
+        output.animation_timer = 0;
+        output.uv = float2(0);
+        output.effect_type = 2;
+        output.border_width = 0.0;
+        output.transparency = 0.0;
+        output.tip_color = float4(0);
+        output.intensity = 0.0;
+        output.speed = 0.0;
+        return output;
+    } else if (inst.effect_type == 0) {
         // Decal
         if (input.vertex_index < 6) {
             return decal_vertex(input.vertex_index, inst);
@@ -185,6 +218,9 @@ func vs_main(input: GroundEffectVertexInput) -> GroundEffectVertexOutput {
         output.effect_type = 0;
         output.border_width = 0.0;
         output.transparency = 0.0;
+        output.tip_color = float4(0);
+        output.intensity = 0.0;
+        output.speed = 0.0;
         return output;
     } else {
         // Dome
@@ -218,10 +254,13 @@ func decal_fragment(input: GroundEffectVertexOutput) -> float4 {
     float half_bw = input.border_width * 0.5;
     float border = 1.0 - smoothstep(0.0, half_bw, abs(sdf));
 
+    // Border transparency from Lua (stored in speed field for decals).
+    float border_alpha = input.speed;
+
     // Soft outer fade.
     float outer_fade = 1.0 - smoothstep(-half_bw * 0.5, half_bw * 0.5 + 0.02, sdf);
 
-    float alpha = (inner_alpha + border * 0.7) * outer_fade * input.color.a * input.opacity * pulse;
+    float alpha = (inner_alpha + border * border_alpha) * outer_fade * input.color.a * input.opacity * pulse;
 
     // Use the color directly, only slightly brighten the border.
     float3 color = input.color.rgb * (1.0 + border * 0.3);
@@ -243,6 +282,155 @@ func dome_fragment(input: GroundEffectVertexOutput) -> float4 {
     return float4(input.color.rgb, alpha);
 }
 
+// Glow effect: 4 wall quads with fire.
+// 4 faces x 6 vertices = 24 vertices.
+static const uint GLOW_VERTICES_PER_INSTANCE = 24;
+
+[ForceInline]
+func glow_vertex(uint vertex_index, GroundEffectInstanceData inst) -> GroundEffectVertexOutput {
+    float glow_height = inst.intensity;
+
+    float3 c0 = inst.corner0.xyz;
+    float3 c1 = inst.corner1.xyz;
+    float3 c2 = inst.corner2.xyz;
+    float3 c3 = inst.corner3.xyz;
+
+    float3 t0 = c0 + float3(0, glow_height, 0);
+    float3 t1 = c1 + float3(0, glow_height, 0);
+    float3 t2 = c2 + float3(0, glow_height, 0);
+    float3 t3 = c3 + float3(0, glow_height, 0);
+
+    uint face = vertex_index / 6;
+    uint vert = vertex_index % 6;
+    uint qi_table[6] = { 0, 1, 2, 2, 1, 3 };
+    uint qi = qi_table[min(vert, 5)];
+
+    float3 world_pos;
+    float3 normal;
+    float2 uv;
+
+    switch (face) {
+        case 0: {
+            float3 v[4] = { c0, c1, t0, t1 };
+            world_pos = v[qi];
+            normal = normalize(cross(c1 - c0, t0 - c0));
+            break;
+        }
+        case 1: {
+            float3 v[4] = { c3, c2, t3, t2 };
+            world_pos = v[qi];
+            normal = normalize(cross(c2 - c3, t3 - c3));
+            break;
+        }
+        case 2: {
+            float3 v[4] = { c2, c0, t2, t0 };
+            world_pos = v[qi];
+            normal = normalize(cross(c0 - c2, t2 - c2));
+            break;
+        }
+        default: {
+            float3 v[4] = { c1, c3, t1, t3 };
+            world_pos = v[qi];
+            normal = normalize(cross(c3 - c1, t1 - c1));
+            break;
+        }
+    }
+
+    uv = float2(float(qi & 1) + float(face) * 5.7, float(1 - qi / 2));
+
+    var output: GroundEffectVertexOutput;
+    output.position = mul(global_uniforms.view_projection, float4(world_pos, 1.0));
+    output.world_position = world_pos;
+    output.normal = normal;
+    output.color = inst.color;
+    output.opacity = inst.opacity;
+    output.animation_timer = inst.animation_timer;
+    output.uv = uv * 2.0 - 1.0;
+    output.effect_type = 2;
+    output.border_width = 0.0;
+    output.transparency = inst.transparency;
+    output.tip_color = inst.tip_color;
+    output.intensity = inst.intensity;
+    output.speed = inst.speed;
+    return output;
+}
+
+// Noise functions for procedural fire.
+[ForceInline]
+func hash21(p: float2) -> float {
+    var p3 = fract(float3(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, float3(p3.y, p3.z, p3.x) + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+[ForceInline]
+func noise2d(p: float2) -> float {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return lerp(
+        lerp(hash21(i), hash21(i + float2(1, 0)), u.x),
+        lerp(hash21(i + float2(0, 1)), hash21(i + float2(1, 1)), u.x),
+        u.y
+    );
+}
+
+[ForceInline]
+func fbm(p: float2) -> float {
+    var v = 0.0;
+    var a = 0.5;
+    var pos = p;
+    for (var i = 0; i < 5; i++) {
+        v += a * noise2d(pos);
+        pos = pos * 2.0 + float2(0.13, 0.27);
+        a *= 0.5;
+    }
+    return v;
+}
+
+// Glow fragment: tall walls with animated fire noise.
+[ForceInline]
+func glow_fragment(input: GroundEffectVertexOutput) -> float4 {
+    float2 uv = input.uv * 0.5 + 0.5;
+    float h = uv.y; // 0=top, 1=bottom
+    float x = fract(uv.x);
+
+    float glow_opacity = input.transparency;
+    float time = input.animation_timer * input.speed;
+
+    // Noise-driven fire pattern scrolling upward.
+    float n1 = fbm(float2(x * 6.0, h * 4.0 + time * 1.2));
+    float n2 = fbm(float2(x * 4.0 + 3.7, h * 3.0 + time * 0.8));
+    float fire_noise = n1 * 0.6 + n2 * 0.4;
+
+    // Fire shape: always visible at the base, noise-driven cutoff toward the top.
+    // h=1 is bottom (base), h=0 is top.
+    float base_strength = h * h; // strong at bottom, zero at top
+    float noise_flame = smoothstep(0.3, 0.55, fire_noise); // noise-driven wispy parts
+    float flame = max(base_strength, noise_flame * h);
+
+    // Hard fade at very top to eliminate the top edge line.
+    flame *= smoothstep(0.0, 0.1, h);
+
+    // Fade at bottom to blend into the ground.
+    flame *= smoothstep(1.0, 0.85, h);
+
+    // Fade at horizontal edges to soften box corners.
+    float cx = abs(x - 0.5) * 2.0;
+    flame *= smoothstep(1.0, 0.4, cx);
+
+    // Color: tip_color at top/cool areas, base color at hot core, white-hot at base center.
+    float temperature = flame * h;
+    float3 color = lerp(input.tip_color.rgb, input.color.rgb, saturate(temperature * 2.0));
+    color += float3(1.0, 0.95, 0.7) * pow(saturate(temperature), 2.0) * 0.6;
+
+    float alpha = flame * glow_opacity * input.color.a * input.opacity;
+
+    if (alpha < 0.005) discard;
+
+    return float4(color, alpha);
+}
+
 [[shader("pixel")]]
 func fs_main(input: GroundEffectVertexOutput) -> ForwardEntityWboitOutput {
     if (input.opacity <= 0.01) {
@@ -252,6 +440,8 @@ func fs_main(input: GroundEffectVertexOutput) -> ForwardEntityWboitOutput {
     float4 frag_color;
     if (input.effect_type == 0) {
         frag_color = decal_fragment(input);
+    } else if (input.effect_type == 2) {
+        frag_color = glow_fragment(input);
     } else {
         frag_color = dome_fragment(input);
     }

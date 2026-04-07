@@ -17,6 +17,7 @@ pub enum EffectLayerDef {
         color: Color,
         border_width: f32,
         transparency: f32,
+        border_transparency: f32,
         /// Tile offsets from center. Each (dx, dy) spawns a decal on that tile.
         pattern: Vec<(i32, i32)>,
     },
@@ -24,6 +25,18 @@ pub enum EffectLayerDef {
     Dome { color: Color, radius: f32, height: f32 },
     /// Dynamic point light.
     PointLight { color: Color, intensity: f32, offset_y: f32 },
+    /// Transparent vertical glow walls with fire billboards.
+    GroundGlow {
+        color: Color,
+        /// Secondary color for flame tips.
+        tip_color: Color,
+        /// Height of the glow walls and fire.
+        height: f32,
+        /// Opacity of the glow walls (0.0-1.0).
+        opacity: f32,
+        /// Animation speed for fire.
+        speed: f32,
+    },
     /// Legacy STR sprite effect.
     LegacyStr { file: String, repeating: bool },
 }
@@ -81,6 +94,7 @@ fn parse_layer(table: &mlua::Table) -> mlua::Result<Option<EffectLayerDef>> {
             let color = parse_color(&color_value)?;
             let border_width: f32 = table.get("border_width").unwrap_or(0.06);
             let transparency: f32 = table.get("transparency").unwrap_or(0.2);
+            let border_transparency: f32 = table.get("border_transparency").unwrap_or(0.7);
             let pattern = if let Ok(pattern_table) = table.get::<mlua::Table>("pattern") {
                 let mut offsets = Vec::new();
                 for pair in pattern_table.pairs::<i32, mlua::Table>() {
@@ -97,7 +111,27 @@ fn parse_layer(table: &mlua::Table) -> mlua::Result<Option<EffectLayerDef>> {
                 color,
                 border_width,
                 transparency,
+                border_transparency,
                 pattern,
+            }))
+        }
+        "ground_glow" => {
+            let color_value: mlua::Value = table.get("color")?;
+            let color = parse_color(&color_value)?;
+            let tip_color = if let Ok(v) = table.get::<mlua::Value>("tip_color") {
+                parse_color(&v)?
+            } else {
+                Color::rgba(1.0, 0.9, 0.3, 1.0) // default yellow tips
+            };
+            let height: f32 = table.get("height").unwrap_or(5.0);
+            let opacity: f32 = table.get("opacity").unwrap_or(0.3);
+            let speed: f32 = table.get("speed").unwrap_or(1.5);
+            Ok(Some(EffectLayerDef::GroundGlow {
+                color,
+                tip_color,
+                height,
+                opacity,
+                speed,
             }))
         }
         "dome" => {

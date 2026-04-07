@@ -132,6 +132,21 @@ impl Client {
                 const OFFSET: f32 = 0.5;
                 let mut tile_corners = Vec::new();
                 for layer in layers {
+                    // GroundGlow always uses single tile {0,0} (server sends one event per tile).
+                    if matches!(layer, EffectLayerDef::GroundGlow { .. }) {
+                        let offset_pos = tile_position;
+                        if let Some(corners) = collision.get_tile_corners(offset_pos) {
+                            let bx = offset_pos.x as f32 * GAT_TILE_SIZE;
+                            let by = offset_pos.y as f32 * GAT_TILE_SIZE;
+                            tile_corners.push(TileCorners {
+                                upper_left: Point3::new(bx, corners[0] + OFFSET, by),
+                                upper_right: Point3::new(bx + GAT_TILE_SIZE, corners[1] + OFFSET, by),
+                                lower_left: Point3::new(bx, corners[2] + OFFSET, by + GAT_TILE_SIZE),
+                                lower_right: Point3::new(bx + GAT_TILE_SIZE, corners[3] + OFFSET, by + GAT_TILE_SIZE),
+                            });
+                        }
+                        continue;
+                    }
                     if let EffectLayerDef::GroundDecal { pattern, .. } = layer {
                         for &(dx, dy) in pattern {
                             let tile_x = tile_position.x as i32 + dx;
