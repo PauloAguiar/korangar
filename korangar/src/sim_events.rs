@@ -286,6 +286,71 @@ impl Client {
                     }
                 }
             }
+            SimEvent::SkillVisualEffect { skill_id, entity_id } => {
+                let effect_def = self.library.get::<SkillVisualEffectDef>(skill_id.0 as u32);
+                let quality_index = self
+                    .client_state
+                    .follow(client_state().graphics_settings().effect_quality())
+                    .as_level_index();
+                let layers = &effect_def.levels[quality_index];
+
+                // Find the entity position for particles.
+                let entity_position = self
+                    .client_state
+                    .follow(client_state())
+                    .entities
+                    .iter()
+                    .find(|e| e.get_entity_id() == entity_id)
+                    .map(|e| e.get_position());
+
+                for layer in layers {
+                    match layer {
+                        SkillVisualLayerDef::FloatingText { text, color, duration, font_size } => {
+                            if let Some(position) = entity_position {
+                                let offset_position = position + cgmath::Vector3::new(0.0, 10.0, 0.0);
+                                self.particle_holder.spawn_particle(Box::new(
+                                    BuffText::new(offset_position, text.clone(), *color, *duration, *font_size),
+                                ));
+                            }
+                        }
+                        SkillVisualLayerDef::ColorFlash { color, duration } => {
+                            if let Some(entity) = self
+                                .client_state
+                                .follow_mut(client_state())
+                                .entities
+                                .iter_mut()
+                                .find(|e| e.get_entity_id() == entity_id)
+                            {
+                                entity.get_common_mut().color_flash = Some(ColorFlash {
+                                    color: *color,
+                                    started: std::time::Instant::now(),
+                                    duration: *duration,
+                                });
+                            }
+                        }
+                        SkillVisualLayerDef::ScreenWiggle {
+                            amplitude,
+                            frequency,
+                            duration,
+                        } => {
+                            if let Some(entity) = self
+                                .client_state
+                                .follow_mut(client_state())
+                                .entities
+                                .iter_mut()
+                                .find(|e| e.get_entity_id() == entity_id)
+                            {
+                                entity.get_common_mut().screen_wiggle = Some(ScreenWiggle {
+                                    amplitude: *amplitude,
+                                    frequency: *frequency,
+                                    started: std::time::Instant::now(),
+                                    duration: *duration,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

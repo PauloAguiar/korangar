@@ -159,6 +159,11 @@ pub enum NetworkEvent {
         entity_id: EntityId,
         heal_amount: usize,
     },
+    SkillEffectNoDamage {
+        skill_id: SkillId,
+        entity_id: EntityId,
+        heal_amount: usize,
+    },
     UpdateStat {
         stat_type: StatType,
     },

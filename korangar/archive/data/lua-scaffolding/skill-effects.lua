@@ -69,3 +69,36 @@ SKILL_EFFECTS[0x7F] = {
         { type = "point_light", color = "#FF4400", intensity = 40.0, offset_y = 6.0 },
     },
 }
+
+-- ═══════════════════════════════════════════════════════════
+-- Skill Visual Effects (triggered by DisplaySkillEffectNoDamagePacket)
+-- Keyed by numeric SkillId. Quality levels: [1]=Low, [2]=Medium, [3]=High
+--
+-- Supported layer types:
+--   "floating_text" - text that scrolls up and fades out above entity
+--     text = "string", color = "#RRGGBBAA", duration = float (seconds)
+--
+--   "color_flash" - brief color tint on the entity sprite
+--     color = "#RRGGBBAA", duration = float (seconds)
+--
+--   "screen_wiggle" - zig-zag horizontal shake on the entity sprite
+--     amplitude = float (pixels), frequency = float (Hz), duration = float (seconds)
+-- ═══════════════════════════════════════════════════════════
+
+SKILL_VISUAL_EFFECTS = {}
+
+-- Increase AGI (skill_id = 29)
+SKILL_VISUAL_EFFECTS[29] = {
+    [1] = {
+        { type = "floating_text", text = "AGI UP", color = "#66CCFFFF", duration = 1.5, font_size = 24.0 },
+    },
+    [2] = {
+        { type = "floating_text", text = "AGI UP", color = "#66CCFFFF", duration = 1.5, font_size = 24.0 },
+        { type = "color_flash", color = "#66CCFF80", duration = 0.5 },
+    },
+    [3] = {
+        { type = "floating_text", text = "AGI UP", color = "#66CCFFFF", duration = 1.5, font_size = 24.0 },
+        { type = "color_flash", color = "#66CCFF60", duration = 0.8 },
+        { type = "screen_wiggle", amplitude = 0.8, frequency = 12.0, duration = 0.3 },
+    },
+}

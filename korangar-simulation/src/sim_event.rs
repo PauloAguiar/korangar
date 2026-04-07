@@ -1,5 +1,5 @@
 use ragnarok_packets::Friend;
-use ragnarok_packets::{EntityId, ItemId, QuestEffectPacket, ShopId, TilePosition, UnitId};
+use ragnarok_packets::{EntityId, ItemId, QuestEffectPacket, ShopId, SkillId, TilePosition, UnitId};
 
 use crate::entity_state::DisappearanceState;
 use crate::shared_state::SkillTargetingRequest;
@@ -40,6 +40,10 @@ pub enum SimEvent {
     HealEffect {
         entity_id: EntityId,
         heal_amount: usize,
+    },
+    SkillVisualEffect {
+        skill_id: SkillId,
+        entity_id: EntityId,
     },
 
     // ── Visual effects ───────────────────────────────────────

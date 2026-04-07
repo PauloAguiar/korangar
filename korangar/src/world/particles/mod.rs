@@ -149,6 +149,53 @@ impl Particle for HealNumber {
     }
 }
 
+pub struct BuffText {
+    position: Point3<f32>,
+    text: String,
+    color: Color,
+    timer: f32,
+    duration: f32,
+    font_size: f32,
+}
+
+impl BuffText {
+    pub fn new(position: Point3<f32>, text: String, color: Color, duration: f32, font_size: f32) -> Self {
+        Self {
+            position,
+            text,
+            color,
+            timer: duration,
+            duration,
+            font_size,
+        }
+    }
+}
+
+impl Particle for BuffText {
+    fn update(&mut self, delta_time: f32) -> bool {
+        // Steady upward drift.
+        self.position.y += 15.0 * delta_time;
+
+        self.timer -= delta_time;
+        self.timer > 0.0
+    }
+
+    fn render(&self, renderer: &GameInterfaceRenderer, camera: &dyn Camera, window_size: ScreenSize) {
+        let clip_space_position = camera.view_projection_matrix() * self.position.to_homogeneous();
+        let screen_position = camera.clip_to_screen_space(clip_space_position);
+        let final_position = ScreenPosition {
+            left: screen_position.x * window_size.width,
+            top: screen_position.y * window_size.height,
+        };
+
+        // Fade out over the last 40% of duration.
+        let fade = (self.timer / (self.duration * 0.4)).min(1.0);
+        let color = self.color.multiply_alpha(fade);
+
+        renderer.render_damage_text(&self.text, final_position, color, FontSize(self.font_size));
+    }
+}
+
 pub struct QuestIcon {
     position: Point3<f32>,
     texture: Arc<Texture>,

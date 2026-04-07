@@ -234,6 +234,122 @@ impl Table for SkillEffectDef {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════
+// Skill Visual Effects (entity-targeted, triggered by SkillId)
+// ═══════════════════════════════════════════════════════════════
+
+/// A single layer in a skill visual effect (applied to entities).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SkillVisualLayerDef {
+    /// Floating text that scrolls up and fades out.
+    FloatingText { text: String, color: Color, duration: f32, font_size: f32 },
+    /// Brief color tint flash on the entity sprite.
+    ColorFlash { color: Color, duration: f32 },
+    /// Horizontal zig-zag shake on the entity sprite.
+    ScreenWiggle { amplitude: f32, frequency: f32, duration: f32 },
+}
+
+/// Skill visual effect definition with three quality levels.
+#[derive(Debug, Clone)]
+pub struct SkillVisualEffectDef {
+    pub levels: [Vec<SkillVisualLayerDef>; 3],
+}
+
+/// Parses a single skill visual layer from a Lua table.
+fn parse_visual_layer(table: &mlua::Table) -> mlua::Result<Option<SkillVisualLayerDef>> {
+    let layer_type: String = table.get("type")?;
+
+    match layer_type.as_str() {
+        "floating_text" => {
+            let text: String = table.get("text")?;
+            let color_value: mlua::Value = table.get("color")?;
+            let color = parse_color(&color_value)?;
+            let duration: f32 = table.get("duration").unwrap_or(1.5);
+            let font_size: f32 = table.get("font_size").unwrap_or(20.0);
+            Ok(Some(SkillVisualLayerDef::FloatingText { text, color, duration, font_size }))
+        }
+        "color_flash" => {
+            let color_value: mlua::Value = table.get("color")?;
+            let color = parse_color(&color_value)?;
+            let duration: f32 = table.get("duration").unwrap_or(0.5);
+            Ok(Some(SkillVisualLayerDef::ColorFlash { color, duration }))
+        }
+        "screen_wiggle" => {
+            let amplitude: f32 = table.get("amplitude").unwrap_or(2.0);
+            let frequency: f32 = table.get("frequency").unwrap_or(15.0);
+            let duration: f32 = table.get("duration").unwrap_or(0.3);
+            Ok(Some(SkillVisualLayerDef::ScreenWiggle { amplitude, frequency, duration }))
+        }
+        _ => {
+            #[cfg(feature = "debug")]
+            print_debug!(
+                "[{}] unknown skill visual layer type: {}",
+                "warning".yellow(),
+                layer_type
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Parses the SKILL_VISUAL_EFFECTS global table from a Lua state.
+pub fn parse_skill_visual_effects(lua: &Lua) -> mlua::Result<HashMap<u32, SkillVisualEffectDef>> {
+    let globals = lua.globals();
+    let skill_effects: mlua::Table = globals.get("SKILL_VISUAL_EFFECTS")?;
+    let mut result = HashMap::new();
+
+    for pair in skill_effects.pairs::<u32, mlua::Table>() {
+        let (skill_id, levels_table) = pair?;
+        let mut levels: [Vec<SkillVisualLayerDef>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+
+        for level_index in 1..=3i32 {
+            if let Ok(layers_table) = levels_table.get::<mlua::Table>(level_index) {
+                for layer_pair in layers_table.pairs::<i32, mlua::Table>() {
+                    let (_, layer_table) = layer_pair?;
+                    if let Some(layer) = parse_visual_layer(&layer_table)? {
+                        levels[(level_index - 1) as usize].push(layer);
+                    }
+                }
+            }
+        }
+
+        result.insert(skill_id, SkillVisualEffectDef { levels });
+    }
+
+    Ok(result)
+}
+
+impl Table for SkillVisualEffectDef {
+    type Key<'a> = u32;
+    type Storage = HashMap<u32, Self>;
+
+    fn load(game_file_loader: &GameFileLoader) -> mlua::Result<Self::Storage> {
+        match Lua::load_from_game_files(game_file_loader, &[
+            "data\\lua-scaffolding\\skill-effects.lua",
+        ]) {
+            Ok(state) => parse_skill_visual_effects(&state),
+            Err(_) => Ok(HashMap::new()),
+        }
+    }
+
+    fn try_get<'a, 'b>(library: &'a Library, key: Self::Key<'b>) -> Option<&'a Self>
+    where
+        Self: Sized,
+    {
+        library.skill_visual_effect_table.get(&key)
+    }
+
+    fn get<'a, 'b>(library: &'a Library, key: Self::Key<'b>) -> &'a Self
+    where
+        Self: Sized,
+    {
+        static DEFAULT: std::sync::LazyLock<SkillVisualEffectDef> = std::sync::LazyLock::new(|| SkillVisualEffectDef {
+            levels: [Vec::new(), Vec::new(), Vec::new()],
+        });
+        Self::try_get(library, key).unwrap_or(&*DEFAULT)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,6 +690,62 @@ mod tests {
                 assert!((color.alpha - 1.0).abs() < 0.01);
             }
             _ => panic!("Expected PointLight layer"),
+        }
+    }
+
+    #[test]
+    fn parse_skill_visual_effects_agi_up() {
+        let lua = create_lua_with(
+            r##"
+            SKILL_VISUAL_EFFECTS = {}
+            SKILL_VISUAL_EFFECTS[29] = {
+                [1] = {
+                    { type = "floating_text", text = "AGI UP", color = "#66CCFFFF", duration = 1.5 },
+                },
+                [2] = {
+                    { type = "color_flash", color = "#66CCFF80", duration = 0.5 },
+                },
+                [3] = {
+                    { type = "color_flash", color = "#66CCFF60", duration = 0.8 },
+                    { type = "screen_wiggle", amplitude = 2.0, frequency = 15.0, duration = 0.3 },
+                },
+            }
+            "##,
+        );
+
+        let result = parse_skill_visual_effects(&lua).unwrap();
+        assert_eq!(result.len(), 1);
+
+        let agi = result.get(&29).unwrap();
+        assert_eq!(agi.levels[0].len(), 1); // Low: 1 layer
+        assert_eq!(agi.levels[1].len(), 1); // Medium: 1 layer
+        assert_eq!(agi.levels[2].len(), 2); // High: 2 layers
+
+        // Check floating text
+        match &agi.levels[0][0] {
+            SkillVisualLayerDef::FloatingText { text, duration, font_size, .. } => {
+                assert_eq!(text, "AGI UP");
+                assert!((duration - 1.5).abs() < 0.01);
+            }
+            _ => panic!("Expected FloatingText"),
+        }
+
+        // Check color flash
+        match &agi.levels[1][0] {
+            SkillVisualLayerDef::ColorFlash { duration, .. } => {
+                assert!((duration - 0.5).abs() < 0.01);
+            }
+            _ => panic!("Expected ColorFlash"),
+        }
+
+        // Check screen wiggle
+        match &agi.levels[2][1] {
+            SkillVisualLayerDef::ScreenWiggle { amplitude, frequency, duration } => {
+                assert!((amplitude - 2.0).abs() < 0.01);
+                assert!((frequency - 15.0).abs() < 0.01);
+                assert!((duration - 0.3).abs() < 0.01);
+            }
+            _ => panic!("Expected ScreenWiggle"),
         }
     }
 }

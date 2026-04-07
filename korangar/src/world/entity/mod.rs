@@ -23,7 +23,7 @@ use wgpu::{BufferUsages, Device, Queue};
 use crate::graphics::reduce_vertices;
 #[cfg(feature = "debug")]
 use crate::graphics::{BindlessSupport, DebugRectangleInstruction};
-use crate::graphics::{EntityInstruction, ScreenPosition, ScreenSize};
+use crate::graphics::{Color, EntityInstruction, ScreenPosition, ScreenSize};
 use crate::loaders::GameFileLoader;
 #[cfg(feature = "debug")]
 use crate::loaders::{GAT_TILE_SIZE, split_mesh_by_texture};
@@ -36,7 +36,7 @@ use crate::world::{ActionEvent, AnimationData, AnimationState, Camera, FadeDirec
 #[cfg(feature = "debug")]
 use crate::world::{MarkerIdentifier, SubMesh};
 #[cfg(feature = "debug")]
-use crate::{Buffer, Color, ModelVertex};
+use crate::{Buffer, ModelVertex};
 
 const MALE_HAIR_LOOKUP: &[usize] = &[2, 2, 1, 7, 5, 4, 3, 6, 8, 9, 10, 12, 11];
 const FEMALE_HAIR_LOOKUP: &[usize] = &[2, 2, 4, 7, 1, 5, 3, 6, 12, 10, 9, 11, 8];
@@ -143,6 +143,49 @@ pub struct Common {
     sound_state: SoundState,
     #[hidden_element]
     fade_state: FadeState,
+    #[hidden_element]
+    pub color_flash: Option<ColorFlash>,
+    #[hidden_element]
+    pub screen_wiggle: Option<ScreenWiggle>,
+}
+
+/// Temporary color tint flash on an entity.
+#[derive(Clone)]
+pub struct ColorFlash {
+    pub color: Color,
+    pub started: std::time::Instant,
+    pub duration: f32,
+}
+
+impl ColorFlash {
+    /// Returns remaining fraction (1.0 = just started, 0.0 = finished). None if expired.
+    pub fn progress(&self) -> Option<f32> {
+        let elapsed = self.started.elapsed().as_secs_f32();
+        if elapsed >= self.duration {
+            return None;
+        }
+        Some(1.0 - elapsed / self.duration)
+    }
+}
+
+/// Temporary horizontal zig-zag on an entity.
+#[derive(Clone)]
+pub struct ScreenWiggle {
+    pub amplitude: f32,
+    pub frequency: f32,
+    pub started: std::time::Instant,
+    pub duration: f32,
+}
+
+impl ScreenWiggle {
+    /// Returns (progress, elapsed). None if expired.
+    pub fn progress(&self) -> Option<(f32, f32)> {
+        let elapsed = self.started.elapsed().as_secs_f32();
+        if elapsed >= self.duration {
+            return None;
+        }
+        Some((1.0 - elapsed / self.duration, elapsed))
+    }
 }
 
 #[cfg_attr(feature = "debug", korangar_debug::profile)]
@@ -380,6 +423,8 @@ impl Common {
             animation_state,
             sound_state: SoundState::default(),
             fade_state: FadeState::new(FADE_IN_DURATION_MS, client_tick),
+            color_flash: None,
+            screen_wiggle: None,
             scale,
         }
     }
@@ -507,17 +552,43 @@ impl Common {
 
     pub fn render(&self, instructions: &mut Vec<EntityInstruction>, camera: &dyn Camera, add_to_picker: bool, client_tick: ClientTick) {
         if let Some(animation_data) = self.animation_data.as_ref() {
+            // Apply screen wiggle offset if active.
+            let mut position = self.world_position;
+            if let Some(wiggle) = &self.screen_wiggle {
+                if let Some((t, elapsed)) = wiggle.progress() {
+                    let offset = (elapsed * wiggle.frequency * std::f32::consts::TAU).sin() * wiggle.amplitude * t;
+                    position.x += offset;
+                }
+            }
+
+            let start = instructions.len();
+
             animation_data.render(
                 instructions,
                 camera,
                 add_to_picker,
                 self.entity_id,
-                self.world_position,
+                position,
                 &self.animation_state,
                 self.direction,
                 self.fade_state.calculate_alpha(client_tick),
                 self.scale,
             );
+
+            // Apply color flash tint if active.
+            if let Some(flash) = &self.color_flash {
+                if let Some(t) = flash.progress() {
+                    for instruction in &mut instructions[start..] {
+                        let base = instruction.color;
+                        instruction.color = Color::rgba(
+                            base.red * (1.0 - t) + flash.color.red * t,
+                            base.green * (1.0 - t) + flash.color.green * t,
+                            base.blue * (1.0 - t) + flash.color.blue * t,
+                            base.alpha,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -856,7 +927,7 @@ impl Entity {
         }
     }
 
-    fn get_common_mut(&mut self) -> &mut Common {
+    pub fn get_common_mut(&mut self) -> &mut Common {
         match self {
             Self::Player(player) => player.get_common_mut(),
             Self::Npc(npc) => npc.get_common_mut(),
