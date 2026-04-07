@@ -2,8 +2,6 @@ use hashbrown::HashMap;
 #[cfg(feature = "debug")]
 use korangar_debug::logging::{Colorize, print_debug};
 use mlua::Lua;
-use ragnarok_packets::UnitId;
-
 use super::{Library, Table};
 use crate::graphics::Color;
 use crate::loaders::GameFileLoader;
@@ -169,39 +167,15 @@ fn parse_layer(table: &mlua::Table) -> mlua::Result<Option<EffectLayerDef>> {
     }
 }
 
-/// Maps a Lua skill effect name to a UnitId.
-fn unit_id_from_name(name: &str) -> Option<UnitId> {
-    match name {
-        "Pneuma" => Some(UnitId::Pneuma),
-        "Firewall" => Some(UnitId::Firewall),
-        "Safetywall" => Some(UnitId::Safetywall),
-        "Sanctuary" => Some(UnitId::Sanctuary),
-        "Magnus" => Some(UnitId::Magnus),
-        "Icewall" => Some(UnitId::Icewall),
-        "Quagmire" => Some(UnitId::Quagmire),
-        "Volcano" => Some(UnitId::Volcano),
-        _ => None,
-    }
-}
-
 /// Parses the SKILL_EFFECTS global table from a Lua state into a HashMap.
-pub fn parse_skill_effects(lua: &Lua) -> mlua::Result<HashMap<UnitId, SkillEffectDef>> {
+/// The Lua table is keyed by numeric UnitId values (e.g. 0x85 for Pneuma).
+pub fn parse_skill_effects(lua: &Lua) -> mlua::Result<HashMap<u32, SkillEffectDef>> {
     let globals = lua.globals();
     let skill_effects: mlua::Table = globals.get("SKILL_EFFECTS")?;
     let mut result = HashMap::new();
 
-    for pair in skill_effects.pairs::<String, mlua::Table>() {
-        let (name, levels_table) = pair?;
-
-        let Some(unit_id) = unit_id_from_name(&name) else {
-            #[cfg(feature = "debug")]
-            print_debug!(
-                "[{}] unknown skill effect name: {}",
-                "warning".yellow(),
-                name
-            );
-            continue;
-        };
+    for pair in skill_effects.pairs::<u32, mlua::Table>() {
+        let (unit_id, levels_table) = pair?;
 
         let mut levels: [Vec<EffectLayerDef>; 3] = [Vec::new(), Vec::new(), Vec::new()];
 
@@ -216,15 +190,15 @@ pub fn parse_skill_effects(lua: &Lua) -> mlua::Result<HashMap<UnitId, SkillEffec
             }
         }
 
-        result.insert(unit_id, SkillEffectDef { levels });
+        result.insert(unit_id as u32, SkillEffectDef { levels });
     }
 
     Ok(result)
 }
 
 impl Table for SkillEffectDef {
-    type Key<'a> = UnitId;
-    type Storage = HashMap<UnitId, Self>;
+    type Key<'a> = u32;
+    type Storage = HashMap<u32, Self>;
 
     fn load(game_file_loader: &GameFileLoader) -> mlua::Result<Self::Storage> {
         match Lua::load_from_game_files(game_file_loader, &[
@@ -275,7 +249,7 @@ mod tests {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Pneuma"] = {
+            SKILL_EFFECTS[0x85] = {
                 [1] = {
                     { type = "ground_decal", color = {0.33, 0.86, 0.42, 0.5}, radius = 5.0 },
                 },
@@ -295,7 +269,7 @@ mod tests {
         let result = parse_skill_effects(&lua).unwrap();
         assert_eq!(result.len(), 1);
 
-        let pneuma = result.get(&UnitId::Pneuma).unwrap();
+        let pneuma = result.get(&0x85).unwrap();
         assert_eq!(pneuma.levels[0].len(), 1); // Low: 1 layer
         assert_eq!(pneuma.levels[1].len(), 2); // Medium: 2 layers
         assert_eq!(pneuma.levels[2].len(), 3); // High: 3 layers
@@ -306,7 +280,7 @@ mod tests {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Pneuma"] = {
+            SKILL_EFFECTS[0x85] = {
                 [1] = {
                     { type = "ground_decal", color = {0.33, 0.86, 0.42, 0.5}, radius = 5.0 },
                 },
@@ -317,7 +291,7 @@ mod tests {
         );
 
         let result = parse_skill_effects(&lua).unwrap();
-        let layer = &result[&UnitId::Pneuma].levels[0][0];
+        let layer = &result[&0x85].levels[0][0];
 
         match layer {
             EffectLayerDef::GroundDecal { color, .. } => {
@@ -335,7 +309,7 @@ mod tests {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Pneuma"] = {
+            SKILL_EFFECTS[0x85] = {
                 [1] = {
                     { type = "dome", color = {0.33, 0.86, 0.42, 0.4}, radius = 5.0, height = 4.0 },
                 },
@@ -346,7 +320,7 @@ mod tests {
         );
 
         let result = parse_skill_effects(&lua).unwrap();
-        let layer = &result[&UnitId::Pneuma].levels[0][0];
+        let layer = &result[&0x85].levels[0][0];
 
         match layer {
             EffectLayerDef::Dome { color, radius, height } => {
@@ -363,7 +337,7 @@ mod tests {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Pneuma"] = {
+            SKILL_EFFECTS[0x85] = {
                 [1] = {
                     { type = "point_light", color = {0.33, 0.86, 0.42}, intensity = 40.0, offset_y = 6.0 },
                 },
@@ -374,7 +348,7 @@ mod tests {
         );
 
         let result = parse_skill_effects(&lua).unwrap();
-        let layer = &result[&UnitId::Pneuma].levels[0][0];
+        let layer = &result[&0x85].levels[0][0];
 
         match layer {
             EffectLayerDef::PointLight {
@@ -396,7 +370,7 @@ mod tests {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Firewall"] = {
+            SKILL_EFFECTS[0x7F] = {
                 [1] = {
                     { type = "legacy_str", file = "firewall.str", repeating = true },
                 },
@@ -407,7 +381,7 @@ mod tests {
         );
 
         let result = parse_skill_effects(&lua).unwrap();
-        let layer = &result[&UnitId::Firewall].levels[0][0];
+        let layer = &result[&0x7F].levels[0][0];
 
         match layer {
             EffectLayerDef::LegacyStr { file, repeating } => {
@@ -423,7 +397,7 @@ mod tests {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Firewall"] = {
+            SKILL_EFFECTS[0x7F] = {
                 [1] = {
                     { type = "legacy_str", file = "test.str" },
                 },
@@ -434,7 +408,7 @@ mod tests {
         );
 
         let result = parse_skill_effects(&lua).unwrap();
-        let layer = &result[&UnitId::Firewall].levels[0][0];
+        let layer = &result[&0x7F].levels[0][0];
 
         match layer {
             EffectLayerDef::LegacyStr { repeating, .. } => {
@@ -449,12 +423,12 @@ mod tests {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Pneuma"] = {
+            SKILL_EFFECTS[0x85] = {
                 [1] = { { type = "ground_decal", color = {0.3, 0.8, 0.4, 0.5}, radius = 5.0 } },
                 [2] = {},
                 [3] = {},
             }
-            SKILL_EFFECTS["Firewall"] = {
+            SKILL_EFFECTS[0x7F] = {
                 [1] = { { type = "legacy_str", file = "firewall.str", repeating = true } },
                 [2] = {},
                 [3] = {},
@@ -464,8 +438,8 @@ mod tests {
 
         let result = parse_skill_effects(&lua).unwrap();
         assert_eq!(result.len(), 2);
-        assert!(result.contains_key(&UnitId::Pneuma));
-        assert!(result.contains_key(&UnitId::Firewall));
+        assert!(result.contains_key(&0x85));
+        assert!(result.contains_key(&0x7F));
     }
 
     #[test]
@@ -473,7 +447,7 @@ mod tests {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Pneuma"] = {
+            SKILL_EFFECTS[0x85] = {
                 [1] = {
                     { type = "ground_decal", color = {0.3, 0.8, 0.4, 0.5}, radius = 5.0 },
                     { type = "sparkle_magic", intensity = 100.0 },
@@ -486,16 +460,16 @@ mod tests {
 
         let result = parse_skill_effects(&lua).unwrap();
         // Unknown type is skipped, only the valid layer remains
-        assert_eq!(result[&UnitId::Pneuma].levels[0].len(), 1);
+        assert_eq!(result[&0x85].levels[0].len(), 1);
     }
 
     #[test]
-    fn unknown_skill_name_skipped() {
+    fn arbitrary_numeric_key_accepted() {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["UnknownSkill"] = {
-                [1] = { { type = "ground_decal", color = {1.0, 0.0, 0.0, 1.0}, radius = 3.0 } },
+            SKILL_EFFECTS[0xFF] = {
+                [1] = { { type = "ground_decal", color = {1.0, 0.0, 0.0, 1.0} } },
                 [2] = {},
                 [3] = {},
             }
@@ -503,7 +477,8 @@ mod tests {
         );
 
         let result = parse_skill_effects(&lua).unwrap();
-        assert_eq!(result.len(), 0);
+        assert_eq!(result.len(), 1);
+        assert!(result.contains_key(&0xFF));
     }
 
     #[test]
@@ -511,7 +486,7 @@ mod tests {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Pneuma"] = {
+            SKILL_EFFECTS[0x85] = {
                 [1] = {
                     { type = "ground_decal" },
                 },
@@ -531,7 +506,7 @@ mod tests {
         let lua = create_lua_with(
             r#"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Pneuma"] = {
+            SKILL_EFFECTS[0x85] = {
                 [1] = {},
                 [2] = {},
                 [3] = {},
@@ -540,7 +515,7 @@ mod tests {
         );
 
         let result = parse_skill_effects(&lua).unwrap();
-        let pneuma = result.get(&UnitId::Pneuma).unwrap();
+        let pneuma = result.get(&0x85).unwrap();
         assert_eq!(pneuma.levels[0].len(), 0);
         assert_eq!(pneuma.levels[1].len(), 0);
         assert_eq!(pneuma.levels[2].len(), 0);
@@ -551,7 +526,7 @@ mod tests {
         let lua = create_lua_with(
             r##"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Pneuma"] = {
+            SKILL_EFFECTS[0x85] = {
                 [1] = {
                     { type = "ground_decal", color = "#55DC6CE6" },
                 },
@@ -562,7 +537,7 @@ mod tests {
         );
 
         let result = parse_skill_effects(&lua).unwrap();
-        let layer = &result[&UnitId::Pneuma].levels[0][0];
+        let layer = &result[&0x85].levels[0][0];
 
         match layer {
             EffectLayerDef::GroundDecal { color, .. } => {
@@ -580,7 +555,7 @@ mod tests {
         let lua = create_lua_with(
             r##"
             SKILL_EFFECTS = {}
-            SKILL_EFFECTS["Pneuma"] = {
+            SKILL_EFFECTS[0x85] = {
                 [1] = {
                     { type = "point_light", color = "#FF1E00", intensity = 40.0, offset_y = 6.0 },
                 },
@@ -591,7 +566,7 @@ mod tests {
         );
 
         let result = parse_skill_effects(&lua).unwrap();
-        let layer = &result[&UnitId::Pneuma].levels[0][0];
+        let layer = &result[&0x85].levels[0][0];
 
         match layer {
             EffectLayerDef::PointLight { color, .. } => {

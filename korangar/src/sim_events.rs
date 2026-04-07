@@ -116,7 +116,7 @@ impl Client {
                     return;
                 };
 
-                let effect_def = self.library.get::<SkillEffectDef>(unit_id);
+                let effect_def = self.library.get::<SkillEffectDef>(unit_id as u32);
                 let quality_index = self
                     .client_state
                     .follow(client_state().graphics_settings().effect_quality())
