@@ -165,6 +165,18 @@ where
                 state: self.settings_path.high_quality_interface(),
                 event: Toggle(self.settings_path.high_quality_interface()),
             },
+            split! {
+                children: (
+                    text! {
+                        text: "Effect quality",
+                        overflow_behavior: OverflowBehavior::Shrink,
+                    },
+                    drop_down! {
+                        selected: self.settings_path.effect_quality(),
+                        options: self.capabilities_path.effect_quality_options(),
+                    }
+                )
+            },
         );
 
         window! {

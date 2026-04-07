@@ -78,7 +78,7 @@ use korangar_interface::Interface;
 use korangar_interface::layout::MouseButton;
 use korangar_simulation::{
     ClientTick, HotbarSlot, HotbarTab, HotkeyData, HotkeyState, HotkeyType, ItemId, MessageColor, SellItem, SkillId, SkillLevel,
-    TilePosition, UnitId,
+    TilePosition,
 };
 #[cfg(feature = "debug")]
 use networking::PacketHistory;
@@ -272,6 +272,7 @@ struct Client {
     pub(crate) point_shadow_entity_instructions: Vec<EntityInstruction>,
     pub(crate) point_light_with_shadow_instructions: Vec<PointLightWithShadowInstruction>,
     pub(crate) point_light_instructions: Vec<PointLightInstruction>,
+    pub(crate) ground_effect_instructions: Vec<GroundEffectInstruction>,
 
     pub(crate) input_system: InputSystem,
 

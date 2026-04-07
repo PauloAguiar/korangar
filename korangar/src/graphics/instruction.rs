@@ -39,6 +39,7 @@ pub struct RenderInstruction<'a> {
     pub point_shadow_models: &'a [ModelInstruction],
     pub point_shadow_entities: &'a [EntityInstruction],
     pub effects: &'a [EffectInstruction],
+    pub ground_effects: &'a [GroundEffectInstruction],
     pub water: Option<WaterInstruction<'a>>,
     pub map_picker_tile_vertex_buffer: Option<&'a Buffer<TileVertex>>,
     pub map_picker_tile_index_buffer: Option<&'a Buffer<u32>>,
@@ -292,6 +293,47 @@ pub struct EntityInstruction {
     pub add_to_picker: bool,
     pub texture: Arc<Texture>,
     pub distance: f32,
+}
+
+/// Instruction for rendering a shader-based ground effect layer.
+#[derive(Clone, Debug)]
+pub enum GroundEffectInstruction {
+    /// Terrain-conforming quad with 4 corner positions (like the walk indicator).
+    Decal {
+        upper_left: Point3<f32>,
+        upper_right: Point3<f32>,
+        lower_left: Point3<f32>,
+        lower_right: Point3<f32>,
+        color: Color,
+        border_width: f32,
+        transparency: f32,
+        border_transparency: f32,
+        animation_timer: f32,
+        opacity: f32,
+    },
+    /// Transparent vertical glow walls with fire billboards.
+    Glow {
+        upper_left: Point3<f32>,
+        upper_right: Point3<f32>,
+        lower_left: Point3<f32>,
+        lower_right: Point3<f32>,
+        color: Color,
+        tip_color: Color,
+        height: f32,
+        glow_opacity: f32,
+        speed: f32,
+        animation_timer: f32,
+        opacity: f32,
+    },
+    /// Transparent hemisphere/dome.
+    Dome {
+        position: Point3<f32>,
+        color: Color,
+        radius: f32,
+        height: f32,
+        animation_timer: f32,
+        opacity: f32,
+    },
 }
 
 #[derive(Clone, Debug)]
