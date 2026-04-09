@@ -249,6 +249,30 @@ pub enum SkillVisualLayerDef {
     ColorFlash { color: Color, duration: f32 },
     /// Horizontal zig-zag shake on the entity sprite.
     ScreenWiggle { amplitude: f32, frequency: f32, duration: f32 },
+    /// Transparent dome/shield around the entity.
+    EntityDome { color: Color, radius: f32, height: f32, duration: f32 },
+    /// Vertical light pillar descending onto the entity.
+    LightPillar { color: Color, height: f32, duration: f32 },
+    /// A dome/shield that rises up from the ground and then fades.
+    RisingShield {
+        color: Color,
+        radius: f32,
+        height: f32,
+        /// Time to rise from ground to full height (seconds).
+        rise_time: f32,
+        /// Total duration including rise + hold + fade.
+        duration: f32,
+    },
+    /// Glowing spheres orbiting around the entity.
+    OrbitingSpheres {
+        color: Color,
+        count: u32,
+        orbit_radius: f32,
+        sphere_radius: f32,
+        height: f32,
+        speed: f32,
+        duration: f32,
+    },
 }
 
 /// Skill visual effect definition with three quality levels.
@@ -288,6 +312,49 @@ fn parse_visual_layer(table: &mlua::Table) -> mlua::Result<Option<SkillVisualLay
             let frequency: f32 = table.get("frequency").unwrap_or(15.0);
             let duration: f32 = table.get("duration").unwrap_or(0.3);
             Ok(Some(SkillVisualLayerDef::ScreenWiggle { amplitude, frequency, duration }))
+        }
+        "entity_dome" => {
+            let color_value: mlua::Value = table.get("color")?;
+            let color = parse_color(&color_value)?;
+            let radius: f32 = table.get("radius").unwrap_or(3.0);
+            let height: f32 = table.get("height").unwrap_or(4.0);
+            let duration: f32 = table.get("duration").unwrap_or(1.5);
+            Ok(Some(SkillVisualLayerDef::EntityDome { color, radius, height, duration }))
+        }
+        "rising_shield" => {
+            let color_value: mlua::Value = table.get("color")?;
+            let color = parse_color(&color_value)?;
+            let radius: f32 = table.get("radius").unwrap_or(3.5);
+            let height: f32 = table.get("height").unwrap_or(5.0);
+            let rise_time: f32 = table.get("rise_time").unwrap_or(0.5);
+            let duration: f32 = table.get("duration").unwrap_or(2.0);
+            Ok(Some(SkillVisualLayerDef::RisingShield { color, radius, height, rise_time, duration }))
+        }
+        "orbiting_spheres" => {
+            let color_value: mlua::Value = table.get("color")?;
+            let color = parse_color(&color_value)?;
+            let count: u32 = table.get("count").unwrap_or(3);
+            let orbit_radius: f32 = table.get("orbit_radius").unwrap_or(4.0);
+            let sphere_radius: f32 = table.get("sphere_radius").unwrap_or(0.8);
+            let height: f32 = table.get("height").unwrap_or(5.0);
+            let speed: f32 = table.get("speed").unwrap_or(2.0);
+            let duration: f32 = table.get("duration").unwrap_or(2.0);
+            Ok(Some(SkillVisualLayerDef::OrbitingSpheres {
+                color,
+                count,
+                orbit_radius,
+                sphere_radius,
+                height,
+                speed,
+                duration,
+            }))
+        }
+        "light_pillar" => {
+            let color_value: mlua::Value = table.get("color")?;
+            let color = parse_color(&color_value)?;
+            let height: f32 = table.get("height").unwrap_or(15.0);
+            let duration: f32 = table.get("duration").unwrap_or(1.0);
+            Ok(Some(SkillVisualLayerDef::LightPillar { color, height, duration }))
         }
         _ => {
             #[cfg(feature = "debug")]

@@ -116,7 +116,12 @@ impl Client {
                     return;
                 };
 
-                let effect_def = self.library.get::<SkillEffectDef>(unit_id as u32);
+                // UnitId starts at 0x7E (Safetywall). The Rust discriminant via `as u32`
+                // gives the variant index (0, 1, 2...), so we add 0x7E to get the packet value.
+                let unit_id_numeric = unit_id as u32 + 0x7E;
+                #[cfg(feature = "debug")]
+                print_debug!("[{}] AddSkillUnit: unit_id={:?} numeric=0x{:X} ({})", "info".cyan(), unit_id, unit_id_numeric, unit_id_numeric);
+                let effect_def = self.library.get::<SkillEffectDef>(unit_id_numeric);
                 let quality_index = self
                     .client_state
                     .follow(client_state().graphics_settings().effect_quality())
@@ -183,7 +188,7 @@ impl Client {
                 let composed = ComposedEffect::new(
                     layers,
                     EffectCenter::Position(world_position),
-                    PointLightId::new(unit_id as u32),
+                    PointLightId::new(unit_id_numeric),
                     tile_corners,
                     legacy_effect,
                 );
@@ -354,6 +359,102 @@ impl Client {
                                     started: std::time::Instant::now(),
                                     duration: *duration,
                                 });
+                            }
+                        }
+                        SkillVisualLayerDef::RisingShield {
+                            color,
+                            radius,
+                            height,
+                            rise_time,
+                            duration,
+                        } => {
+                            self.effect_holder.add_effect(Box::new(RisingShieldEffect::new(
+                                EffectCenter::Entity(entity_id, entity_position.unwrap_or(Point3::new(0.0, 0.0, 0.0))),
+                                *color,
+                                *radius,
+                                *height,
+                                *rise_time,
+                                *duration,
+                            )));
+                        }
+                        SkillVisualLayerDef::OrbitingSpheres {
+                            color,
+                            count,
+                            orbit_radius,
+                            sphere_radius,
+                            height,
+                            speed,
+                            duration,
+                        } => {
+                            self.effect_holder.add_effect(Box::new(OrbitingSpheresEffect::new(
+                                EffectCenter::Entity(entity_id, entity_position.unwrap_or(Point3::new(0.0, 0.0, 0.0))),
+                                *color,
+                                *count,
+                                *orbit_radius,
+                                *sphere_radius,
+                                *height,
+                                *speed,
+                                *duration,
+                            )));
+                        }
+                        SkillVisualLayerDef::EntityDome {
+                            color,
+                            radius,
+                            height,
+                            duration,
+                        } => {
+                            // Spawn a timed dome effect attached to the entity.
+                            let layers = vec![EffectLayerDef::Dome {
+                                color: *color,
+                                radius: *radius,
+                                height: *height,
+                            }];
+                            let mut composed = ComposedEffect::new(
+                                &layers,
+                                EffectCenter::Entity(entity_id, Point3::new(0.0, 0.0, 0.0)),
+                                PointLightId::new(entity_id.0.wrapping_add(1000)),
+                                Vec::new(),
+                                None,
+                            );
+                            composed.set_duration(*duration);
+                            self.effect_holder.add_effect(Box::new(composed));
+                        }
+                        SkillVisualLayerDef::LightPillar {
+                            color,
+                            height,
+                            duration,
+                        } => {
+                            if let Some(pos) = entity_position {
+                                // Create synthetic tile corners around the entity for glow walls.
+                                let half = 2.5; // half tile size
+                                let tile_corners = vec![TileCorners {
+                                    upper_left: Point3::new(pos.x - half, pos.y, pos.z - half),
+                                    upper_right: Point3::new(pos.x + half, pos.y, pos.z - half),
+                                    lower_left: Point3::new(pos.x - half, pos.y, pos.z + half),
+                                    lower_right: Point3::new(pos.x + half, pos.y, pos.z + half),
+                                }];
+
+                                let layers = vec![EffectLayerDef::GroundGlow {
+                                    color: *color,
+                                    tip_color: Color::rgba(
+                                        (color.red + 0.3).min(1.0),
+                                        (color.green + 0.3).min(1.0),
+                                        (color.blue + 0.3).min(1.0),
+                                        color.alpha,
+                                    ),
+                                    height: *height,
+                                    opacity: 0.4,
+                                    speed: 2.0,
+                                }];
+                                let mut composed = ComposedEffect::new(
+                                    &layers,
+                                    EffectCenter::Entity(entity_id, Point3::new(0.0, 0.0, 0.0)),
+                                    PointLightId::new(entity_id.0.wrapping_add(2000)),
+                                    tile_corners,
+                                    None,
+                                );
+                                composed.set_duration(*duration);
+                                self.effect_holder.add_effect(Box::new(composed));
                             }
                         }
                     }

@@ -30,24 +30,32 @@
 
 SKILL_EFFECTS = {}
 
--- Pneuma (0x85): cross pattern (center + 1 tile in each cardinal direction)
-local pneuma_pattern = {{0,0}, {1,0}, {-1,0}, {0,1}, {0,-1}}
-
+-- Pneuma (0x85): server sends one event per tile, no pattern needed
 SKILL_EFFECTS[0x85] = {
-    -- Low: just colored squares on the ground
     [1] = {
-        { type = "ground_decal", color = "#55DC6CE6", border_width = 0.08, transparency = 0.15, pattern = pneuma_pattern },
+        { type = "ground_decal", color = "#55DC6CFF", border_width = 0.08, transparency = 0.35, border_transparency = 0.8 },
     },
-    -- Medium: green transparent dome + decals
     [2] = {
-        { type = "ground_decal", color = "#55DC6CB3", border_width = 0.08, transparency = 0.1, pattern = pneuma_pattern },
-        { type = "dome", color = "#55DC6C66", radius = 5.0, height = 4.0 },
+        { type = "ground_decal", color = "#55DC6CFF", border_width = 0.08, transparency = 0.3, border_transparency = 0.8 },
+        { type = "dome", color = "#55DC6C88", radius = 5.0, height = 4.0 },
     },
-    -- High: dome + decals + point light for illumination
     [3] = {
-        { type = "ground_decal", color = "#55DC6CB3", border_width = 0.2, transparency = 0.1, pattern = pneuma_pattern },
-        { type = "dome", color = "#55DC6C66", radius = 5.0, height = 20.0 },
+        { type = "ground_decal", color = "#55DC6CFF", border_width = 0.08, transparency = 0.3, border_transparency = 0.8 },
+        { type = "dome", color = "#55DC6C88", radius = 5.0, height = 4.0 },
         { type = "point_light", color = "#55DC6C", intensity = 40.0, offset_y = 6.0 },
+    },
+}
+
+-- Dummyskill (0x86): gray marker for skill-blocked cells
+SKILL_EFFECTS[0x86] = {
+    [1] = {
+        { type = "ground_decal", color = "#CCCCCCFF", border_width = 0.06, transparency = 0.3, border_transparency = 0.7 },
+    },
+    [2] = {
+        { type = "ground_decal", color = "#CCCCCCFF", border_width = 0.06, transparency = 0.3, border_transparency = 0.7 },
+    },
+    [3] = {
+        { type = "ground_decal", color = "#CCCCCCFF", border_width = 0.06, transparency = 0.3, border_transparency = 0.7 },
     },
 }
 
@@ -144,15 +152,66 @@ end
 -- Acolyte Skills (AL_) - IDs from rathena db/re/skill_db.yml
 -- ═══════════════════════════════════════════════════════════
 
-SKILL_VISUAL_EFFECTS[24] = buff_effect("RUWACH", "#EEDDFFFF")            -- AL_RUWACH (24)
-SKILL_VISUAL_EFFECTS[25] = buff_effect("PNEUMA", "#88DDFFFF")            -- AL_PNEUMA (25)
-SKILL_VISUAL_EFFECTS[28] = heal_effect()                                 -- AL_HEAL (28)
-SKILL_VISUAL_EFFECTS[29] = buff_effect("AGI UP", "#66CCFFFF")            -- AL_INCAGI (29)
-SKILL_VISUAL_EFFECTS[30] = debuff_effect("AGI DOWN", "#FF6666FF")        -- AL_DECAGI (30)
-SKILL_VISUAL_EFFECTS[32] = debuff_effect("SIGNUM CRUCIS", "#FFD700FF")   -- AL_CRUCIS (32)
-SKILL_VISUAL_EFFECTS[33] = buff_effect("ANGELUS", "#FFFFFFCC")           -- AL_ANGELUS (33)
-SKILL_VISUAL_EFFECTS[34] = buff_effect("BLESSING", "#FFEE88FF")          -- AL_BLESSING (34)
-SKILL_VISUAL_EFFECTS[35] = buff_effect("CURE", "#44FF66FF")              -- AL_CURE (35)
+-- AL_RUWACH (24) - reveal hidden: large haunting spirit orbs seeking outward
+SKILL_VISUAL_EFFECTS[24] = {
+    [1] = { { type = "floating_text", text = "RUWACH", color = "#CCAAFFFF", duration = 1.5, font_size = 24.0 } },
+    [2] = {
+        { type = "floating_text", text = "RUWACH", color = "#CCAAFFFF", duration = 1.5, font_size = 24.0 },
+        { type = "orbiting_spheres", color = "#CCAAFFDD", count = 3, orbit_radius = 8.0, sphere_radius = 1.5, height = 5.0, speed = 3.0, duration = 3.0 },
+        { type = "color_flash", color = "#CCAAFF40", duration = 0.6 },
+    },
+    [3] = {
+        { type = "floating_text", text = "RUWACH", color = "#CCAAFFFF", duration = 1.5, font_size = 24.0 },
+        { type = "orbiting_spheres", color = "#CCAAFFDD", count = 3, orbit_radius = 10.0, sphere_radius = 2.0, height = 5.0, speed = 2.5, duration = 4.0 },
+        { type = "color_flash", color = "#CCAAFF50", duration = 0.8 },
+        { type = "entity_dome", color = "#CCAAFF18", radius = 10.0, height = 6.0, duration = 2.0 },
+    },
+}
+
+-- AL_PNEUMA (25) - ground skill, no entity visual needed (ground effect handles it)
+
+-- AL_HEAL (28) - show heal value
+SKILL_VISUAL_EFFECTS[28] = heal_effect()
+
+-- AL_INCAGI (29) - AGI UP: blue flash + wiggle
+SKILL_VISUAL_EFFECTS[29] = buff_effect("AGI UP", "#66CCFFFF")
+
+-- AL_DECAGI (30) - AGI DOWN: red debuff
+SKILL_VISUAL_EFFECTS[30] = debuff_effect("AGI DOWN", "#FF6666FF")
+
+-- AL_CRUCIS (32) - Signum Crucis: gold flash on target
+SKILL_VISUAL_EFFECTS[32] = debuff_effect("SIGNUM CRUCIS", "#FFD700FF")
+
+-- AL_ANGELUS (33) - Angelus: rising protective shield
+SKILL_VISUAL_EFFECTS[33] = {
+    [1] = { { type = "floating_text", text = "ANGELUS", color = "#FFFFFFCC", duration = 1.5, font_size = 24.0 } },
+    [2] = {
+        { type = "floating_text", text = "ANGELUS", color = "#FFFFFFCC", duration = 1.5, font_size = 24.0 },
+        { type = "rising_shield", color = "#FFFFFF44", radius = 4.0, height = 6.0, rise_time = 0.4, duration = 2.0 },
+    },
+    [3] = {
+        { type = "floating_text", text = "ANGELUS", color = "#FFFFFFCC", duration = 1.5, font_size = 24.0 },
+        { type = "rising_shield", color = "#FFFFFF55", radius = 4.5, height = 7.0, rise_time = 0.4, duration = 2.5 },
+        { type = "color_flash", color = "#FFFFFF40", duration = 0.5 },
+    },
+}
+
+-- AL_BLESSING (34) - Blessing: golden light pillar descending
+SKILL_VISUAL_EFFECTS[34] = {
+    [1] = { { type = "floating_text", text = "BLESSING", color = "#FFEE88FF", duration = 1.5, font_size = 24.0 } },
+    [2] = {
+        { type = "floating_text", text = "BLESSING", color = "#FFEE88FF", duration = 1.5, font_size = 24.0 },
+        { type = "light_pillar", color = "#FFEE8888", height = 12.0, duration = 1.0 },
+    },
+    [3] = {
+        { type = "floating_text", text = "BLESSING", color = "#FFEE88FF", duration = 1.5, font_size = 24.0 },
+        { type = "light_pillar", color = "#FFEE8888", height = 15.0, duration = 1.2 },
+        { type = "color_flash", color = "#FFEE8840", duration = 0.6 },
+    },
+}
+
+-- AL_CURE (35) - Cure: green flash
+SKILL_VISUAL_EFFECTS[35] = buff_effect("CURE", "#44FF66FF")
 
 -- AL_HOLYLIGHT (156)
 SKILL_VISUAL_EFFECTS[156] = {
@@ -172,17 +231,82 @@ SKILL_VISUAL_EFFECTS[156] = {
 -- Priest Skills (PR_) - IDs from rathena db/re/skill_db.yml
 -- ═══════════════════════════════════════════════════════════
 
-SKILL_VISUAL_EFFECTS[66] = buff_effect("IMPOSITIO", "#FFCC66FF")         -- PR_IMPOSITIO (66)
-SKILL_VISUAL_EFFECTS[67] = buff_effect("SUFFRAGIUM", "#CCDDFFFF")        -- PR_SUFFRAGIUM (67)
-SKILL_VISUAL_EFFECTS[68] = buff_effect("ASPERSIO", "#EEEEFFFF")          -- PR_ASPERSIO (68)
-SKILL_VISUAL_EFFECTS[69] = buff_effect("BENEDICTIO", "#FFFFFFDD")        -- PR_BENEDICTIO (69)
-SKILL_VISUAL_EFFECTS[71] = buff_effect("SLOW POISON", "#44FF66FF")       -- PR_SLOWPOISON (71)
-SKILL_VISUAL_EFFECTS[72] = buff_effect("RECOVERED", "#44FF66FF")         -- PR_STRECOVERY (72)
-SKILL_VISUAL_EFFECTS[73] = buff_effect("KYRIE", "#FFFFFFEE")             -- PR_KYRIE (73)
-SKILL_VISUAL_EFFECTS[74] = buff_effect("MAGNIFICAT", "#DDBBFFFF")        -- PR_MAGNIFICAT (74)
-SKILL_VISUAL_EFFECTS[75] = buff_effect("GLORIA", "#FFD700FF")            -- PR_GLORIA (75)
-SKILL_VISUAL_EFFECTS[76] = debuff_effect("SILENCED", "#CC88FFFF")        -- PR_LEXDIVINA (76)
-SKILL_VISUAL_EFFECTS[78] = debuff_effect("LEX AETERNA", "#FF44CCFF")     -- PR_LEXAETERNA (78)
+-- PR_IMPOSITIO (66) - weapon blessing: golden flash
+SKILL_VISUAL_EFFECTS[66] = buff_effect("IMPOSITIO", "#FFCC66FF")
+
+-- PR_SUFFRAGIUM (67) - cast speed buff: light blue
+SKILL_VISUAL_EFFECTS[67] = buff_effect("SUFFRAGIUM", "#CCDDFFFF")
+
+-- PR_ASPERSIO (68) - holy weapon: white light pillar
+SKILL_VISUAL_EFFECTS[68] = {
+    [1] = { { type = "floating_text", text = "ASPERSIO", color = "#EEEEFFFF", duration = 1.5, font_size = 24.0 } },
+    [2] = {
+        { type = "floating_text", text = "ASPERSIO", color = "#EEEEFFFF", duration = 1.5, font_size = 24.0 },
+        { type = "light_pillar", color = "#EEEEFF88", height = 12.0, duration = 1.0 },
+    },
+    [3] = {
+        { type = "floating_text", text = "ASPERSIO", color = "#EEEEFFFF", duration = 1.5, font_size = 24.0 },
+        { type = "light_pillar", color = "#EEEEFF88", height = 15.0, duration = 1.2 },
+        { type = "color_flash", color = "#EEEEFF40", duration = 0.5 },
+    },
+}
+
+-- PR_BENEDICTIO (69) - ground skill, no entity visual
+SKILL_VISUAL_EFFECTS[69] = buff_effect("BENEDICTIO", "#FFFFFFDD")
+
+-- PR_SLOWPOISON (71)
+SKILL_VISUAL_EFFECTS[71] = buff_effect("SLOW POISON", "#44FF66FF")
+
+-- PR_STRECOVERY (72)
+SKILL_VISUAL_EFFECTS[72] = buff_effect("RECOVERED", "#44FF66FF")
+
+-- PR_KYRIE (73) - Kyrie Eleison: rising golden shield
+SKILL_VISUAL_EFFECTS[73] = {
+    [1] = { { type = "floating_text", text = "KYRIE", color = "#FFD700EE", duration = 1.5, font_size = 24.0 } },
+    [2] = {
+        { type = "floating_text", text = "KYRIE", color = "#FFD700EE", duration = 1.5, font_size = 24.0 },
+        { type = "rising_shield", color = "#FFD70044", radius = 4.0, height = 7.0, rise_time = 0.3, duration = 2.5 },
+    },
+    [3] = {
+        { type = "floating_text", text = "KYRIE", color = "#FFD700EE", duration = 1.5, font_size = 24.0 },
+        { type = "rising_shield", color = "#FFD70055", radius = 4.5, height = 8.0, rise_time = 0.3, duration = 3.0 },
+        { type = "color_flash", color = "#FFD70040", duration = 0.5 },
+    },
+}
+
+-- PR_MAGNIFICAT (74) - SP recovery: purple orbiting spheres
+SKILL_VISUAL_EFFECTS[74] = {
+    [1] = { { type = "floating_text", text = "MAGNIFICAT", color = "#DDBBFFFF", duration = 1.5, font_size = 24.0 } },
+    [2] = {
+        { type = "floating_text", text = "MAGNIFICAT", color = "#DDBBFFFF", duration = 1.5, font_size = 24.0 },
+        { type = "orbiting_spheres", color = "#DDBBFFCC", count = 2, orbit_radius = 3.5, sphere_radius = 0.5, height = 4.0, speed = 1.8, duration = 2.5 },
+    },
+    [3] = {
+        { type = "floating_text", text = "MAGNIFICAT", color = "#DDBBFFFF", duration = 1.5, font_size = 24.0 },
+        { type = "orbiting_spheres", color = "#DDBBFFCC", count = 3, orbit_radius = 4.0, sphere_radius = 0.6, height = 4.0, speed = 2.0, duration = 3.0 },
+        { type = "light_pillar", color = "#DDBBFF44", height = 10.0, duration = 1.0 },
+    },
+}
+
+-- PR_GLORIA (75) - Gloria: golden orbiting spheres + pillar
+SKILL_VISUAL_EFFECTS[75] = {
+    [1] = { { type = "floating_text", text = "GLORIA", color = "#FFD700FF", duration = 1.5, font_size = 24.0 } },
+    [2] = {
+        { type = "floating_text", text = "GLORIA", color = "#FFD700FF", duration = 1.5, font_size = 24.0 },
+        { type = "orbiting_spheres", color = "#FFD700CC", count = 3, orbit_radius = 4.0, sphere_radius = 0.7, height = 5.0, speed = 2.5, duration = 2.5 },
+    },
+    [3] = {
+        { type = "floating_text", text = "GLORIA", color = "#FFD700FF", duration = 1.5, font_size = 24.0 },
+        { type = "orbiting_spheres", color = "#FFD700CC", count = 3, orbit_radius = 4.0, sphere_radius = 0.8, height = 5.0, speed = 3.0, duration = 3.0 },
+        { type = "light_pillar", color = "#FFD70088", height = 15.0, duration = 1.2 },
+    },
+}
+
+-- PR_LEXDIVINA (76) - silence debuff: purple
+SKILL_VISUAL_EFFECTS[76] = debuff_effect("SILENCED", "#CC88FFFF")
+
+-- PR_LEXAETERNA (78) - double damage debuff: pink
+SKILL_VISUAL_EFFECTS[78] = debuff_effect("LEX AETERNA", "#FF44CCFF")
 
 -- PR_TURNUNDEAD (77)
 SKILL_VISUAL_EFFECTS[77] = {
