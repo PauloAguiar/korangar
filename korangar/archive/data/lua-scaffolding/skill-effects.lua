@@ -192,20 +192,22 @@ SKILL_VISUAL_EFFECTS[33] = {
     [3] = {
         { type = "floating_text", text = "ANGELUS", color = "#FFFFFFCC", duration = 1.5, font_size = 24.0 },
         { type = "rising_shield", color = "#FFFFFF55", radius = 4.5, height = 7.0, rise_time = 0.4, duration = 2.5 },
+        { type = "aura_ring", color = "#FFFFFF33", inner_radius = 3.0, outer_radius = 4.5, rotation_speed = 0.8, ring_opacity = 0.4, duration = 2.5 },
         { type = "color_flash", color = "#FFFFFF40", duration = 0.5 },
     },
 }
 
--- AL_BLESSING (34) - Blessing: golden light pillar descending
+-- AL_BLESSING (34) - Blessing: golden vertical beam + aura ring
 SKILL_VISUAL_EFFECTS[34] = {
     [1] = { { type = "floating_text", text = "BLESSING", color = "#FFEE88FF", duration = 1.5, font_size = 24.0 } },
     [2] = {
         { type = "floating_text", text = "BLESSING", color = "#FFEE88FF", duration = 1.5, font_size = 24.0 },
-        { type = "light_pillar", color = "#FFEE8888", height = 12.0, duration = 1.0 },
+        { type = "vertical_beam", color = "#FFEE8866", radius = 1.5, height = 15.0, duration = 1.2 },
     },
     [3] = {
         { type = "floating_text", text = "BLESSING", color = "#FFEE88FF", duration = 1.5, font_size = 24.0 },
-        { type = "light_pillar", color = "#FFEE8888", height = 15.0, duration = 1.2 },
+        { type = "vertical_beam", color = "#FFEE8866", radius = 1.5, height = 18.0, duration = 1.5 },
+        { type = "aura_ring", color = "#FFEE8855", inner_radius = 2.5, outer_radius = 4.0, rotation_speed = 1.5, ring_opacity = 0.5, duration = 2.0 },
         { type = "color_flash", color = "#FFEE8840", duration = 0.6 },
     },
 }
@@ -237,16 +239,17 @@ SKILL_VISUAL_EFFECTS[66] = buff_effect("IMPOSITIO", "#FFCC66FF")
 -- PR_SUFFRAGIUM (67) - cast speed buff: light blue
 SKILL_VISUAL_EFFECTS[67] = buff_effect("SUFFRAGIUM", "#CCDDFFFF")
 
--- PR_ASPERSIO (68) - holy weapon: white light pillar
+-- PR_ASPERSIO (68) - holy weapon: white vertical beam
 SKILL_VISUAL_EFFECTS[68] = {
     [1] = { { type = "floating_text", text = "ASPERSIO", color = "#EEEEFFFF", duration = 1.5, font_size = 24.0 } },
     [2] = {
         { type = "floating_text", text = "ASPERSIO", color = "#EEEEFFFF", duration = 1.5, font_size = 24.0 },
-        { type = "light_pillar", color = "#EEEEFF88", height = 12.0, duration = 1.0 },
+        { type = "vertical_beam", color = "#EEEEFF66", radius = 1.2, height = 15.0, duration = 1.2 },
     },
     [3] = {
         { type = "floating_text", text = "ASPERSIO", color = "#EEEEFFFF", duration = 1.5, font_size = 24.0 },
-        { type = "light_pillar", color = "#EEEEFF88", height = 15.0, duration = 1.2 },
+        { type = "vertical_beam", color = "#EEEEFF66", radius = 1.5, height = 18.0, duration = 1.5 },
+        { type = "aura_ring", color = "#EEEEFF44", inner_radius = 2.0, outer_radius = 3.5, rotation_speed = 2.0, ring_opacity = 0.4, duration = 1.5 },
         { type = "color_flash", color = "#EEEEFF40", duration = 0.5 },
     },
 }
@@ -270,6 +273,7 @@ SKILL_VISUAL_EFFECTS[73] = {
     [3] = {
         { type = "floating_text", text = "KYRIE", color = "#FFD700EE", duration = 1.5, font_size = 24.0 },
         { type = "rising_shield", color = "#FFD70055", radius = 4.5, height = 8.0, rise_time = 0.3, duration = 3.0 },
+        { type = "aura_ring", color = "#FFD70033", inner_radius = 3.0, outer_radius = 5.0, rotation_speed = 1.0, ring_opacity = 0.4, duration = 3.0 },
         { type = "color_flash", color = "#FFD70040", duration = 0.5 },
     },
 }
@@ -284,7 +288,7 @@ SKILL_VISUAL_EFFECTS[74] = {
     [3] = {
         { type = "floating_text", text = "MAGNIFICAT", color = "#DDBBFFFF", duration = 1.5, font_size = 24.0 },
         { type = "orbiting_spheres", color = "#DDBBFFCC", count = 3, orbit_radius = 4.0, sphere_radius = 0.6, height = 4.0, speed = 2.0, duration = 3.0 },
-        { type = "light_pillar", color = "#DDBBFF44", height = 10.0, duration = 1.0 },
+        { type = "vertical_beam", color = "#DDBBFF44", radius = 1.5, height = 12.0, duration = 1.2 },
     },
 }
 
@@ -298,7 +302,8 @@ SKILL_VISUAL_EFFECTS[75] = {
     [3] = {
         { type = "floating_text", text = "GLORIA", color = "#FFD700FF", duration = 1.5, font_size = 24.0 },
         { type = "orbiting_spheres", color = "#FFD700CC", count = 3, orbit_radius = 4.0, sphere_radius = 0.8, height = 5.0, speed = 3.0, duration = 3.0 },
-        { type = "light_pillar", color = "#FFD70088", height = 15.0, duration = 1.2 },
+        { type = "vertical_beam", color = "#FFD70066", radius = 2.0, height = 18.0, duration = 1.5 },
+        { type = "aura_ring", color = "#FFD70044", inner_radius = 3.0, outer_radius = 5.0, rotation_speed = 1.0, ring_opacity = 0.5, duration = 2.0 },
     },
 }
 
