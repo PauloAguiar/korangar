@@ -110,6 +110,7 @@ impl Library {
         T::get(self, key)
     }
 
+
     #[inline(always)]
     pub fn try_get<T: Table>(&self, key: T::Key<'_>) -> Option<&T> {
         T::try_get(self, key)
