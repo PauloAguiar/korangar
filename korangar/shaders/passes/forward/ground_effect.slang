@@ -176,11 +176,99 @@ func dome_vertex(uint vertex_index, GroundEffectInstanceData inst) -> GroundEffe
     return output;
 }
 
+// Ring: flat quad on the ground with a circular ring SDF.
+// Uses 6 vertices. Position from corner0.xyz, outer_radius from intensity, rotation from speed.
+[ForceInline]
+func ring_vertex(uint vertex_index, GroundEffectInstanceData inst) -> GroundEffectVertexOutput {
+    float3 center = inst.corner0.xyz;
+    float outer_radius = inst.intensity;
+    float rotation = inst.animation_timer * inst.speed;
+
+    float2 offsets[6] = {
+        float2(-1, -1), float2(1, -1), float2(-1, 1),
+        float2(-1, 1),  float2(1, -1), float2(1, 1)
+    };
+
+    uint idx = min(vertex_index, 5);
+    float2 off = offsets[idx];
+
+    // Apply rotation.
+    float c = cos(rotation);
+    float s = sin(rotation);
+    float2 rotated = float2(off.x * c - off.y * s, off.x * s + off.y * c);
+
+    float3 world_pos = center + float3(rotated.x * outer_radius, 0.1, rotated.y * outer_radius);
+
+    var output: GroundEffectVertexOutput;
+    output.position = mul(global_uniforms.view_projection, float4(world_pos, 1.0));
+    output.world_position = world_pos;
+    output.normal = float3(0.0, 1.0, 0.0);
+    output.color = inst.color;
+    output.opacity = inst.opacity;
+    output.animation_timer = inst.animation_timer;
+    output.uv = off; // -1..1 range
+    output.effect_type = 3;
+    output.border_width = inst.border_width; // inner_radius ratio
+    output.transparency = inst.transparency;
+    output.tip_color = float4(0);
+    output.intensity = inst.intensity;
+    output.speed = inst.speed;
+    return output;
+}
+
+// Ring fragment: annulus shape with soft edges.
+[ForceInline]
+func ring_fragment(input: GroundEffectVertexOutput) -> float4 {
+    float dist = length(input.uv); // 0 at center, 1 at outer edge
+    float inner_ratio = input.border_width; // 0..1, proportion of outer radius
+
+    // Discard outside the ring.
+    if (dist > 1.0 || dist < inner_ratio - 0.05) {
+        discard;
+    }
+
+    // Soft edges.
+    float outer_edge = smoothstep(1.0, 0.95, dist);
+    float inner_edge = smoothstep(inner_ratio - 0.05, inner_ratio + 0.05, dist);
+
+    float ring_alpha = outer_edge * inner_edge * input.transparency;
+
+    // Subtle pulsing.
+    float pulse = 0.9 + 0.1 * sin(input.animation_timer * 3.0);
+    ring_alpha *= pulse;
+
+    float alpha = ring_alpha * input.color.a * input.opacity;
+
+    if (alpha < 0.005) discard;
+
+    return float4(input.color.rgb, alpha);
+}
+
 [[shader("vertex")]]
 func vs_main(input: GroundEffectVertexInput) -> GroundEffectVertexOutput {
     let inst = instance_data[input.instance_index];
 
-    if (inst.effect_type == 2) {
+    if (inst.effect_type == 3) {
+        // Ring
+        if (input.vertex_index < 6) {
+            return ring_vertex(input.vertex_index, inst);
+        }
+        var output: GroundEffectVertexOutput;
+        output.position = float4(0, 0, 0, 1);
+        output.world_position = float3(0);
+        output.normal = float3(0, 1, 0);
+        output.color = float4(0);
+        output.opacity = 0;
+        output.animation_timer = 0;
+        output.uv = float2(0);
+        output.effect_type = 3;
+        output.border_width = 0.0;
+        output.transparency = 0.0;
+        output.tip_color = float4(0);
+        output.intensity = 0.0;
+        output.speed = 0.0;
+        return output;
+    } else if (inst.effect_type == 2) {
         // Glow walls (24 vertices)
         if (input.vertex_index < GLOW_VERTICES_PER_INSTANCE) {
             return glow_vertex(input.vertex_index, inst);
@@ -442,6 +530,8 @@ func fs_main(input: GroundEffectVertexOutput) -> ForwardEntityWboitOutput {
         frag_color = decal_fragment(input);
     } else if (input.effect_type == 2) {
         frag_color = glow_fragment(input);
+    } else if (input.effect_type == 3) {
+        frag_color = ring_fragment(input);
     } else {
         frag_color = dome_fragment(input);
     }

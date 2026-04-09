@@ -361,6 +361,88 @@ impl Client {
                                 });
                             }
                         }
+                        SkillVisualLayerDef::TexturedBillboard {
+                            texture_path,
+                            color,
+                            width,
+                            height,
+                            offset_y,
+                            rotation_speed,
+                            scale_from,
+                            scale_to,
+                            duration,
+                            easing,
+                            fade_in,
+                            fade_out,
+                        } => {
+                            use crate::loaders::ImageType;
+                            use crate::world::timing::{EasingCurve, EffectTiming};
+
+                            if let Ok(texture) = self.texture_loader.get_or_load(texture_path, ImageType::Color) {
+                                let timing = EffectTiming {
+                                    duration: *duration,
+                                    fade_in: *fade_in,
+                                    fade_out: *fade_out,
+                                    easing: EasingCurve::from_str(easing),
+                                    ..Default::default()
+                                };
+                                self.effect_holder.add_effect(Box::new(TexturedBillboardEffect::new(
+                                    EffectCenter::Entity(entity_id, entity_position.unwrap_or(Point3::new(0.0, 0.0, 0.0))),
+                                    texture,
+                                    *color,
+                                    *width,
+                                    *height,
+                                    *offset_y,
+                                    *rotation_speed,
+                                    *scale_from,
+                                    *scale_to,
+                                    timing,
+                                )));
+                            } else {
+                                #[cfg(feature = "debug")]
+                                print_debug!("[{}] failed to load billboard texture: {}", "warning".yellow(), texture_path);
+                            }
+                        }
+                        SkillVisualLayerDef::VerticalBeam {
+                            color,
+                            radius,
+                            height,
+                            duration,
+                        } => {
+                            // Vertical beam: use a tall narrow dome.
+                            let layers = vec![EffectLayerDef::Dome {
+                                color: *color,
+                                radius: *radius,
+                                height: *height,
+                            }];
+                            let mut composed = ComposedEffect::new(
+                                &layers,
+                                EffectCenter::Entity(entity_id, Point3::new(0.0, 0.0, 0.0)),
+                                PointLightId::new(entity_id.0.wrapping_add(3000)),
+                                Vec::new(),
+                                None,
+                            );
+                            composed.set_duration(*duration);
+                            self.effect_holder.add_effect(Box::new(composed));
+                        }
+                        SkillVisualLayerDef::AuraRing {
+                            color,
+                            inner_radius,
+                            outer_radius,
+                            rotation_speed,
+                            ring_opacity,
+                            duration,
+                        } => {
+                            self.effect_holder.add_effect(Box::new(AuraRingEffect::new(
+                                EffectCenter::Entity(entity_id, entity_position.unwrap_or(Point3::new(0.0, 0.0, 0.0))),
+                                *color,
+                                *inner_radius,
+                                *outer_radius,
+                                *rotation_speed,
+                                *ring_opacity,
+                                *duration,
+                            )));
+                        }
                         SkillVisualLayerDef::RisingShield {
                             color,
                             radius,

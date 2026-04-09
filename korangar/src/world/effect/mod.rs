@@ -1,3 +1,5 @@
+pub mod timing;
+
 use std::sync::Arc;
 
 use cgmath::{Point3, Rad, Vector2, Vector3};
@@ -654,6 +656,102 @@ impl EffectBase for ComposedEffect {
     }
 }
 
+/// A camera-facing textured billboard attached to an entity.
+pub struct TexturedBillboardEffect {
+    center: EffectCenter,
+    texture: Arc<Texture>,
+    color: Color,
+    width: f32,
+    height: f32,
+    offset_y: f32,
+    rotation_speed: f32,
+    scale_from: f32,
+    scale_to: f32,
+    timing: timing::EffectTiming,
+    total_time: f32,
+    gets_deleted: bool,
+}
+
+impl TexturedBillboardEffect {
+    pub fn new(
+        center: EffectCenter,
+        texture: Arc<Texture>,
+        color: Color,
+        width: f32,
+        height: f32,
+        offset_y: f32,
+        rotation_speed: f32,
+        scale_from: f32,
+        scale_to: f32,
+        timing: timing::EffectTiming,
+    ) -> Self {
+        Self {
+            center,
+            texture,
+            color,
+            width,
+            height,
+            offset_y,
+            rotation_speed,
+            scale_from,
+            scale_to,
+            timing,
+            total_time: 0.0,
+            gets_deleted: false,
+        }
+    }
+}
+
+impl EffectBase for TexturedBillboardEffect {
+    fn update(&mut self, entities: &[crate::world::Entity], delta_time: f32) -> bool {
+        if let EffectCenter::Entity(entity_id, position) = &mut self.center
+            && let Some(entity) = entities.iter().find(|entity| entity.get_entity_id() == *entity_id)
+        {
+            *position = entity.get_position();
+        }
+
+        self.total_time += delta_time;
+
+        if self.timing.is_finished(self.total_time) {
+            self.gets_deleted = true;
+        }
+
+        !self.gets_deleted || self.timing.calculate_opacity(self.total_time) > 0.01
+    }
+
+    fn mark_for_deletion(&mut self) {
+        self.gets_deleted = true;
+    }
+
+    fn register_point_lights(&self, _point_light_manager: &mut PointLightManager, _camera: &dyn Camera) {}
+
+    fn render(&self, _renderer: &mut EffectRenderer, _camera: &dyn Camera) {}
+
+    fn render_ground_effect(&self, instructions: &mut Vec<GroundEffectInstruction>) {
+        let opacity = self.timing.calculate_opacity(self.total_time);
+        if opacity <= 0.01 {
+            return;
+        }
+
+        let progress = self.timing.calculate_progress(self.total_time);
+        let scale = self.scale_from + (self.scale_to - self.scale_from) * progress;
+        let rotation = self.total_time * self.rotation_speed;
+
+        let mut pos = self.center.to_position();
+        pos.y += self.offset_y;
+
+        instructions.push(GroundEffectInstruction::Billboard {
+            position: pos,
+            color: self.color,
+            texture: self.texture.clone(),
+            width: self.width * scale,
+            height: self.height * scale,
+            rotation,
+            opacity,
+        });
+    }
+}
+
 /// A dome/shield that rises up from the ground then fades out.
 pub struct RisingShieldEffect {
     center: EffectCenter,
@@ -744,6 +842,99 @@ impl EffectBase for RisingShieldEffect {
             height: current_height,
             animation_timer: self.total_time,
             opacity: self.opacity * fade,
+        });
+    }
+}
+
+/// Flat ring around an entity's feet.
+pub struct AuraRingEffect {
+    center: EffectCenter,
+    color: Color,
+    inner_radius: f32,
+    outer_radius: f32,
+    rotation_speed: f32,
+    ring_opacity: f32,
+    total_time: f32,
+    opacity: f32,
+    gets_deleted: bool,
+    auto_duration: Option<f32>,
+}
+
+impl AuraRingEffect {
+    pub fn new(
+        center: EffectCenter,
+        color: Color,
+        inner_radius: f32,
+        outer_radius: f32,
+        rotation_speed: f32,
+        ring_opacity: f32,
+        duration: f32,
+    ) -> Self {
+        Self {
+            center,
+            color,
+            inner_radius,
+            outer_radius,
+            rotation_speed,
+            ring_opacity,
+            total_time: 0.0,
+            opacity: 0.0,
+            gets_deleted: false,
+            auto_duration: Some(duration),
+        }
+    }
+}
+
+impl EffectBase for AuraRingEffect {
+    fn update(&mut self, entities: &[crate::world::Entity], delta_time: f32) -> bool {
+        const FADE_SPEED: f32 = 5.0;
+
+        if let EffectCenter::Entity(entity_id, position) = &mut self.center
+            && let Some(entity) = entities.iter().find(|entity| entity.get_entity_id() == *entity_id)
+        {
+            *position = entity.get_position();
+        }
+
+        self.total_time += delta_time;
+
+        if let Some(duration) = self.auto_duration {
+            if self.total_time >= duration {
+                self.gets_deleted = true;
+            }
+        }
+
+        let (target, clamp_fn): (f32, fn(f32, f32) -> f32) = match self.gets_deleted {
+            true => (0.0, f32::max),
+            false => (1.0, f32::min),
+        };
+        self.opacity += (target - self.opacity) * FADE_SPEED * delta_time;
+        self.opacity = clamp_fn(self.opacity, target);
+
+        !self.gets_deleted || self.opacity > 0.01
+    }
+
+    fn mark_for_deletion(&mut self) {
+        self.gets_deleted = true;
+    }
+
+    fn register_point_lights(&self, _point_light_manager: &mut PointLightManager, _camera: &dyn Camera) {}
+
+    fn render(&self, _renderer: &mut EffectRenderer, _camera: &dyn Camera) {}
+
+    fn render_ground_effect(&self, instructions: &mut Vec<GroundEffectInstruction>) {
+        if self.opacity <= 0.01 {
+            return;
+        }
+
+        instructions.push(GroundEffectInstruction::Ring {
+            position: self.center.to_position(),
+            color: self.color,
+            inner_radius: self.inner_radius,
+            outer_radius: self.outer_radius,
+            rotation_speed: self.rotation_speed,
+            ring_opacity: self.ring_opacity,
+            animation_timer: self.total_time,
+            opacity: self.opacity,
         });
     }
 }

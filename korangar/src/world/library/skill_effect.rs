@@ -253,6 +253,37 @@ pub enum SkillVisualLayerDef {
     EntityDome { color: Color, radius: f32, height: f32, duration: f32 },
     /// Vertical light pillar descending onto the entity.
     LightPillar { color: Color, height: f32, duration: f32 },
+    /// Camera-facing textured billboard with animation.
+    TexturedBillboard {
+        texture_path: String,
+        color: Color,
+        width: f32,
+        height: f32,
+        offset_y: f32,
+        rotation_speed: f32,
+        scale_from: f32,
+        scale_to: f32,
+        duration: f32,
+        easing: String,
+        fade_in: f32,
+        fade_out: f32,
+    },
+    /// Vertical light beam (cylinder) descending/ascending on entity.
+    VerticalBeam {
+        color: Color,
+        radius: f32,
+        height: f32,
+        duration: f32,
+    },
+    /// Flat ring around entity feet.
+    AuraRing {
+        color: Color,
+        inner_radius: f32,
+        outer_radius: f32,
+        rotation_speed: f32,
+        ring_opacity: f32,
+        duration: f32,
+    },
     /// A dome/shield that rises up from the ground and then fades.
     RisingShield {
         color: Color,
@@ -320,6 +351,64 @@ fn parse_visual_layer(table: &mlua::Table) -> mlua::Result<Option<SkillVisualLay
             let height: f32 = table.get("height").unwrap_or(4.0);
             let duration: f32 = table.get("duration").unwrap_or(1.5);
             Ok(Some(SkillVisualLayerDef::EntityDome { color, radius, height, duration }))
+        }
+        "textured_billboard" => {
+            let texture_path: String = table.get("texture")?;
+            let color_value: mlua::Value = table.get("color").unwrap_or(mlua::Value::Nil);
+            let color = if color_value == mlua::Value::Nil {
+                Color::rgba(1.0, 1.0, 1.0, 1.0)
+            } else {
+                parse_color(&color_value)?
+            };
+            let width: f32 = table.get("width").unwrap_or(8.0);
+            let height: f32 = table.get("height").unwrap_or(10.0);
+            let offset_y: f32 = table.get("offset_y").unwrap_or(5.0);
+            let rotation_speed: f32 = table.get("rotation_speed").unwrap_or(0.0);
+            let scale_from: f32 = table.get("scale_from").unwrap_or(1.0);
+            let scale_to: f32 = table.get("scale_to").unwrap_or(1.0);
+            let duration: f32 = table.get("duration").unwrap_or(1.5);
+            let easing: String = table.get("easing").unwrap_or_else(|_| "linear".to_string());
+            let fade_in: f32 = table.get("fade_in").unwrap_or(0.1);
+            let fade_out: f32 = table.get("fade_out").unwrap_or(0.3);
+            Ok(Some(SkillVisualLayerDef::TexturedBillboard {
+                texture_path,
+                color,
+                width,
+                height,
+                offset_y,
+                rotation_speed,
+                scale_from,
+                scale_to,
+                duration,
+                easing,
+                fade_in,
+                fade_out,
+            }))
+        }
+        "vertical_beam" => {
+            let color_value: mlua::Value = table.get("color")?;
+            let color = parse_color(&color_value)?;
+            let radius: f32 = table.get("radius").unwrap_or(1.5);
+            let height: f32 = table.get("height").unwrap_or(20.0);
+            let duration: f32 = table.get("duration").unwrap_or(1.5);
+            Ok(Some(SkillVisualLayerDef::VerticalBeam { color, radius, height, duration }))
+        }
+        "aura_ring" => {
+            let color_value: mlua::Value = table.get("color")?;
+            let color = parse_color(&color_value)?;
+            let inner_radius: f32 = table.get("inner_radius").unwrap_or(2.0);
+            let outer_radius: f32 = table.get("outer_radius").unwrap_or(4.0);
+            let rotation_speed: f32 = table.get("rotation_speed").unwrap_or(1.0);
+            let ring_opacity: f32 = table.get("ring_opacity").unwrap_or(0.6);
+            let duration: f32 = table.get("duration").unwrap_or(2.0);
+            Ok(Some(SkillVisualLayerDef::AuraRing {
+                color,
+                inner_radius,
+                outer_radius,
+                rotation_speed,
+                ring_opacity,
+                duration,
+            }))
         }
         "rising_shield" => {
             let color_value: mlua::Value = table.get("color")?;

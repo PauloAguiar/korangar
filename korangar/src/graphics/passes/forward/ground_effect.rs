@@ -289,6 +289,33 @@ impl Prepare for ForwardGroundEffectDrawer {
                     speed: 0.0,
                     _padding: 0.0,
                 },
+                // Billboard is rendered by a separate drawer.
+                GroundEffectInstruction::Ring {
+                    position,
+                    color,
+                    inner_radius,
+                    outer_radius,
+                    rotation_speed,
+                    ring_opacity,
+                    animation_timer,
+                    opacity,
+                } => InstanceData {
+                    corner0: [position.x, position.y, position.z, 0.0],
+                    corner1: [0.0; 4],
+                    corner2: [0.0; 4],
+                    corner3: [0.0; 4],
+                    color: [color.red, color.green, color.blue, color.alpha],
+                    tip_color: [0.0; 4],
+                    animation_timer: *animation_timer,
+                    opacity: *opacity,
+                    effect_type: 3,
+                    border_width: inner_radius / outer_radius, // inner as ratio of outer
+                    transparency: *ring_opacity,
+                    intensity: *outer_radius,
+                    speed: *rotation_speed,
+                    _padding: 0.0,
+                },
+                GroundEffectInstruction::Billboard { .. } => continue,
             };
             self.instance_data.push(instance);
         }
