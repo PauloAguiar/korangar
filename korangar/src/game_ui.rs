@@ -16,6 +16,389 @@ use crate::state::hotbar::{Hotbar, HotbarSlotContent, SLOTS_PER_ROW};
 use crate::world::{Library, StateIconCategory, StateIconInfo};
 
 const GAME_UI_STATE_FILE: &str = "client/game_ui_state.ron";
+const GAME_UI_THEMES_PATH: &str = "client/game_ui_themes";
+
+// ── Theme system ────────────────────────────────────────────────
+
+/// Built-in theme presets.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum BuiltInTheme {
+    Dark,
+    Light,
+}
+
+impl BuiltInTheme {
+    const ALL: &[Self] = &[Self::Dark, Self::Light];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+
+    fn theme(self) -> GameUiTheme {
+        match self {
+            Self::Dark => GameUiTheme::dark(),
+            Self::Light => GameUiTheme::light(),
+        }
+    }
+}
+
+/// Identifies which theme is active.
+#[derive(Clone, Serialize, Deserialize)]
+enum ThemeSelection {
+    BuiltIn(BuiltInTheme),
+    Custom(String),
+}
+
+impl Default for ThemeSelection {
+    fn default() -> Self {
+        Self::BuiltIn(BuiltInTheme::Dark)
+    }
+}
+
+impl ThemeSelection {
+    fn display_name(&self) -> String {
+        match self {
+            Self::BuiltIn(preset) => preset.label().to_owned(),
+            Self::Custom(name) => name.clone(),
+        }
+    }
+}
+
+/// All themeable color and style properties for the egui game UI.
+///
+/// Colors are stored as `[u8; 4]` (RGBA) so themes can use both dark
+/// (semi-transparent black) and light (opaque gray/white) backgrounds.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+struct GameUiTheme {
+    // ── Backgrounds (RGBA) ──
+    /// Bar window background.
+    bar_background: [u8; 4],
+    /// Individual slot background (base — hover/click add to alpha).
+    slot_background: [u8; 4],
+    /// Slot border color.
+    slot_border: [u8; 4],
+    /// Edit panel / controls panel background.
+    panel_background: [u8; 4],
+
+    // ── Rounding & borders ──
+    slot_corner_radius: f32,
+    bar_corner_radius: f32,
+    /// Slot border thickness in pixels.
+    slot_border_width: f32,
+
+    // ── Text / foreground ──
+    /// Primary text color (labels, key hints, level numbers).
+    text_color: [u8; 3],
+    /// Muted text color (subtitles, disabled items).
+    text_muted: [u8; 3],
+
+    // ── Content colors ──
+    skill_color: [u8; 3],
+    item_color: [u8; 3],
+
+    // ── Status effects ──
+    buff_color: [u8; 3],
+    debuff_color: [u8; 3],
+    toggle_color: [u8; 3],
+    unknown_effect_color: [u8; 3],
+
+    // ── UI chrome ──
+    accent_color: [u8; 3],
+    secondary_accent_color: [u8; 3],
+    /// Panel border / separator stroke color.
+    border_color: [u8; 4],
+
+    // ── Interactive states ──
+    /// Disabled / inactive button fill.
+    button_inactive: [u8; 4],
+    /// Drop-target highlight color.
+    drop_target_color: [u8; 3],
+
+    // ── Font scaling ──
+    slot_text_scale: f32,
+}
+
+impl Default for GameUiTheme {
+    fn default() -> Self {
+        Self::dark()
+    }
+}
+
+impl GameUiTheme {
+    fn dark() -> Self {
+        Self {
+            bar_background: [0, 0, 0, 210],
+            slot_background: [0, 0, 0, 200],
+            slot_border: [255, 255, 255, 60],
+            panel_background: [0, 0, 0, 230],
+            slot_corner_radius: 3.0,
+            bar_corner_radius: 4.0,
+            slot_border_width: 1.0,
+            text_color: [255, 255, 255],
+            text_muted: [255, 255, 255],   // will use lower alpha in code
+            skill_color: [100, 180, 255],
+            item_color: [200, 180, 100],
+            buff_color: [60, 180, 80],
+            debuff_color: [200, 60, 60],
+            toggle_color: [60, 120, 200],
+            unknown_effect_color: [150, 150, 150],
+            accent_color: [60, 140, 60],
+            secondary_accent_color: [50, 100, 160],
+            border_color: [255, 255, 255, 50],
+            button_inactive: [0, 0, 0, 100],
+            drop_target_color: [100, 200, 100],
+            slot_text_scale: 1.0,
+        }
+    }
+
+    /// Light theme inspired by egui's built-in light visuals.
+    fn light() -> Self {
+        Self {
+            bar_background: [248, 248, 248, 240],
+            slot_background: [230, 230, 230, 255],
+            slot_border: [190, 190, 190, 255],
+            panel_background: [248, 248, 248, 245],
+            slot_corner_radius: 4.0,
+            bar_corner_radius: 6.0,
+            slot_border_width: 1.0,
+            text_color: [60, 60, 60],
+            text_muted: [120, 120, 120],
+            skill_color: [0, 100, 200],
+            item_color: [140, 110, 20],
+            buff_color: [30, 140, 50],
+            debuff_color: [200, 40, 40],
+            toggle_color: [0, 100, 180],
+            unknown_effect_color: [120, 120, 120],
+            accent_color: [40, 130, 40],
+            secondary_accent_color: [0, 90, 180],
+            border_color: [190, 190, 190, 255],
+            button_inactive: [220, 220, 220, 255],
+            drop_target_color: [60, 180, 60],
+            slot_text_scale: 1.0,
+        }
+    }
+
+    // ── Color conversion helpers ──
+
+    fn rgba(c: [u8; 4]) -> egui::Color32 {
+        egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+    }
+
+    fn rgb(c: [u8; 3]) -> egui::Color32 {
+        egui::Color32::from_rgb(c[0], c[1], c[2])
+    }
+
+    fn bar_bg(&self) -> egui::Color32 { Self::rgba(self.bar_background) }
+    fn slot_bg(&self) -> egui::Color32 { Self::rgba(self.slot_background) }
+    fn slot_border32(&self) -> egui::Color32 { Self::rgba(self.slot_border) }
+    fn panel_bg(&self) -> egui::Color32 { Self::rgba(self.panel_background) }
+    fn text32(&self) -> egui::Color32 { Self::rgb(self.text_color) }
+    fn text_muted32(&self) -> egui::Color32 { Self::rgb(self.text_muted) }
+    fn skill_color32(&self) -> egui::Color32 { Self::rgb(self.skill_color) }
+    fn item_color32(&self) -> egui::Color32 { Self::rgb(self.item_color) }
+    fn buff_color32(&self) -> egui::Color32 { Self::rgb(self.buff_color) }
+    fn debuff_color32(&self) -> egui::Color32 { Self::rgb(self.debuff_color) }
+    fn toggle_color32(&self) -> egui::Color32 { Self::rgb(self.toggle_color) }
+    fn unknown_effect_color32(&self) -> egui::Color32 { Self::rgb(self.unknown_effect_color) }
+    fn accent_color32(&self) -> egui::Color32 { Self::rgb(self.accent_color) }
+    fn secondary_accent_color32(&self) -> egui::Color32 { Self::rgb(self.secondary_accent_color) }
+    fn border32(&self) -> egui::Color32 { Self::rgba(self.border_color) }
+    fn button_inactive32(&self) -> egui::Color32 { Self::rgba(self.button_inactive) }
+    fn drop_target_color32(&self) -> egui::Color32 { Self::rgb(self.drop_target_color) }
+
+    fn controls_bg(&self) -> egui::Color32 {
+        let [r, g, b, a] = self.panel_background;
+        egui::Color32::from_rgba_unmultiplied(r, g, b, a.saturating_sub(30))
+    }
+
+    fn is_light(&self) -> bool {
+        let [r, g, b, _] = self.panel_background;
+        (r as u16 + g as u16 + b as u16) > 384
+    }
+
+    /// Produce egui `Visuals` that match this theme so all standard egui
+    /// widgets (dropdowns, sliders, collapsing headers, etc.) look consistent.
+    fn to_egui_visuals(&self) -> egui::Visuals {
+        let is_light = self.is_light();
+        let mut vis = if is_light {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        };
+
+        let text = Self::rgb(self.text_color);
+        let text_muted = Self::rgb(self.text_muted);
+        let panel = Self::rgba(self.panel_background);
+        let border = Self::rgba(self.border_color);
+        let btn_inactive = Self::rgba(self.button_inactive);
+        let accent = Self::rgb(self.accent_color);
+
+        vis.override_text_color = Some(text);
+        vis.window_fill = panel;
+        vis.panel_fill = panel;
+        vis.window_stroke = egui::Stroke::new(1.0, border);
+
+        // Extreme bg (text edits, scroll areas).
+        vis.extreme_bg_color = if is_light {
+            egui::Color32::WHITE
+        } else {
+            egui::Color32::from_gray(20)
+        };
+
+        // Faint bg.
+        vis.faint_bg_color = if is_light {
+            egui::Color32::from_gray(242)
+        } else {
+            egui::Color32::from_gray(35)
+        };
+
+        // Selection.
+        vis.selection.bg_fill = accent;
+        vis.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+
+        // Noninteractive widgets (labels, separators).
+        vis.widgets.noninteractive.bg_fill = panel;
+        vis.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border);
+        vis.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, text_muted);
+
+        // Inactive widgets (buttons at rest).
+        vis.widgets.inactive.bg_fill = btn_inactive;
+        vis.widgets.inactive.bg_stroke = egui::Stroke::new(0.5, border);
+        vis.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, text);
+
+        // Hovered widgets.
+        let hovered_bg = if is_light {
+            egui::Color32::from_gray(210)
+        } else {
+            egui::Color32::from_gray(80)
+        };
+        vis.widgets.hovered.bg_fill = hovered_bg;
+        vis.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
+        vis.widgets.hovered.fg_stroke = egui::Stroke::new(1.5, text);
+
+        // Active (clicked) widgets.
+        vis.widgets.active.bg_fill = accent;
+        vis.widgets.active.bg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+        vis.widgets.active.fg_stroke = egui::Stroke::new(2.0, egui::Color32::WHITE);
+
+        // Open widgets (expanded combobox, etc.).
+        vis.widgets.open.bg_fill = btn_inactive;
+        vis.widgets.open.bg_stroke = egui::Stroke::new(1.0, accent);
+        vis.widgets.open.fg_stroke = egui::Stroke::new(1.0, text);
+
+        vis
+    }
+
+    /// Blend the slot background with hover/click animation values.
+    fn slot_bg_animated(&self, hover_t: f32, click_t: f32, alpha_mul: f32) -> egui::Color32 {
+        let [r, g, b, a] = self.slot_background;
+        let extra = (hover_t * 30.0 + click_t * 50.0) as i16;
+        // For dark themes (low RGB), brighten; for light themes (high RGB), darken.
+        let is_light = (r as u16 + g as u16 + b as u16) > 384;
+        let adj = |v: u8| {
+            if is_light {
+                (v as i16 - extra).clamp(0, 255) as u8
+            } else {
+                // Dark: push alpha up instead.
+                v
+            }
+        };
+        let new_a = if is_light {
+            (a as f32 * alpha_mul) as u8
+        } else {
+            ((a as u16 + extra as u16).min(255) as f32 * alpha_mul) as u8
+        };
+        egui::Color32::from_rgba_unmultiplied(adj(r), adj(g), adj(b), new_a)
+    }
+
+    /// Slot border color with hover/click brightness boost.
+    fn slot_border_animated(&self, hover_t: f32, click_t: f32, alpha_mul: f32) -> egui::Color32 {
+        let [r, g, b, a] = self.slot_border;
+        // Boost alpha slightly on hover/click.
+        let boost = (hover_t * 40.0 + click_t * 30.0) as u16;
+        let new_a = ((a as u16 + boost).min(255) as f32 * alpha_mul) as u8;
+        egui::Color32::from_rgba_unmultiplied(r, g, b, new_a)
+    }
+
+    /// Click flash overlay color — white flash for dark themes, dark flash for light.
+    fn click_flash(&self, click_t: f32) -> egui::Color32 {
+        let is_light = (self.slot_background[0] as u16 + self.slot_background[1] as u16 + self.slot_background[2] as u16) > 384;
+        let alpha = (click_t * 60.0) as u8;
+        if is_light {
+            egui::Color32::from_black_alpha(alpha)
+        } else {
+            egui::Color32::from_white_alpha(alpha)
+        }
+    }
+}
+
+// ── Theme file I/O ──
+
+fn save_custom_theme(name: &str, theme: &GameUiTheme) {
+    let _ = std::fs::create_dir_all(GAME_UI_THEMES_PATH);
+    let path = format!("{GAME_UI_THEMES_PATH}/{name}.ron");
+    if let Ok(data) = ron::ser::to_string_pretty(theme, ron::ser::PrettyConfig::new()) {
+        let _ = std::fs::write(path, data);
+    }
+}
+
+fn load_custom_theme(name: &str) -> Option<GameUiTheme> {
+    let path = format!("{GAME_UI_THEMES_PATH}/{name}.ron");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|data| ron::from_str(&data).ok())
+}
+
+fn list_custom_themes() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(GAME_UI_THEMES_PATH) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("ron") {
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_owned())
+            } else {
+                None
+            }
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn delete_custom_theme(name: &str) {
+    let path = format!("{GAME_UI_THEMES_PATH}/{name}.ron");
+    let _ = std::fs::remove_file(path);
+}
+
+// ── Color picker helpers ──
+
+fn edit_rgb(ui: &mut egui::Ui, label: &str, rgb: &mut [u8; 3], label_color: egui::Color32) {
+    ui.horizontal(|ui| {
+        let mut color = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        ui.label(egui::RichText::new(label).color(label_color).size(11.0));
+        if egui::color_picker::color_edit_button_srgba(ui, &mut color, egui::color_picker::Alpha::Opaque).changed() {
+            *rgb = [color.r(), color.g(), color.b()];
+        }
+    });
+}
+
+fn edit_rgba(ui: &mut egui::Ui, label: &str, rgba: &mut [u8; 4], label_color: egui::Color32) {
+    ui.horizontal(|ui| {
+        let mut color = egui::Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]);
+        ui.label(egui::RichText::new(label).color(label_color).size(11.0));
+        if egui::color_picker::color_edit_button_srgba(ui, &mut color, egui::color_picker::Alpha::OnlyBlend).changed() {
+            *rgba = [color.r(), color.g(), color.b(), color.a()];
+        }
+    });
+}
 
 /// Maximum number of independent hotbar bars.
 const MAX_BARS: usize = 6;
@@ -183,6 +566,15 @@ struct GameUiState {
     /// Individual floating slot buttons (slots 30-37 per tab).
     #[serde(default = "default_floating")]
     floating_slots: Vec<FloatingSlotState>,
+    /// Which theme is currently active.
+    #[serde(default)]
+    theme_selection: ThemeSelection,
+    /// The active theme values (working copy).
+    #[serde(default)]
+    theme: GameUiTheme,
+    /// Name typed into the "Save As" field (transient, not important if lost).
+    #[serde(default)]
+    save_theme_name: String,
 }
 
 fn default_effect_size() -> f32 {
@@ -224,6 +616,9 @@ impl Default for GameUiState {
             show_grid: false,
             bars: default_bars(),
             floating_slots: default_floating(),
+            theme_selection: ThemeSelection::default(),
+            theme: GameUiTheme::default(),
+            save_theme_name: String::new(),
         }
     }
 }
@@ -354,6 +749,7 @@ impl GameUi {
 
         let mut full_output = self.egui_ctx.run(raw_input, |ctx| {
             ctx.style_mut(|style| style.interaction.tooltip_delay = 0.05);
+            ctx.set_visuals(saved_state.theme.to_egui_visuals());
 
             // Dimmed background overlay in edit mode.
             if edit_mode {
@@ -426,13 +822,13 @@ impl GameUi {
                         let ghost_size = 28.0;
                         let ghost_rect = egui::Rect::from_center_size(pos, egui::vec2(ghost_size, ghost_size));
                         painter.rect_filled(ghost_rect, 4.0, egui::Color32::from_black_alpha(180));
-                        painter.rect_stroke(ghost_rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(120)), egui::StrokeKind::Outside);
+                        painter.rect_stroke(ghost_rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
                         let (label, color) = match content {
                             HotbarSlotContent::Skill { skill, .. } => {
-                                (skill.skill_name.chars().next().unwrap_or('?').to_string(), egui::Color32::from_rgb(100, 180, 255))
+                                (skill.skill_name.chars().next().unwrap_or('?').to_string(), saved_state.theme.skill_color32())
                             }
                             HotbarSlotContent::Item { name, .. } => {
-                                (name.chars().next().unwrap_or('?').to_string(), egui::Color32::from_rgb(200, 180, 100))
+                                (name.chars().next().unwrap_or('?').to_string(), saved_state.theme.item_color32())
                             }
                         };
                         painter.text(ghost_rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(ghost_size * 0.5), color);
@@ -443,7 +839,7 @@ impl GameUi {
             toggle_edit = Self::render_edit_panel(ctx, edit_mode, &mut saved_state);
 
             if let Some(slot) = capturing_key_for_slot {
-                Self::render_key_capture_modal(ctx, slot, &mut capturing_key_for_slot, &mut actions);
+                Self::render_key_capture_modal(ctx, slot, &mut capturing_key_for_slot, &mut actions, &saved_state.theme);
             }
 
             if edit_mode {
@@ -563,6 +959,14 @@ impl GameUi {
 
     fn render_edit_panel(ctx: &egui::Context, edit_mode: bool, state: &mut GameUiState) -> bool {
         let mut toggled = false;
+        let theme = &state.theme;
+        let accent = theme.accent_color32();
+        let secondary_accent = theme.secondary_accent_color32();
+        let panel_bg = theme.panel_bg();
+        let text = theme.text32();
+        let text_muted = theme.text_muted32();
+        let btn_inactive = theme.button_inactive32();
+        let border = theme.border32();
 
         if !edit_mode {
             egui::Area::new(egui::Id::new("edit_mode_toggle"))
@@ -570,10 +974,10 @@ impl GameUi {
                 .show(ctx, |ui| {
                     let button = egui::Button::new(
                         egui::RichText::new("Edit UI")
-                            .color(egui::Color32::from_white_alpha(180))
+                            .color(text)
                             .size(11.0),
                     )
-                    .fill(egui::Color32::from_black_alpha(120));
+                    .fill(theme.controls_bg());
 
                     if ui.add(button).clicked() {
                         toggled = true;
@@ -592,16 +996,17 @@ impl GameUi {
                 .order(egui::Order::Foreground)
                 .frame(
                     egui::Frame::NONE
-                        .fill(egui::Color32::from_black_alpha(230))
+                        .fill(panel_bg)
                         .corner_radius(8.0)
                         .inner_margin(egui::Margin::same(14))
-                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(50))),
+                        .stroke(egui::Stroke::new(1.0, border)),
                 )
                 .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().max_height(ctx.screen_rect().height() - 60.0).show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.label(
                             egui::RichText::new("Edit UI Layout")
-                                .color(egui::Color32::WHITE)
+                                .color(text)
                                 .size(16.0)
                                 .strong(),
                         );
@@ -609,7 +1014,7 @@ impl GameUi {
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new("Drag windows to reposition.")
-                                .color(egui::Color32::from_white_alpha(160))
+                                .color(text_muted)
                                 .size(11.0),
                         );
 
@@ -621,9 +1026,9 @@ impl GameUi {
 
                             // Grid on/off toggle.
                             let (toggle_fill, toggle_text) = if state.show_grid {
-                                (egui::Color32::from_rgb(60, 140, 60), egui::Color32::WHITE)
+                                (accent, egui::Color32::WHITE)
                             } else {
-                                (egui::Color32::from_black_alpha(100), egui::Color32::from_white_alpha(140))
+                                (btn_inactive, text_muted)
                             };
                             let toggle_label = if state.show_grid { "Grid: On" } else { "Grid: Off" };
                             let toggle_btn = egui::Button::new(
@@ -637,9 +1042,9 @@ impl GameUi {
 
                             let btn = |label: &str| {
                                 egui::Button::new(
-                                    egui::RichText::new(label).color(egui::Color32::WHITE).size(12.0),
+                                    egui::RichText::new(label).color(text).size(12.0),
                                 )
-                                .fill(egui::Color32::from_black_alpha(100))
+                                .fill(btn_inactive)
                                 .min_size(egui::vec2(20.0, 18.0))
                             };
                             if ui.add(btn("\u{2212}")).clicked() {
@@ -647,7 +1052,7 @@ impl GameUi {
                             }
                             ui.label(
                                 egui::RichText::new(format!("{}px", state.grid_size as u32))
-                                    .color(egui::Color32::WHITE)
+                                    .color(text)
                                     .size(12.0),
                             );
                             if ui.add(btn("+")).clicked() {
@@ -662,7 +1067,7 @@ impl GameUi {
                         // Hotbar bar toggles — numbered buttons.
                         ui.label(
                             egui::RichText::new("Bars (10 slots each)")
-                                .color(egui::Color32::from_white_alpha(200))
+                                .color(text)
                                 .size(13.0)
                                 .strong(),
                         );
@@ -677,14 +1082,14 @@ impl GameUi {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             for i in 0..MAX_BARS {
                                 let enabled = state.bars[i].enabled;
-                                let (fill, text_color) = if enabled {
-                                    (egui::Color32::from_rgb(60, 140, 60), egui::Color32::WHITE)
+                                let (fill, txt) = if enabled {
+                                    (accent, egui::Color32::WHITE)
                                 } else {
-                                    (egui::Color32::from_black_alpha(100), egui::Color32::from_white_alpha(120))
+                                    (btn_inactive, text_muted)
                                 };
                                 let btn = egui::Button::new(
                                     egui::RichText::new(format!("{}", i + 1))
-                                        .color(text_color)
+                                        .color(txt)
                                         .size(14.0),
                                 )
                                 .fill(fill)
@@ -700,7 +1105,7 @@ impl GameUi {
                         // Floating slot toggles.
                         ui.label(
                             egui::RichText::new("Individual Slots (31-38)")
-                                .color(egui::Color32::from_white_alpha(200))
+                                .color(text)
                                 .size(13.0)
                                 .strong(),
                         );
@@ -713,16 +1118,16 @@ impl GameUi {
                         // Tab 0 floating slots (indices 0-7 → tab 0, slots 30-37).
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
-                            ui.label(egui::RichText::new("T0:").color(egui::Color32::from_white_alpha(140)).size(11.0));
+                            ui.label(egui::RichText::new("T0:").color(text_muted).size(11.0));
                             for i in 0..8 {
                                 let enabled = state.floating_slots[i].enabled;
-                                let (fill, text_color) = if enabled {
-                                    (egui::Color32::from_rgb(50, 100, 160), egui::Color32::WHITE)
+                                let (fill, txt) = if enabled {
+                                    (secondary_accent, egui::Color32::WHITE)
                                 } else {
-                                    (egui::Color32::from_black_alpha(100), egui::Color32::from_white_alpha(100))
+                                    (btn_inactive, text_muted)
                                 };
                                 let btn = egui::Button::new(
-                                    egui::RichText::new(format!("{}", 31 + i)).color(text_color).size(10.0),
+                                    egui::RichText::new(format!("{}", 31 + i)).color(txt).size(10.0),
                                 )
                                 .fill(fill)
                                 .min_size(egui::vec2(24.0, 20.0));
@@ -734,16 +1139,16 @@ impl GameUi {
                         // Tab 1 floating slots (indices 8-15 → tab 1, slots 30-37).
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
-                            ui.label(egui::RichText::new("T1:").color(egui::Color32::from_white_alpha(140)).size(11.0));
+                            ui.label(egui::RichText::new("T1:").color(text_muted).size(11.0));
                             for i in 8..16 {
                                 let enabled = state.floating_slots[i].enabled;
-                                let (fill, text_color) = if enabled {
-                                    (egui::Color32::from_rgb(50, 100, 160), egui::Color32::WHITE)
+                                let (fill, txt) = if enabled {
+                                    (secondary_accent, egui::Color32::WHITE)
                                 } else {
-                                    (egui::Color32::from_black_alpha(100), egui::Color32::from_white_alpha(100))
+                                    (btn_inactive, text_muted)
                                 };
                                 let btn = egui::Button::new(
-                                    egui::RichText::new(format!("{}", 31 + i - 8)).color(text_color).size(10.0),
+                                    egui::RichText::new(format!("{}", 31 + i - 8)).color(txt).size(10.0),
                                 )
                                 .fill(fill)
                                 .min_size(egui::vec2(24.0, 20.0));
@@ -753,6 +1158,12 @@ impl GameUi {
                             }
                         });
 
+                        // ── Theme section ──
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        Self::render_theme_editor(ui, state);
+
                         ui.add_space(10.0);
 
                         let done_btn = egui::Button::new(
@@ -760,17 +1171,235 @@ impl GameUi {
                                 .color(egui::Color32::WHITE)
                                 .size(14.0),
                         )
-                        .fill(egui::Color32::from_rgb(60, 140, 60))
+                        .fill(accent)
                         .min_size(egui::vec2(80.0, 28.0));
 
                         if ui.add(done_btn).clicked() {
                             toggled = true;
                         }
                     });
+                    });
                 });
         }
 
         toggled
+    }
+
+    // ── Theme editor ────────────────────────────────────────────
+
+    fn render_theme_editor(ui: &mut egui::Ui, state: &mut GameUiState) {
+        let accent = state.theme.accent_color32();
+        let text = state.theme.text32();
+        let text_muted = state.theme.text_muted32();
+        let btn_inactive = state.theme.button_inactive32();
+
+        ui.label(
+            egui::RichText::new("Theme")
+                .color(text)
+                .size(13.0)
+                .strong(),
+        );
+        ui.add_space(4.0);
+
+        // ── Theme selector ──
+        let custom_themes = list_custom_themes();
+        let current_label = state.theme_selection.display_name();
+        let is_modified = match &state.theme_selection {
+            ThemeSelection::BuiltIn(preset) => state.theme != preset.theme(),
+            ThemeSelection::Custom(name) => {
+                load_custom_theme(name).map_or(true, |saved| state.theme != saved)
+            }
+        };
+        let display = if is_modified {
+            format!("{current_label} *")
+        } else {
+            current_label.clone()
+        };
+
+        egui::ComboBox::from_id_salt("theme_selector")
+            .selected_text(egui::RichText::new(&display).color(text).size(12.0))
+            .width(140.0)
+            .show_ui(ui, |ui| {
+                for preset in BuiltInTheme::ALL {
+                    let selected = matches!(&state.theme_selection, ThemeSelection::BuiltIn(p) if *p == *preset);
+                    if ui.selectable_label(selected, preset.label()).clicked() {
+                        state.theme = preset.theme();
+                        state.theme_selection = ThemeSelection::BuiltIn(*preset);
+                    }
+                }
+                for name in &custom_themes {
+                    let selected = matches!(&state.theme_selection, ThemeSelection::Custom(n) if n == name);
+                    if ui.selectable_label(selected, name).clicked() {
+                        if let Some(loaded) = load_custom_theme(name) {
+                            state.theme = loaded;
+                            state.theme_selection = ThemeSelection::Custom(name.clone());
+                        }
+                    }
+                }
+            });
+
+        ui.add_space(4.0);
+
+        // ── Action buttons ──
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+
+            let small_btn = |label: &str, fill: egui::Color32| {
+                egui::Button::new(
+                    egui::RichText::new(label).color(text).size(10.0),
+                )
+                .fill(fill)
+                .min_size(egui::vec2(0.0, 18.0))
+            };
+
+            if ui.add(small_btn("Reset", btn_inactive)).clicked() {
+                match &state.theme_selection {
+                    ThemeSelection::BuiltIn(preset) => {
+                        state.theme = preset.theme();
+                    }
+                    ThemeSelection::Custom(name) => {
+                        if let Some(saved) = load_custom_theme(name) {
+                            state.theme = saved;
+                        }
+                    }
+                }
+            }
+
+            if ui.add(small_btn("Duplicate", btn_inactive)).clicked() {
+                let base_name = state.theme_selection.display_name();
+                let mut copy_name = format!("{base_name} (copy)");
+                let existing = list_custom_themes();
+                let mut n = 2;
+                while existing.contains(&copy_name) {
+                    copy_name = format!("{base_name} (copy {n})");
+                    n += 1;
+                }
+                save_custom_theme(&copy_name, &state.theme);
+                state.theme_selection = ThemeSelection::Custom(copy_name.clone());
+                state.save_theme_name = copy_name;
+            }
+
+            if let ThemeSelection::Custom(name) = &state.theme_selection {
+                let name = name.clone();
+                if ui
+                    .add(small_btn("Delete", egui::Color32::from_rgb(160, 50, 50)))
+                    .clicked()
+                {
+                    delete_custom_theme(&name);
+                    state.theme = GameUiTheme::dark();
+                    state.theme_selection = ThemeSelection::BuiltIn(BuiltInTheme::Dark);
+                }
+            }
+        });
+
+        ui.add_space(4.0);
+
+        // ── Save As New ──
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut state.save_theme_name)
+                    .desired_width(100.0)
+                    .hint_text("Theme name")
+                    .font(egui::FontId::proportional(11.0)),
+            );
+            let name_valid = !state.save_theme_name.trim().is_empty();
+            let save_btn = egui::Button::new(
+                egui::RichText::new("Save").color(egui::Color32::WHITE).size(10.0),
+            )
+            .fill(if name_valid { accent } else { btn_inactive })
+            .min_size(egui::vec2(0.0, 18.0));
+            if ui.add_enabled(name_valid, save_btn).clicked() {
+                let name = state.save_theme_name.trim().to_owned();
+                save_custom_theme(&name, &state.theme);
+                state.theme_selection = ThemeSelection::Custom(name);
+            }
+            let _ = response;
+        });
+
+        ui.add_space(4.0);
+
+        // ── Customize section ──
+        egui::CollapsingHeader::new(
+            egui::RichText::new("Customize")
+                .color(text_muted)
+                .size(12.0),
+        )
+        .id_salt("theme_customize")
+        .show(ui, |ui| {
+            Self::render_theme_customize(ui, &mut state.theme);
+        });
+    }
+
+    fn render_theme_customize(ui: &mut egui::Ui, theme: &mut GameUiTheme) {
+        ui.spacing_mut().item_spacing.y = 3.0;
+
+        // Copy label color to avoid borrow conflict with &mut theme.
+        let lbl = GameUiTheme::rgb(theme.text_muted);
+        let hdr = GameUiTheme::rgb(theme.text_color);
+
+        macro_rules! section {
+            ($ui:expr, $title:expr, $id:expr, $body:expr) => {
+                egui::CollapsingHeader::new(
+                    egui::RichText::new($title).color(hdr).size(11.0),
+                )
+                .id_salt($id)
+                .show($ui, $body);
+            };
+        }
+
+        // ── Backgrounds ──
+        section!(ui, "Backgrounds", "theme_bg", |ui: &mut egui::Ui| {
+            edit_rgba(ui, "Bar", &mut theme.bar_background, lbl);
+            edit_rgba(ui, "Slot", &mut theme.slot_background, lbl);
+            edit_rgba(ui, "Slot border", &mut theme.slot_border, lbl);
+            edit_rgba(ui, "Panel", &mut theme.panel_background, lbl);
+            edit_rgba(ui, "Button inactive", &mut theme.button_inactive, lbl);
+            edit_rgba(ui, "Border/stroke", &mut theme.border_color, lbl);
+        });
+
+        // ── Shape ──
+        section!(ui, "Shape", "theme_rounding", |ui: &mut egui::Ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Bar radius").color(lbl).size(10.0));
+                ui.add(egui::Slider::new(&mut theme.bar_corner_radius, 0.0..=20.0).fixed_decimals(1));
+            });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Slot radius").color(lbl).size(10.0));
+                ui.add(egui::Slider::new(&mut theme.slot_corner_radius, 0.0..=20.0).fixed_decimals(1));
+            });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Border width").color(lbl).size(10.0));
+                ui.add(egui::Slider::new(&mut theme.slot_border_width, 0.0..=4.0).fixed_decimals(1));
+            });
+        });
+
+        // ── Text ──
+        section!(ui, "Text", "theme_text", |ui: &mut egui::Ui| {
+            edit_rgb(ui, "Text color", &mut theme.text_color, lbl);
+            edit_rgb(ui, "Muted text", &mut theme.text_muted, lbl);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Text scale").color(lbl).size(10.0));
+                ui.add(egui::Slider::new(&mut theme.slot_text_scale, 0.5..=2.0).fixed_decimals(2));
+            });
+        });
+
+        // ── Content Colors ──
+        section!(ui, "Content Colors", "theme_colors", |ui: &mut egui::Ui| {
+            edit_rgb(ui, "Skill", &mut theme.skill_color, lbl);
+            edit_rgb(ui, "Item", &mut theme.item_color, lbl);
+            edit_rgb(ui, "Accent", &mut theme.accent_color, lbl);
+            edit_rgb(ui, "Secondary", &mut theme.secondary_accent_color, lbl);
+            edit_rgb(ui, "Drop target", &mut theme.drop_target_color, lbl);
+        });
+
+        // ── Status Effects ──
+        section!(ui, "Status Effects", "theme_effects", |ui: &mut egui::Ui| {
+            edit_rgb(ui, "Buff", &mut theme.buff_color, lbl);
+            edit_rgb(ui, "Debuff", &mut theme.debuff_color, lbl);
+            edit_rgb(ui, "Toggle", &mut theme.toggle_color, lbl);
+            edit_rgb(ui, "Unknown", &mut theme.unknown_effect_color, lbl);
+        });
     }
 
     // ── Grid and guide lines ──────────────────────────────────
@@ -813,7 +1442,7 @@ impl GameUi {
         let mouse_pos = ctx.input(|i| i.pointer.interact_pos());
 
         for rect in panels {
-            painter.rect_stroke(*rect, 4.0, egui::Stroke::new(2.0, border_color), egui::StrokeKind::Outside);
+            painter.rect_stroke(*rect, 4.0, egui::Stroke::new(2.0, border_color), egui::StrokeKind::Inside);
 
             // Only draw measurement lines if THIS window is being dragged.
             let is_this_dragged = is_dragging && mouse_pos.map_or(false, |p| rect.expand(4.0).contains(p));
@@ -852,6 +1481,7 @@ impl GameUi {
         max_size: f32,
         layout: Option<(&mut LayoutDirection, bool)>,
         extra_controls: Option<&mut dyn FnMut(&mut egui::Ui)>,
+        theme: &GameUiTheme,
     ) {
         let area_id = egui::Id::new(window_id).with("controls");
         let gap = 4.0;
@@ -870,17 +1500,20 @@ impl GameUi {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(egui::Color32::from_black_alpha(200))
+                    .fill(theme.controls_bg())
                     .corner_radius(3.0)
                     .inner_margin(egui::Margin::symmetric(6, 3))
                     .show(ui, |ui| {
+                        let txt = theme.text32();
+                        let txt_muted = theme.text_muted32();
+                        let btn_fill = theme.button_inactive32();
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
 
                             // Label.
                             ui.label(
                                 egui::RichText::new(label)
-                                    .color(egui::Color32::from_white_alpha(220))
+                                    .color(txt)
                                     .size(11.0),
                             );
 
@@ -888,14 +1521,14 @@ impl GameUi {
 
                             // Size controls.
                             let btn = |text: &str| {
-                                egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE).size(12.0))
-                                    .fill(egui::Color32::from_black_alpha(100))
+                                egui::Button::new(egui::RichText::new(text).color(txt).size(12.0))
+                                    .fill(btn_fill)
                                     .min_size(egui::vec2(18.0, 14.0))
                             };
                             if ui.add(btn("\u{2212}")).clicked() {
                                 *size = (*size - 4.0).max(min_size);
                             }
-                            ui.label(egui::RichText::new(format!("{}px", *size as u32)).color(egui::Color32::from_white_alpha(180)).size(10.0));
+                            ui.label(egui::RichText::new(format!("{}px", *size as u32)).color(txt_muted).size(10.0));
                             if ui.add(btn("+")).clicked() {
                                 *size = (*size + 4.0).min(max_size);
                             }
@@ -903,15 +1536,15 @@ impl GameUi {
                             // Orientation toggle (optional), growth toggle (if requested).
                             if let Some((layout, show_growth)) = layout {
                                 ui.separator();
-                                let orient_btn = egui::Button::new(egui::RichText::new(layout.orientation_label()).color(egui::Color32::WHITE).size(11.0))
-                                    .fill(egui::Color32::from_black_alpha(100))
+                                let orient_btn = egui::Button::new(egui::RichText::new(layout.orientation_label()).color(txt).size(11.0))
+                                    .fill(btn_fill)
                                     .min_size(egui::vec2(58.0, 14.0));
                                 if ui.add(orient_btn).clicked() {
                                     *layout = layout.toggle_orientation();
                                 }
                                 if show_growth {
-                                    let growth_btn = egui::Button::new(egui::RichText::new(layout.growth_label()).color(egui::Color32::WHITE).size(11.0))
-                                        .fill(egui::Color32::from_black_alpha(100))
+                                    let growth_btn = egui::Button::new(egui::RichText::new(layout.growth_label()).color(txt).size(11.0))
+                                        .fill(btn_fill)
                                         .min_size(egui::vec2(52.0, 14.0));
                                     if ui.add(growth_btn).clicked() {
                                         *layout = layout.toggle_growth();
@@ -1022,10 +1655,10 @@ impl GameUi {
                     if let Some((info, remaining_secs, duration_secs)) = effects.get(idx) {
                         // Real effect.
                         let color = match info.category {
-                            StateIconCategory::Buff => egui::Color32::from_rgb(60, 180, 80),
-                            StateIconCategory::Debuff => egui::Color32::from_rgb(200, 60, 60),
-                            StateIconCategory::Toggle => egui::Color32::from_rgb(60, 120, 200),
-                            StateIconCategory::Unknown => egui::Color32::from_rgb(150, 150, 150),
+                            StateIconCategory::Buff => state.theme.buff_color32(),
+                            StateIconCategory::Debuff => state.theme.debuff_color32(),
+                            StateIconCategory::Toggle => state.theme.toggle_color32(),
+                            StateIconCategory::Unknown => state.theme.unknown_effect_color32(),
                         };
                         ui.painter().rect_filled(rect, 3.0, color);
                         let initial = info.name.chars().next().unwrap_or('?').to_string();
@@ -1065,9 +1698,9 @@ impl GameUi {
                     } else {
                         // Preview placeholder in edit mode — cycle through category colors.
                         let preview_colors = [
-                            egui::Color32::from_rgb(60, 180, 80),   // buff green
-                            egui::Color32::from_rgb(200, 60, 60),   // debuff red
-                            egui::Color32::from_rgb(60, 120, 200),  // toggle blue
+                            state.theme.buff_color32(),
+                            state.theme.debuff_color32(),
+                            state.theme.toggle_color32(),
                             egui::Color32::from_rgb(180, 140, 60),  // yellow
                             egui::Color32::from_rgb(140, 60, 180),  // purple
                         ];
@@ -1075,7 +1708,7 @@ impl GameUi {
                         let dimmed = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 140);
                         ui.painter().rect_filled(rect, 3.0, dimmed);
                         let label = format!("{}", idx + 1);
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(icon_px * 0.45), egui::Color32::from_white_alpha(140));
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(icon_px * 0.45), state.theme.text_muted32());
                     }
                 }
             });
@@ -1084,29 +1717,32 @@ impl GameUi {
             let rect = inner.response.rect;
             state.status_effects_pos = Some([rect.min.x, rect.min.y]);
             if edit_mode {
+                let txt = state.theme.text32();
+                let txt_m = state.theme.text_muted32();
+                let bf = state.theme.button_inactive32();
                 let mut extra = |ui: &mut egui::Ui| {
                     let btn = |text: &str| {
-                        egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE).size(12.0))
-                            .fill(egui::Color32::from_black_alpha(100))
+                        egui::Button::new(egui::RichText::new(text).color(txt).size(12.0))
+                            .fill(bf)
                             .min_size(egui::vec2(18.0, 14.0))
                     };
 
                     ui.separator();
-                    ui.label(egui::RichText::new("Per line:").color(egui::Color32::from_white_alpha(160)).size(10.0));
+                    ui.label(egui::RichText::new("Per line:").color(txt_m).size(10.0));
                     if ui.add(btn("\u{2212}")).clicked() {
                         state.status_effects_per_line = state.status_effects_per_line.saturating_sub(1).max(1);
                     }
-                    ui.label(egui::RichText::new(format!("{}", state.status_effects_per_line)).color(egui::Color32::WHITE).size(11.0));
+                    ui.label(egui::RichText::new(format!("{}", state.status_effects_per_line)).color(txt).size(11.0));
                     if ui.add(btn("+")).clicked() {
                         state.status_effects_per_line = (state.status_effects_per_line + 1).min(30);
                     }
 
                     ui.separator();
-                    ui.label(egui::RichText::new("Preview:").color(egui::Color32::from_white_alpha(160)).size(10.0));
+                    ui.label(egui::RichText::new("Preview:").color(txt_m).size(10.0));
                     if ui.add(btn("\u{2212}")).clicked() {
                         state.status_effects_preview_count = state.status_effects_preview_count.saturating_sub(1).max(1);
                     }
-                    ui.label(egui::RichText::new(format!("{}", state.status_effects_preview_count)).color(egui::Color32::WHITE).size(11.0));
+                    ui.label(egui::RichText::new(format!("{}", state.status_effects_preview_count)).color(txt).size(11.0));
                     if ui.add(btn("+")).clicked() {
                         state.status_effects_preview_count = (state.status_effects_preview_count + 1).min(100);
                     }
@@ -1116,6 +1752,7 @@ impl GameUi {
                     &mut state.status_effects_size, 12.0, 64.0,
                     Some((&mut state.status_effects_layout, true)),
                     Some(&mut extra),
+                    &state.theme,
                 );
             }
             return Some(rect);
@@ -1174,9 +1811,10 @@ impl GameUi {
         let layout = bar_state.layout;
         let (tab, first_slot) = Self::bar_mapping(bar_index);
 
+        let theme = &state.theme;
         let frame = egui::Frame::NONE
-            .fill(egui::Color32::from_black_alpha(210))
-            .corner_radius(4.0)
+            .fill(theme.bar_bg())
+            .corner_radius(theme.bar_corner_radius)
             .inner_margin(egui::Margin::same(4));
 
         let total_width = SLOTS_PER_ROW as f32 * slot_size + (SLOTS_PER_ROW - 1) as f32 * 4.0 + 8.0;
@@ -1261,39 +1899,40 @@ impl GameUi {
                         // Dim the source slot while dragging.
                         let alpha_mul = if is_drag_source { 0.4 } else { 1.0 };
 
-                        let bg_alpha = ((200u16 + (hover_t * 40.0) as u16 + (click_t * 80.0) as u16).min(255) as f32 * alpha_mul) as u8;
-                        ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_black_alpha(bg_alpha));
+                        ui.painter().rect_filled(draw_rect, theme.slot_corner_radius, theme.slot_bg_animated(hover_t, click_t, alpha_mul));
 
                         // Highlight valid drop targets while dragging.
                         let is_drop_target = dragging_from.is_some_and(|d| d != (tab, absolute_slot)) && response.hovered();
-                        let border_alpha = if is_drop_target {
-                            220u8
-                        } else {
-                            ((60u16 + (hover_t * 80.0) as u16 + (click_t * 100.0) as u16).min(255) as f32 * alpha_mul) as u8
-                        };
                         let border_color = if is_drop_target {
-                            egui::Color32::from_rgb(100, 200, 100)
+                            theme.drop_target_color32()
                         } else {
-                            egui::Color32::from_white_alpha(border_alpha)
+                            theme.slot_border_animated(hover_t, click_t, alpha_mul)
                         };
-                        ui.painter().rect_stroke(draw_rect, 3.0, egui::Stroke::new(if is_drop_target { 2.0 } else { 1.0 + hover_t * 0.5 }, border_color), egui::StrokeKind::Outside);
+                        let border_width = if is_drop_target { theme.slot_border_width + 1.0 } else { theme.slot_border_width + hover_t };
+                        ui.painter().rect_stroke(draw_rect, theme.slot_corner_radius, egui::Stroke::new(border_width, border_color), egui::StrokeKind::Inside);
 
                         if click_t > 0.01 {
-                            ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_white_alpha((click_t * 60.0) as u8));
+                            ui.painter().rect_filled(draw_rect, theme.slot_corner_radius, theme.click_flash(click_t));
                         }
 
                         let content_alpha = if is_drag_source { 80 } else { 255 };
+                        let text_scale = theme.slot_text_scale;
                         match slot {
                             Some(HotbarSlotContent::Skill { skill, selected_level }) => {
                                 let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
-                                let color = egui::Color32::from_rgba_premultiplied(100, 180, 255, content_alpha);
-                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), color);
-                                ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", selected_level.0), egui::FontId::proportional(slot_size * 0.28), egui::Color32::from_white_alpha((180.0 * alpha_mul) as u8));
+                                let sc = theme.skill_color;
+                                let color = egui::Color32::from_rgba_premultiplied(sc[0], sc[1], sc[2], content_alpha);
+                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44 * text_scale), color);
+                                ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", selected_level.0), egui::FontId::proportional(slot_size * 0.28 * text_scale), {
+                                    let [r, g, b] = theme.text_color;
+                                    egui::Color32::from_rgba_unmultiplied(r, g, b, (180.0 * alpha_mul) as u8)
+                                });
                             }
                             Some(HotbarSlotContent::Item { name, .. }) => {
                                 let initial = name.chars().next().unwrap_or('?').to_string();
-                                let color = egui::Color32::from_rgba_premultiplied(200, 180, 100, content_alpha);
-                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), color);
+                                let ic = theme.item_color;
+                                let color = egui::Color32::from_rgba_premultiplied(ic[0], ic[1], ic[2], content_alpha);
+                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44 * text_scale), color);
                             }
                             None => {}
                         }
@@ -1305,7 +1944,7 @@ impl GameUi {
                             .map(|s| s.as_str())
                             .unwrap_or("");
                         if !key_label.is_empty() {
-                            ui.painter().text(egui::pos2(draw_rect.min.x + 2.0, draw_rect.min.y + 1.0), egui::Align2::LEFT_TOP, key_label, egui::FontId::proportional(slot_size * 0.25), egui::Color32::from_white_alpha(120));
+                            ui.painter().text(egui::pos2(draw_rect.min.x + 2.0, draw_rect.min.y + 1.0), egui::Align2::LEFT_TOP, key_label, egui::FontId::proportional(slot_size * 0.25), theme.text_muted32());
                         }
 
                         // Tooltip.
@@ -1346,6 +1985,7 @@ impl GameUi {
                     &mut bar.size, 20.0, 80.0,
                     Some((&mut bar.layout, false)),
                     None,
+                    &state.theme,
                 );
             }
             return Some(rect);
@@ -1371,10 +2011,11 @@ impl GameUi {
     ) -> Option<egui::Rect> {
         let (tab, absolute_slot) = floating_slot_mapping(floating_index);
         let slot_size = state.floating_slots[floating_index].size;
+        let theme = &state.theme;
 
         let frame = egui::Frame::NONE
-            .fill(egui::Color32::from_black_alpha(210))
-            .corner_radius(4.0)
+            .fill(theme.bar_bg())
+            .corner_radius(theme.bar_corner_radius)
             .inner_margin(egui::Margin::same(4));
 
         let screen = ctx.screen_rect();
@@ -1451,39 +2092,39 @@ impl GameUi {
                 // Dim the source slot while dragging.
                 let alpha_mul = if is_drag_source { 0.4 } else { 1.0 };
 
-                let bg_alpha = ((200u16 + (hover_t * 40.0) as u16 + (click_t * 80.0) as u16).min(255) as f32 * alpha_mul) as u8;
-                ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_black_alpha(bg_alpha));
+                ui.painter().rect_filled(draw_rect, theme.slot_corner_radius, theme.slot_bg_animated(hover_t, click_t, alpha_mul));
 
                 // Highlight valid drop targets while dragging.
                 let is_drop_target = dragging_from.is_some_and(|d| d != (tab, absolute_slot)) && response.hovered();
-                let border_alpha = if is_drop_target {
-                    220u8
-                } else {
-                    ((60u16 + (hover_t * 80.0) as u16 + (click_t * 100.0) as u16).min(255) as f32 * alpha_mul) as u8
-                };
                 let border_color = if is_drop_target {
-                    egui::Color32::from_rgb(100, 200, 100)
+                    theme.drop_target_color32()
                 } else {
-                    egui::Color32::from_white_alpha(border_alpha)
+                    theme.slot_border_animated(hover_t, click_t, alpha_mul)
                 };
-                ui.painter().rect_stroke(draw_rect, 3.0, egui::Stroke::new(if is_drop_target { 2.0 } else { 1.0 + hover_t * 0.5 }, border_color), egui::StrokeKind::Outside);
+                ui.painter().rect_stroke(draw_rect, theme.slot_corner_radius, egui::Stroke::new(if is_drop_target { 2.0 } else { 1.0 + hover_t * 0.5 }, border_color), egui::StrokeKind::Outside);
 
                 if click_t > 0.01 {
-                    ui.painter().rect_filled(draw_rect, 3.0, egui::Color32::from_white_alpha((click_t * 60.0) as u8));
+                    ui.painter().rect_filled(draw_rect, theme.slot_corner_radius, egui::Color32::from_white_alpha((click_t * 60.0) as u8));
                 }
 
                 let content_alpha = if is_drag_source { 80 } else { 255 };
+                let text_scale = theme.slot_text_scale;
                 match slot {
                     Some(HotbarSlotContent::Skill { skill, selected_level }) => {
                         let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
-                        let color = egui::Color32::from_rgba_premultiplied(100, 180, 255, content_alpha);
-                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), color);
-                        ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", selected_level.0), egui::FontId::proportional(slot_size * 0.28), egui::Color32::from_white_alpha((180.0 * alpha_mul) as u8));
+                        let sc = theme.skill_color;
+                        let color = egui::Color32::from_rgba_premultiplied(sc[0], sc[1], sc[2], content_alpha);
+                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44 * text_scale), color);
+                        ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", selected_level.0), egui::FontId::proportional(slot_size * 0.28 * text_scale), {
+                                    let [r, g, b] = theme.text_color;
+                                    egui::Color32::from_rgba_unmultiplied(r, g, b, (180.0 * alpha_mul) as u8)
+                                });
                     }
                     Some(HotbarSlotContent::Item { name, .. }) => {
                         let initial = name.chars().next().unwrap_or('?').to_string();
-                        let color = egui::Color32::from_rgba_premultiplied(200, 180, 100, content_alpha);
-                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44), color);
+                        let ic = theme.item_color;
+                        let color = egui::Color32::from_rgba_premultiplied(ic[0], ic[1], ic[2], content_alpha);
+                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44 * text_scale), color);
                     }
                     None => {}
                 }
@@ -1519,6 +2160,7 @@ impl GameUi {
                     &mut state.floating_slots[floating_index].size, 20.0, 80.0,
                     None,
                     None,
+                    &state.theme,
                 );
             }
             return Some(rect);
@@ -1545,8 +2187,7 @@ impl GameUi {
             .unwrap_or("None");
         ui.label(
             egui::RichText::new(format!("Slot {} — Key: {}", slot_index + 1, current_key))
-                .size(12.0)
-                .color(egui::Color32::from_white_alpha(160)),
+                .size(12.0),
         );
         ui.separator();
 
@@ -1596,8 +2237,7 @@ impl GameUi {
             ui.label(
                 egui::RichText::new("Drag a skill or item here")
                     .size(11.0)
-                    .italics()
-                    .color(egui::Color32::from_white_alpha(100)),
+                    .italics(),
             );
         }
     }
@@ -1609,6 +2249,7 @@ impl GameUi {
         (tab, slot): (u16, u16),
         capturing_key_for_slot: &mut Option<(u16, u16)>,
         actions: &mut Vec<GameUiAction>,
+        theme: &GameUiTheme,
     ) {
         let captured = ctx.input(|i| {
             for event in &i.events {
@@ -1650,15 +2291,15 @@ impl GameUi {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(egui::Color32::from_black_alpha(230))
+                    .fill(theme.panel_bg())
                     .corner_radius(8.0)
                     .inner_margin(egui::Margin::same(20))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(60)))
+                    .stroke(egui::Stroke::new(1.0, theme.border32()))
                     .show(ui, |ui| {
                         ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new(format!("Rebind Slot {}", slot + 1)).color(egui::Color32::WHITE).size(16.0).strong());
+                            ui.label(egui::RichText::new(format!("Rebind Slot {}", slot + 1)).color(theme.text32()).size(16.0).strong());
                             ui.add_space(8.0);
-                            ui.label(egui::RichText::new("Press any key (Escape to cancel)").color(egui::Color32::from_white_alpha(180)).size(13.0));
+                            ui.label(egui::RichText::new("Press any key (Escape to cancel)").color(theme.text_muted32()).size(13.0));
                         });
                     });
             });
