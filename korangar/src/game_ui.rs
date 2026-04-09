@@ -575,6 +575,9 @@ struct GameUiState {
     /// Name typed into the "Save As" field (transient, not important if lost).
     #[serde(default)]
     save_theme_name: String,
+    /// Whether the skills window is open.
+    #[serde(default)]
+    show_skills_window: bool,
 }
 
 fn default_effect_size() -> f32 {
@@ -619,8 +622,47 @@ impl Default for GameUiState {
             theme_selection: ThemeSelection::default(),
             theme: GameUiTheme::default(),
             save_theme_name: String::new(),
+            show_skills_window: false,
         }
     }
+}
+
+/// Full skill tree snapshot organized by class tabs for the egui skills window.
+pub(crate) struct SkillTreeSnapshot {
+    pub tabs: Vec<SkillTabSnapshot>,
+    pub available_skill_points: u32,
+}
+
+pub(crate) struct SkillTabSnapshot {
+    pub name: String,
+    pub skills: Vec<SkillNodeSnapshot>,
+}
+
+pub(crate) struct SkillNodeSnapshot {
+    pub skill_id: u32,
+    pub skill_name: String,
+    /// Position in the 7-column grid (row * 7 + col).
+    pub grid_position: usize,
+    /// Current learned level (0 = not learned).
+    pub learned_level: u16,
+    pub max_level: u16,
+    pub spell_point_cost: u16,
+    pub upgradable: bool,
+    /// Whether the skill supports level selection when used.
+    pub can_select_level: bool,
+    /// (required_skill_id, required_level) pairs.
+    pub required_skills: Vec<(u32, u16)>,
+    /// The first sprite texture for the icon (if loaded).
+    pub sprite_texture: Option<std::sync::Arc<crate::graphics::Texture>>,
+}
+
+/// Where a drag originated from.
+#[derive(Clone)]
+enum DragSource {
+    /// Dragging from a hotbar slot.
+    HotbarSlot { tab: u16, slot: u16 },
+    /// Dragging a skill from the skills window.
+    SkillWindow { skill_id: u32, skill_level: u16, skill_name: String },
 }
 
 /// Actions produced by the game UI that the main loop should handle.
@@ -647,6 +689,15 @@ pub(crate) enum GameUiAction {
         ctrl: bool,
         shift: bool,
     },
+    /// Commit pending skill point allocations to the server.
+    LevelUpSkills { skill_ids: Vec<u32> },
+    /// Assign a skill from the skills window to a hotbar slot.
+    AssignSkillToSlot {
+        skill_id: u32,
+        skill_level: u16,
+        target_tab: u16,
+        target_slot: u16,
+    },
 }
 
 /// Non-debug game UI overlay backed by its own egui context.
@@ -659,8 +710,12 @@ pub(crate) struct GameUi {
     edit_mode: bool,
     /// When set, a modal captures the next key press to rebind this slot (tab, absolute_slot).
     capturing_key_for_slot: Option<(u16, u16)>,
-    /// Slot currently being dragged: `(tab, absolute_slot)`.
-    dragging_from: Option<(u16, u16)>,
+    /// What is currently being dragged (hotbar slot or skill from skills window).
+    dragging_from: Option<DragSource>,
+    /// Maps skill_id → egui TextureId for registered sprite textures.
+    skill_texture_cache: hashbrown::HashMap<u32, egui::TextureId>,
+    /// Pending skill point allocations (skill IDs, may repeat). Cleared on confirm/reset.
+    pending_skill_points: Vec<u32>,
     /// Draw data produced by [`Self::update`], consumed by [`Self::draw`].
     pending_output: Option<egui::FullOutput>,
 }
@@ -702,6 +757,8 @@ impl GameUi {
             edit_mode: false,
             capturing_key_for_slot: None,
             dragging_from: None,
+            skill_texture_cache: hashbrown::HashMap::new(),
+            pending_skill_points: Vec::new(),
             pending_output: None,
         }
     }
@@ -737,6 +794,8 @@ impl GameUi {
         extended_tab1: &[Option<HotbarSlotContent>],
         library: &Library,
         hotbar_key_labels: &[String],
+        skill_tree: &SkillTreeSnapshot,
+        device: &wgpu::Device,
     ) -> Vec<GameUiAction> {
         let raw_input = self.egui_winit_state.take_egui_input(window);
 
@@ -745,7 +804,7 @@ impl GameUi {
         let edit_mode = self.edit_mode;
         let mut toggle_edit = false;
         let mut capturing_key_for_slot = self.capturing_key_for_slot;
-        let mut dragging_from = self.dragging_from;
+        let mut dragging_from = self.dragging_from.clone();
 
         let mut full_output = self.egui_ctx.run(raw_input, |ctx| {
             ctx.style_mut(|style| style.interaction.tooltip_delay = 0.05);
@@ -801,39 +860,68 @@ impl GameUi {
                 }
             }
 
-            // If a drag ended this frame without landing on a slot, clear the
-            // source slot (user dragged the icon "away").
-            if let Some((from_tab, from_slot)) = dragging_from {
+            // If a drag ended this frame without landing on a slot, handle cleanup.
+            if let Some(ref source) = dragging_from {
                 if ctx.input(|i| i.pointer.any_released()) {
-                    actions.push(GameUiAction::ClearHotbarSlot { tab: from_tab, slot: from_slot });
+                    // Only clear the hotbar slot when dragging away from a hotbar slot.
+                    if let DragSource::HotbarSlot { tab, slot } = source {
+                        actions.push(GameUiAction::ClearHotbarSlot { tab: *tab, slot: *slot });
+                    }
                     dragging_from = None;
                 }
             }
 
             // Render a ghost icon at the cursor while dragging.
-            if let Some((drag_tab, drag_slot)) = dragging_from {
-                let slot_content = Self::get_slot_content(drag_tab, drag_slot, hotbar, extended_tab0, extended_tab1);
-                if let Some(content) = slot_content {
-                    if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
-                        let painter = ctx.layer_painter(egui::LayerId::new(
-                            egui::Order::Tooltip,
-                            egui::Id::new("drag_ghost"),
-                        ));
-                        let ghost_size = 28.0;
-                        let ghost_rect = egui::Rect::from_center_size(pos, egui::vec2(ghost_size, ghost_size));
-                        painter.rect_filled(ghost_rect, 4.0, egui::Color32::from_black_alpha(180));
-                        painter.rect_stroke(ghost_rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
-                        let (label, color) = match content {
-                            HotbarSlotContent::Skill { skill, .. } => {
-                                (skill.skill_name.chars().next().unwrap_or('?').to_string(), saved_state.theme.skill_color32())
+            if let Some(ref source) = dragging_from {
+                if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                    let painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::new("drag_ghost"),
+                    ));
+                    let ghost_size = 28.0;
+                    let ghost_rect = egui::Rect::from_center_size(pos, egui::vec2(ghost_size, ghost_size));
+                    painter.rect_filled(ghost_rect, 4.0, egui::Color32::from_black_alpha(180));
+                    painter.rect_stroke(ghost_rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
+                    let (label, color) = match source {
+                        DragSource::HotbarSlot { tab, slot } => {
+                            let slot_content = Self::get_slot_content(*tab, *slot, hotbar, extended_tab0, extended_tab1);
+                            match slot_content {
+                                Some(HotbarSlotContent::Skill { skill, .. }) => {
+                                    (skill.skill_name.chars().next().unwrap_or('?').to_string(), saved_state.theme.skill_color32())
+                                }
+                                Some(HotbarSlotContent::Item { name, .. }) => {
+                                    (name.chars().next().unwrap_or('?').to_string(), saved_state.theme.item_color32())
+                                }
+                                None => ("?".to_string(), egui::Color32::GRAY),
                             }
-                            HotbarSlotContent::Item { name, .. } => {
-                                (name.chars().next().unwrap_or('?').to_string(), saved_state.theme.item_color32())
-                            }
-                        };
-                        painter.text(ghost_rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(ghost_size * 0.5), color);
+                        }
+                        DragSource::SkillWindow { skill_name, .. } => {
+                            (skill_name.chars().next().unwrap_or('?').to_string(), saved_state.theme.skill_color32())
+                        }
+                    };
+                    painter.text(ghost_rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(ghost_size * 0.5), color);
+                }
+            }
+
+            // Register any new skill sprite textures with egui.
+            for tab in &skill_tree.tabs {
+                for skill in &tab.skills {
+                    if let Some(ref texture) = skill.sprite_texture {
+                        if !self.skill_texture_cache.contains_key(&skill.skill_id) {
+                            let egui_tex = self.egui_renderer.register_native_texture(
+                                device,
+                                texture.get_texture_view(),
+                                wgpu::FilterMode::Linear,
+                            );
+                            self.skill_texture_cache.insert(skill.skill_id, egui_tex);
+                        }
                     }
                 }
+            }
+
+            // Render the skills window.
+            if !edit_mode {
+                Self::render_skills_window(ctx, skill_tree, &saved_state.theme, &mut dragging_from, &mut saved_state.show_skills_window, &mut actions, &self.skill_texture_cache, &mut self.pending_skill_points);
             }
 
             toggle_edit = Self::render_edit_panel(ctx, edit_mode, &mut saved_state);
@@ -1402,6 +1490,448 @@ impl GameUi {
         });
     }
 
+    // ── Skills window ────────────────────────────────────────
+
+    const SKILL_TREE_COLUMNS: usize = 7;
+
+    /// Recursively collect all skill IDs needed to bring `skill_id` to `target_level`,
+    /// respecting dependencies. Appends to `out`. Returns remaining points.
+    fn collect_points_for_skill(
+        skill_id: u32,
+        target_level: u16,
+        all_skills: &hashbrown::HashMap<u32, &SkillNodeSnapshot>,
+        effective_levels: &hashbrown::HashMap<u32, u16>,
+        out: &mut Vec<u32>,
+        mut remaining: u32,
+    ) -> u32 {
+        let current = effective_levels.get(&skill_id).copied().unwrap_or(0)
+            + out.iter().filter(|&&id| id == skill_id).count() as u16;
+        if current >= target_level || remaining == 0 {
+            return remaining;
+        }
+        // First, satisfy requirements.
+        if let Some(skill) = all_skills.get(&skill_id) {
+            for &(req_id, req_lvl) in &skill.required_skills {
+                remaining = Self::collect_points_for_skill(req_id, req_lvl, all_skills, effective_levels, out, remaining);
+                if remaining == 0 {
+                    return 0;
+                }
+            }
+        }
+        // Then add points for this skill.
+        let needed = (target_level - current) as u32;
+        let can_add = needed.min(remaining);
+        for _ in 0..can_add {
+            out.push(skill_id);
+        }
+        remaining - can_add
+    }
+
+    /// Recursively collect ALL ancestor skill IDs (full dependency tree).
+    fn collect_all_requirements(
+        skill_id: u32,
+        all_skills: &hashbrown::HashMap<u32, &SkillNodeSnapshot>,
+        out: &mut hashbrown::HashMap<u32, u16>, // skill_id → required_level
+    ) {
+        if let Some(skill) = all_skills.get(&skill_id) {
+            for &(req_id, req_lvl) in &skill.required_skills {
+                // Only insert the highest required level.
+                let entry = out.entry(req_id).or_insert(0);
+                if req_lvl > *entry {
+                    *entry = req_lvl;
+                }
+                Self::collect_all_requirements(req_id, all_skills, out);
+            }
+        }
+    }
+
+    fn render_skills_window(
+        ctx: &egui::Context,
+        skill_tree: &SkillTreeSnapshot,
+        theme: &GameUiTheme,
+        dragging_from: &mut Option<DragSource>,
+        show: &mut bool,
+        actions: &mut Vec<GameUiAction>,
+        texture_cache: &hashbrown::HashMap<u32, egui::TextureId>,
+        pending_points: &mut Vec<u32>,
+    ) {
+        // Toggle button.
+        egui::Area::new(egui::Id::new("skills_toggle"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-8.0, -32.0))
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| {
+                let btn = egui::Button::new(
+                    egui::RichText::new("Skills").color(theme.text32()).size(11.0),
+                )
+                .fill(theme.controls_bg());
+                if ui.add(btn).clicked() {
+                    *show = !*show;
+                }
+            });
+
+        if !*show {
+            return;
+        }
+
+        // Build global lookups.
+        let all_skills: hashbrown::HashMap<u32, &SkillNodeSnapshot> = skill_tree.tabs.iter()
+            .flat_map(|tab| tab.skills.iter())
+            .map(|s| (s.skill_id, s))
+            .collect();
+
+        // Compute effective levels (learned + pending).
+        let mut effective_levels: hashbrown::HashMap<u32, u16> = hashbrown::HashMap::new();
+        for tab in &skill_tree.tabs {
+            for skill in &tab.skills {
+                effective_levels.insert(skill.skill_id, skill.learned_level);
+            }
+        }
+        for &sid in pending_points.iter() {
+            *effective_levels.entry(sid).or_insert(0) += 1;
+        }
+
+        let points_spent = pending_points.len() as u32;
+        let points_available = skill_tree.available_skill_points.saturating_sub(points_spent);
+        let has_pending = !pending_points.is_empty();
+
+        // Hovered skill from previous frame.
+        let hover_mem_id = egui::Id::new("skills_hovered_id");
+        let prev_hovered: Option<u32> = ctx.data(|d| d.get_temp(hover_mem_id)).flatten();
+
+        // Build full recursive highlight set. Only include requirements with MISSING levels.
+        let mut highlighted: hashbrown::HashMap<u32, Option<u16>> = hashbrown::HashMap::new();
+        if let Some(hid) = prev_hovered {
+            highlighted.insert(hid, None);
+            // Collect full recursive requirement tree.
+            let mut all_reqs: hashbrown::HashMap<u32, u16> = hashbrown::HashMap::new();
+            Self::collect_all_requirements(hid, &all_skills, &mut all_reqs);
+            for (req_id, req_lvl) in all_reqs {
+                let eff = effective_levels.get(&req_id).copied().unwrap_or(0);
+                if eff < req_lvl {
+                    // Missing levels — highlight with required level.
+                    highlighted.insert(req_id, Some(req_lvl));
+                }
+            }
+            // Only show the requirement tree (ancestors), not forward dependents.
+        }
+
+        let highlighted_tab_indices: hashbrown::HashSet<usize> = skill_tree.tabs.iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.skills.iter().any(|s| highlighted.contains_key(&s.skill_id)))
+            .map(|(i, _)| i)
+            .collect();
+
+        // Fixed width to fit the 7-column grid; vertically resizable.
+        let grid_width = Self::SKILL_TREE_COLUMNS as f32 * (44.0 + 10.0) - 10.0;
+        let window_width = grid_width + 40.0; // inner margin + scrollbar + padding
+        let screen_height = ctx.screen_rect().height();
+        let default_height = (screen_height - 40.0).max(200.0); // fill screen minus a small margin
+        egui::Window::new("Skills")
+            .resizable([false, true])
+            .collapsible(false)
+            .default_size(egui::vec2(window_width, default_height))
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme.panel_bg())
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::same(10))
+                    .stroke(egui::Stroke::new(1.0, theme.border32())),
+            )
+            .show(ctx, |ui| {
+                if skill_tree.tabs.is_empty() {
+                    ui.label(egui::RichText::new("No skill data available.").color(theme.text_muted32()).size(12.0).italics());
+                    return;
+                }
+
+                // ── Skill points header ──
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("Skill Points: {}", points_available)).color(theme.text32()).size(13.0));
+                    if has_pending {
+                        ui.label(egui::RichText::new(format!("({} pending)", points_spent)).color(theme.accent_color32()).size(12.0));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if has_pending {
+                            if ui.button("Reset").clicked() {
+                                pending_points.clear();
+                            }
+                            if ui.button("Confirm").clicked() {
+                                actions.push(GameUiAction::LevelUpSkills { skill_ids: pending_points.clone() });
+                                pending_points.clear();
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+
+                // ── Tabs ──
+                let _ = egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut hovered_skill_id: Option<u32> = None;
+
+                    for (tab_idx, tab) in skill_tree.tabs.iter().enumerate() {
+                        let tab_has_active_highlight = highlighted_tab_indices.contains(&tab_idx) && prev_hovered.is_some();
+                        let header_color = if tab_has_active_highlight { theme.accent_color32() } else { theme.text32() };
+
+                        let header_text = if tab_has_active_highlight {
+                            let count = tab.skills.iter().filter(|s| highlighted.contains_key(&s.skill_id)).count();
+                            if count > 0 { format!("{} ({})", tab.name, count) } else { tab.name.clone() }
+                        } else {
+                            tab.name.clone()
+                        };
+
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new(&header_text).color(header_color).size(16.0).strong(),
+                        )
+                        .id_salt(egui::Id::new("skill_tab").with(tab_idx))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            Self::render_skill_tab(
+                                ui, ctx, tab, theme, dragging_from,
+                                texture_cache, &mut hovered_skill_id,
+                                &highlighted, &effective_levels, &all_skills,
+                                pending_points, points_available,
+                            );
+                        });
+                    }
+
+                    ctx.data_mut(|d| d.insert_temp(hover_mem_id, hovered_skill_id));
+                });
+            });
+    }
+
+    fn render_skill_tab(
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        tab: &SkillTabSnapshot,
+        theme: &GameUiTheme,
+        dragging_from: &mut Option<DragSource>,
+        texture_cache: &hashbrown::HashMap<u32, egui::TextureId>,
+        hovered_skill_id: &mut Option<u32>,
+        highlighted: &hashbrown::HashMap<u32, Option<u16>>,
+        effective_levels: &hashbrown::HashMap<u32, u16>,
+        all_skills: &hashbrown::HashMap<u32, &SkillNodeSnapshot>,
+        pending_points: &mut Vec<u32>,
+        points_available: u32,
+    ) {
+        if tab.skills.is_empty() {
+            ui.label(egui::RichText::new("No skills in this tree.").color(theme.text_muted32()).size(11.0).italics());
+            return;
+        }
+
+        let cell_size = 44.0;
+        let label_height = 14.0;
+        let cell_spacing_x = 10.0;
+        let cell_spacing_y = 10.0 + label_height;
+        let cell_step_x = cell_size + cell_spacing_x;
+        let cell_step_y = cell_size + cell_spacing_y;
+        let cols = Self::SKILL_TREE_COLUMNS;
+
+        let max_pos = tab.skills.iter().map(|s| s.grid_position).max().unwrap_or(0);
+        let row_count = max_pos / cols + 1;
+
+        let grid_width = cols as f32 * cell_step_x - cell_spacing_x;
+        let grid_height = row_count as f32 * cell_step_y - cell_spacing_y + label_height;
+
+        let (grid_rect, _) = ui.allocate_exact_size(egui::vec2(grid_width, grid_height), egui::Sense::hover());
+        let painter = ui.painter();
+        let accent = theme.accent_color32();
+        let has_highlight = !highlighted.is_empty();
+
+        for skill in &tab.skills {
+            let col = skill.grid_position % cols;
+            let row = skill.grid_position / cols;
+            let cell_min = egui::pos2(
+                grid_rect.min.x + col as f32 * cell_step_x,
+                grid_rect.min.y + row as f32 * cell_step_y,
+            );
+            let rect = egui::Rect::from_min_size(cell_min, egui::vec2(cell_size, cell_size));
+
+            let eff_level = effective_levels.get(&skill.skill_id).copied().unwrap_or(0);
+            let is_learned = eff_level > 0;
+            let has_pending_for_this = pending_points.iter().any(|&id| id == skill.skill_id);
+            let can_level_up = eff_level < skill.max_level && points_available > 0;
+
+            // All skills are interactive (click to spend, or drag if learned).
+            let response = ui.interact(rect, egui::Id::new("skill_cell").with(skill.skill_id), egui::Sense::click_and_drag());
+
+            // Drag (only for learned skills).
+            if is_learned && response.drag_started() {
+                *dragging_from = Some(DragSource::SkillWindow {
+                    skill_id: skill.skill_id,
+                    skill_level: eff_level,
+                    skill_name: skill.skill_name.clone(),
+                });
+            }
+
+            // Click to spend points.
+            if response.clicked() && can_level_up {
+                let target = eff_level + 1;
+                let mut new_points = Vec::new();
+                Self::collect_points_for_skill(
+                    skill.skill_id, target, all_skills, effective_levels,
+                    &mut new_points, points_available,
+                );
+                pending_points.extend(new_points);
+            }
+
+            if response.hovered() {
+                *hovered_skill_id = Some(skill.skill_id);
+            }
+
+            let hover_id = response.id.with("hover");
+            let is_hovered = response.hovered();
+            let hover_t = ctx.animate_bool_with_time(hover_id, is_hovered, 0.15);
+
+            let is_in_chain = highlighted.contains_key(&skill.skill_id);
+            let is_missing_req = matches!(highlighted.get(&skill.skill_id), Some(Some(_)));
+            // Gentle dim for non-chain skills; requirements and hovered skill stay full brightness.
+            let dimmed_by_highlight = has_highlight && !is_in_chain && !has_pending_for_this;
+            let alpha_mul = if is_in_chain || has_pending_for_this {
+                1.0  // requirements and pending always full
+            } else if dimmed_by_highlight {
+                0.6  // gentle dim, still visible
+            } else if is_learned {
+                1.0
+            } else {
+                0.7  // unlearned skills still fairly visible
+            };
+
+            let req_red = egui::Color32::from_rgb(200, 60, 60);
+
+            // Background — noticeable green tint for skills with pending points.
+            let pending_bg = egui::Color32::from_rgba_unmultiplied(80, 200, 80, 50);
+            let bg = if has_pending_for_this {
+                pending_bg
+            } else {
+                theme.slot_bg_animated(hover_t, 0.0, alpha_mul)
+            };
+            painter.rect_filled(rect, theme.slot_corner_radius, bg);
+
+            // Glow for highlighted/pending skills.
+            if has_pending_for_this {
+                // Green glow + green border for pending.
+                let glow_rect = rect.expand(3.0);
+                let pending_glow = egui::Color32::from_rgba_unmultiplied(60, 200, 60, 120);
+                painter.rect_filled(glow_rect, theme.slot_corner_radius + 3.0, pending_glow);
+                painter.rect_filled(rect, theme.slot_corner_radius, pending_bg);
+                painter.rect_stroke(rect, theme.slot_corner_radius, egui::Stroke::new(1.5, egui::Color32::from_rgb(60, 190, 60)), egui::StrokeKind::Inside);
+            } else if is_in_chain && has_highlight {
+                let glow_rect = rect.expand(3.0);
+                let glow_c = if is_missing_req { req_red } else { accent };
+                let glow_color = egui::Color32::from_rgba_unmultiplied(glow_c.r(), glow_c.g(), glow_c.b(), 80);
+                painter.rect_filled(glow_rect, theme.slot_corner_radius + 3.0, glow_color);
+                painter.rect_filled(rect, theme.slot_corner_radius, bg);
+            }
+            let border_color = theme.slot_border_animated(hover_t, 0.0, alpha_mul);
+            let border_width = theme.slot_border_width + hover_t;
+            painter.rect_stroke(rect, theme.slot_corner_radius, egui::Stroke::new(border_width, border_color), egui::StrokeKind::Inside);
+
+            // Icon.
+            let icon_rect = rect.shrink(5.0);
+            if let Some(&tex_id) = texture_cache.get(&skill.skill_id) {
+                let tint_alpha = (255.0 * alpha_mul) as u8;
+                let tint = egui::Color32::from_white_alpha(tint_alpha);
+                painter.image(tex_id, icon_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+            } else {
+                let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
+                let [r, g, b] = theme.skill_color;
+                let color = egui::Color32::from_rgba_unmultiplied(r, g, b, (255.0 * alpha_mul) as u8);
+                painter.text(rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(cell_size * 0.45), color);
+            }
+
+            // Red underline for missing requirements.
+            if is_missing_req {
+                let line_y = rect.max.y + 1.0;
+                let margin = 4.0;
+                painter.line_segment(
+                    [egui::pos2(rect.min.x + margin, line_y), egui::pos2(rect.max.x - margin, line_y)],
+                    egui::Stroke::new(2.0, req_red),
+                );
+            }
+
+            // Level label below the cell.
+            let level_y = rect.max.y + 3.0;
+            let pending_count = pending_points.iter().filter(|&&id| id == skill.skill_id).count() as u16;
+            let pending_green_text = egui::Color32::from_rgb(20, 170, 20);
+            if pending_count > 0 {
+                // Show "3/10 (+3)" — faux-bold by drawing twice with 0.5px offset.
+                let base_text = format!("{}/{}", eff_level, skill.max_level);
+                let plus_text = format!(" (+{})", pending_count);
+                let font = egui::FontId::proportional(13.0);
+                let base_galley = painter.layout_no_wrap(base_text.clone(), font.clone(), theme.text32());
+                let plus_galley = painter.layout_no_wrap(plus_text.clone(), font.clone(), pending_green_text);
+                let total_width = base_galley.size().x + plus_galley.size().x;
+                let start_x = rect.center().x - total_width * 0.5;
+                let base_pos = egui::pos2(start_x, level_y);
+                let plus_pos = egui::pos2(start_x + base_galley.size().x, level_y);
+                let bold_offset = egui::vec2(0.5, 0.0);
+                // Draw twice for faux-bold.
+                painter.text(base_pos, egui::Align2::LEFT_TOP, &base_text, font.clone(), theme.text32());
+                painter.text(base_pos + bold_offset, egui::Align2::LEFT_TOP, &base_text, font.clone(), theme.text32());
+                painter.text(plus_pos, egui::Align2::LEFT_TOP, &plus_text, font.clone(), pending_green_text);
+                painter.text(plus_pos + bold_offset, egui::Align2::LEFT_TOP, &plus_text, font, pending_green_text);
+            } else {
+                let level_text = format!("{}/{}", eff_level, skill.max_level);
+                let level_color = if is_missing_req {
+                    req_red
+                } else if eff_level > 0 {
+                    theme.text32()
+                } else {
+                    theme.text_muted32()
+                };
+                painter.text(egui::pos2(rect.center().x, level_y), egui::Align2::CENTER_TOP, &level_text, egui::FontId::proportional(12.0), level_color);
+            }
+
+            // Requirement badge when highlighted as missing.
+            if let Some(Some(req_lvl)) = highlighted.get(&skill.skill_id) {
+                let badge_text = format!("Need {}", req_lvl);
+                let font = egui::FontId::proportional(12.0);
+                let galley = painter.layout_no_wrap(badge_text.clone(), font.clone(), req_red);
+                let badge_center = egui::pos2(rect.center().x, rect.min.y - galley.size().y * 0.5 - 3.0);
+                let badge_rect = egui::Rect::from_center_size(badge_center, galley.size()).expand2(egui::vec2(5.0, 2.0));
+                painter.rect_filled(badge_rect, 4.0, req_red);
+                painter.text(badge_center, egui::Align2::CENTER_CENTER, &badge_text, font, egui::Color32::WHITE);
+            }
+
+            // Tooltip.
+            response.on_hover_ui(|ui| {
+                ui.set_max_width(220.0);
+                ui.label(egui::RichText::new(&skill.skill_name).size(14.0));
+                ui.label(format!("Level: {} / {}", eff_level, skill.max_level));
+                if is_learned {
+                    ui.label(format!("SP Cost: {}", skill.spell_point_cost));
+                    if skill.can_select_level {
+                        ui.label(egui::RichText::new("Supports level selection").italics());
+                    }
+                    if skill.upgradable && eff_level < skill.max_level {
+                        ui.label(egui::RichText::new("Click to level up").italics());
+                    }
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new("Drag to hotbar to assign").italics());
+                } else {
+                    ui.label(egui::RichText::new("Not yet learned").italics());
+                    if can_level_up {
+                        ui.label(egui::RichText::new("Click to learn").italics());
+                    }
+                    if !skill.required_skills.is_empty() {
+                        ui.add_space(2.0);
+                        ui.label("Requires:");
+                        for &(req_id, req_lvl) in &skill.required_skills {
+                            let req_name = all_skills.get(&req_id).map(|s| s.skill_name.as_str()).unwrap_or("???");
+                            let req_eff = effective_levels.get(&req_id).copied().unwrap_or(0);
+                            let met = req_eff >= req_lvl;
+                            let text = format!("  {} Lv{}/{}", req_name, req_eff, req_lvl);
+                            if met {
+                                ui.label(text);
+                            } else {
+                                ui.colored_label(req_red, text);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     // ── Grid and guide lines ──────────────────────────────────
 
     fn draw_grid(ctx: &egui::Context, grid_size: f32) {
@@ -1804,7 +2334,7 @@ impl GameUi {
         edit_mode: bool,
         hotbar_key_labels: &[String],
         capturing_key_for_slot: &mut Option<(u16, u16)>,
-        dragging_from: &mut Option<(u16, u16)>,
+        dragging_from: &mut Option<DragSource>,
     ) -> Option<egui::Rect> {
         let bar_state = &state.bars[bar_index];
         let slot_size = bar_state.size;
@@ -1856,29 +2386,42 @@ impl GameUi {
                         let (rect, response) = response;
 
                         // Drag-and-drop: start drag on non-empty slots.
-                        let is_drag_source = dragging_from.is_some_and(|d| d == (tab, absolute_slot));
+                        let is_drag_source = matches!(&*dragging_from, Some(DragSource::HotbarSlot { tab: t, slot: s }) if *t == tab && *s == absolute_slot);
                         if !edit_mode && slot.is_some() && response.drag_started() {
-                            *dragging_from = Some((tab, absolute_slot));
+                            *dragging_from = Some(DragSource::HotbarSlot { tab, slot: absolute_slot });
                         }
 
                         // Drag-and-drop: accept drop on this slot.
-                        if let Some((from_tab, from_slot)) = *dragging_from {
-                            if (from_tab, from_slot) != (tab, absolute_slot)
+                        if let Some(ref source) = *dragging_from {
+                            let is_same_slot = matches!(source, DragSource::HotbarSlot { tab: t, slot: s } if *t == tab && *s == absolute_slot);
+                            if !is_same_slot
                                 && response.hovered()
                                 && ctx.input(|i| i.pointer.any_released())
                             {
-                                actions.push(GameUiAction::SwapHotbarSlots {
-                                    from_tab,
-                                    from_slot,
-                                    to_tab: tab,
-                                    to_slot: absolute_slot,
-                                });
+                                match source.clone() {
+                                    DragSource::HotbarSlot { tab: from_tab, slot: from_slot } => {
+                                        actions.push(GameUiAction::SwapHotbarSlots {
+                                            from_tab,
+                                            from_slot,
+                                            to_tab: tab,
+                                            to_slot: absolute_slot,
+                                        });
+                                    }
+                                    DragSource::SkillWindow { skill_id, skill_level, .. } => {
+                                        actions.push(GameUiAction::AssignSkillToSlot {
+                                            skill_id,
+                                            skill_level,
+                                            target_tab: tab,
+                                            target_slot: absolute_slot,
+                                        });
+                                    }
+                                }
                                 *dragging_from = None;
                             }
                         }
 
                         // Only activate on click when not dragging.
-                        let was_clicked = !edit_mode && dragging_from.is_none() && response.clicked();
+                        let was_clicked = !edit_mode && !is_drag_source && dragging_from.is_none() && response.clicked();
                         if was_clicked {
                             actions.push(GameUiAction::ActivateHotbarSlot { tab, slot: absolute_slot });
                         }
@@ -1902,7 +2445,7 @@ impl GameUi {
                         ui.painter().rect_filled(draw_rect, theme.slot_corner_radius, theme.slot_bg_animated(hover_t, click_t, alpha_mul));
 
                         // Highlight valid drop targets while dragging.
-                        let is_drop_target = dragging_from.is_some_and(|d| d != (tab, absolute_slot)) && response.hovered();
+                        let is_drop_target = dragging_from.is_some() && !is_drag_source && response.hovered();
                         let border_color = if is_drop_target {
                             theme.drop_target_color32()
                         } else {
@@ -2007,7 +2550,7 @@ impl GameUi {
         edit_mode: bool,
         hotbar_key_labels: &[String],
         capturing_key_for_slot: &mut Option<(u16, u16)>,
-        dragging_from: &mut Option<(u16, u16)>,
+        dragging_from: &mut Option<DragSource>,
     ) -> Option<egui::Rect> {
         let (tab, absolute_slot) = floating_slot_mapping(floating_index);
         let slot_size = state.floating_slots[floating_index].size;
@@ -2049,29 +2592,42 @@ impl GameUi {
                 }).inner;
 
                 // Drag-and-drop: start drag on non-empty slots.
-                let is_drag_source = dragging_from.is_some_and(|d| d == (tab, absolute_slot));
+                let is_drag_source = matches!(&*dragging_from, Some(DragSource::HotbarSlot { tab: t, slot: s }) if *t == tab && *s == absolute_slot);
                 if !edit_mode && slot.is_some() && response.drag_started() {
-                    *dragging_from = Some((tab, absolute_slot));
+                    *dragging_from = Some(DragSource::HotbarSlot { tab, slot: absolute_slot });
                 }
 
                 // Drag-and-drop: accept drop on this slot.
-                if let Some((from_tab, from_slot)) = *dragging_from {
-                    if (from_tab, from_slot) != (tab, absolute_slot)
+                if let Some(ref source) = *dragging_from {
+                    let is_same_slot = matches!(source, DragSource::HotbarSlot { tab: t, slot: s } if *t == tab && *s == absolute_slot);
+                    if !is_same_slot
                         && response.hovered()
                         && ctx.input(|i| i.pointer.any_released())
                     {
-                        actions.push(GameUiAction::SwapHotbarSlots {
-                            from_tab,
-                            from_slot,
-                            to_tab: tab,
-                            to_slot: absolute_slot,
-                        });
+                        match source.clone() {
+                            DragSource::HotbarSlot { tab: from_tab, slot: from_slot } => {
+                                actions.push(GameUiAction::SwapHotbarSlots {
+                                    from_tab,
+                                    from_slot,
+                                    to_tab: tab,
+                                    to_slot: absolute_slot,
+                                });
+                            }
+                            DragSource::SkillWindow { skill_id, skill_level, .. } => {
+                                actions.push(GameUiAction::AssignSkillToSlot {
+                                    skill_id,
+                                    skill_level,
+                                    target_tab: tab,
+                                    target_slot: absolute_slot,
+                                });
+                            }
+                        }
                         *dragging_from = None;
                     }
                 }
 
                 // Only activate on click when not dragging.
-                let was_clicked = !edit_mode && dragging_from.is_none() && response.clicked();
+                let was_clicked = !edit_mode && !is_drag_source && dragging_from.is_none() && response.clicked();
                 if was_clicked {
                     actions.push(GameUiAction::ActivateHotbarSlot { tab, slot: absolute_slot });
                 }
@@ -2095,13 +2651,14 @@ impl GameUi {
                 ui.painter().rect_filled(draw_rect, theme.slot_corner_radius, theme.slot_bg_animated(hover_t, click_t, alpha_mul));
 
                 // Highlight valid drop targets while dragging.
-                let is_drop_target = dragging_from.is_some_and(|d| d != (tab, absolute_slot)) && response.hovered();
+                let is_drop_target = dragging_from.is_some() && !is_drag_source && response.hovered();
                 let border_color = if is_drop_target {
                     theme.drop_target_color32()
                 } else {
                     theme.slot_border_animated(hover_t, click_t, alpha_mul)
                 };
-                ui.painter().rect_stroke(draw_rect, theme.slot_corner_radius, egui::Stroke::new(if is_drop_target { 2.0 } else { 1.0 + hover_t * 0.5 }, border_color), egui::StrokeKind::Outside);
+                let border_width = if is_drop_target { theme.slot_border_width + 1.0 } else { theme.slot_border_width + hover_t };
+                ui.painter().rect_stroke(draw_rect, theme.slot_corner_radius, egui::Stroke::new(border_width, border_color), egui::StrokeKind::Inside);
 
                 if click_t > 0.01 {
                     ui.painter().rect_filled(draw_rect, theme.slot_corner_radius, egui::Color32::from_white_alpha((click_t * 60.0) as u8));

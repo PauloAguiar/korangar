@@ -594,6 +594,38 @@ impl Client {
             let client = self.client_state.follow(client_state());
             let hotbar_key_labels = build_hotbar_key_labels(&self.keybinding_settings);
 
+            // Build the skill tree snapshot for the egui skills window.
+            let skill_tree_layout = self.client_state.follow(client_state().skill_tree().layout());
+            let learned_skills = client.skill_tree.skills();
+            let available_skill_points = self.client_state.try_follow(this_player().skill_points()).copied().unwrap_or(0);
+            let skill_tree_snapshot = crate::game_ui::SkillTreeSnapshot {
+                available_skill_points,
+                tabs: skill_tree_layout.tabs.iter().map(|tab| {
+                    crate::game_ui::SkillTabSnapshot {
+                        name: tab.name.clone(),
+                        skills: tab.skills.iter().map(|(&grid_pos, learnable)| {
+                            let learned = learned_skills.iter()
+                                .find(|ls| ls.skill_id == learnable.skill_id);
+                            crate::game_ui::SkillNodeSnapshot {
+                                skill_id: learnable.skill_id.0 as u32,
+                                skill_name: learnable.skill_name.clone(),
+                                grid_position: grid_pos,
+                                learned_level: learned.map(|l| l.skill_level.0).unwrap_or(0),
+                                max_level: learnable.maximum_level.0,
+                                spell_point_cost: learned.map(|l| l.spell_point_cost).unwrap_or(0),
+                                upgradable: learned.map(|l| l.upgradable).unwrap_or(false),
+                                can_select_level: learnable.can_select_level,
+                                required_skills: learnable.required_skills.iter()
+                                    .map(|(id, lvl)| (id.0 as u32, lvl.0))
+                                    .collect(),
+                                sprite_texture: learnable.sprite.as_ref()
+                                    .and_then(|s| s.textures.first().cloned()),
+                            }
+                        }).collect(),
+                    }
+                }).collect(),
+            };
+
             let ui_actions = game_ui.update(
                 window,
                 &shared_status_effects,
@@ -602,6 +634,8 @@ impl Client {
                 &self.extended_hotbar_tab1,
                 &self.library,
                 &hotbar_key_labels,
+                &skill_tree_snapshot,
+                self.graphics_engine.device(),
             );
 
             for action in ui_actions {
@@ -700,6 +734,31 @@ impl Client {
                             }
                             self.keybinding_lookup = self.keybinding_settings.build_lookup();
                         }
+                    }
+                    crate::game_ui::GameUiAction::LevelUpSkills { skill_ids } => {
+                        for skill_id in skill_ids {
+                            self.sim_thread
+                                .send_game(korangar_simulation::GameCommand::LevelUpSkill(
+                                    ragnarok_packets::SkillId(skill_id as u16),
+                                ));
+                        }
+                    }
+                    crate::game_ui::GameUiAction::AssignSkillToSlot {
+                        skill_id,
+                        skill_level,
+                        target_tab,
+                        target_slot,
+                    } => {
+                        self.sim_thread
+                            .send_game(korangar_simulation::GameCommand::SetHotkeyData {
+                                tab: korangar_simulation::HotbarTab(target_tab),
+                                slot: korangar_simulation::HotbarSlot(target_slot),
+                                hotkey_data: korangar_simulation::HotkeyData {
+                                    hotkey_type: korangar_simulation::HotkeyType::Skill,
+                                    item_or_skill_id: skill_id,
+                                    quantity_or_skill_level: skill_level,
+                                },
+                            });
                     }
                 }
             }
