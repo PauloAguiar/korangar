@@ -44,6 +44,8 @@ pub enum SimEvent {
     SkillVisualEffect {
         skill_id: SkillId,
         entity_id: EntityId,
+        /// Value from the packet (heal amount / skill level / etc.)
+        value: usize,
     },
 
     // ── Visual effects ───────────────────────────────────────

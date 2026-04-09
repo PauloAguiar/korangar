@@ -123,66 +123,39 @@ local function debuff_effect(text, color)
     }
 end
 
--- Helper: heal effect with green flash
-local function heal_effect(text)
+-- Helper: heal effect with green flash (shows numeric value)
+local function heal_effect()
     return {
         [1] = {
-            { type = "floating_text", text = text, color = "#44FF66FF", duration = 1.2, font_size = 24.0 },
+            { type = "floating_value", color = "#44FF66FF", duration = 1.2, font_size = 24.0 },
         },
         [2] = {
-            { type = "floating_text", text = text, color = "#44FF66FF", duration = 1.2, font_size = 24.0 },
+            { type = "floating_value", color = "#44FF66FF", duration = 1.2, font_size = 24.0 },
             { type = "color_flash", color = "#44FF6660", duration = 0.4 },
         },
         [3] = {
-            { type = "floating_text", text = text, color = "#44FF66FF", duration = 1.2, font_size = 24.0 },
+            { type = "floating_value", color = "#44FF66FF", duration = 1.2, font_size = 24.0 },
             { type = "color_flash", color = "#44FF6660", duration = 0.6 },
         },
     }
 end
 
--- ── Healing ──────────────────────────────────────────────
-SKILL_VISUAL_EFFECTS[28] = heal_effect("HEAL")                           -- Heal
+-- ═══════════════════════════════════════════════════════════
+-- Acolyte Skills (AL_) - IDs from rathena db/re/skill_db.yml
+-- ═══════════════════════════════════════════════════════════
 
--- ── Buffs (light blue / holy white / yellow) ─────────────
-SKILL_VISUAL_EFFECTS[29] = buff_effect("AGI UP", "#66CCFFFF")            -- Increase AGI
-SKILL_VISUAL_EFFECTS[35] = buff_effect("BLESSING", "#FFEE88FF")          -- Blessing
-SKILL_VISUAL_EFFECTS[37] = buff_effect("ANGELUS", "#FFFFFFCC")           -- Angelus
-SKILL_VISUAL_EFFECTS[42] = buff_effect("MAGNIFICAT", "#DDBBFFFF")        -- Magnificat
-SKILL_VISUAL_EFFECTS[43] = buff_effect("GLORIA", "#FFD700FF")            -- Gloria
-SKILL_VISUAL_EFFECTS[47] = buff_effect("IMPOSITIO", "#FFCC66FF")         -- Impositio Manus
-SKILL_VISUAL_EFFECTS[48] = buff_effect("SUFFRAGIUM", "#CCDDFFFF")        -- Suffragium
-SKILL_VISUAL_EFFECTS[49] = buff_effect("ASPERSIO", "#EEEEFFFF")          -- Aspersio
-SKILL_VISUAL_EFFECTS[50] = buff_effect("SACRAMENTI", "#FFFFFFDD")        -- B.S. Sacramenti
+SKILL_VISUAL_EFFECTS[24] = buff_effect("RUWACH", "#EEDDFFFF")            -- AL_RUWACH (24)
+SKILL_VISUAL_EFFECTS[25] = buff_effect("PNEUMA", "#88DDFFFF")            -- AL_PNEUMA (25)
+SKILL_VISUAL_EFFECTS[28] = heal_effect()                                 -- AL_HEAL (28)
+SKILL_VISUAL_EFFECTS[29] = buff_effect("AGI UP", "#66CCFFFF")            -- AL_INCAGI (29)
+SKILL_VISUAL_EFFECTS[30] = debuff_effect("AGI DOWN", "#FF6666FF")        -- AL_DECAGI (30)
+SKILL_VISUAL_EFFECTS[32] = debuff_effect("SIGNUM CRUCIS", "#FFD700FF")   -- AL_CRUCIS (32)
+SKILL_VISUAL_EFFECTS[33] = buff_effect("ANGELUS", "#FFFFFFCC")           -- AL_ANGELUS (33)
+SKILL_VISUAL_EFFECTS[34] = buff_effect("BLESSING", "#FFEE88FF")          -- AL_BLESSING (34)
+SKILL_VISUAL_EFFECTS[35] = buff_effect("CURE", "#44FF66FF")              -- AL_CURE (35)
 
--- ── Debuffs / Offensive ──────────────────────────────────
-SKILL_VISUAL_EFFECTS[30] = debuff_effect("AGI DOWN", "#FF6666FF")        -- Decrease AGI
-SKILL_VISUAL_EFFECTS[55] = debuff_effect("SILENCED", "#CC88FFFF")        -- Lex Divina
-SKILL_VISUAL_EFFECTS[59] = debuff_effect("LEX AETERNA", "#FF44CCFF")     -- Lex Aeterna
-
--- ── Cure / Recovery ──────────────────────────────────────
-SKILL_VISUAL_EFFECTS[36] = heal_effect("CURE")                           -- Cure
-SKILL_VISUAL_EFFECTS[46] = heal_effect("RECOVERED")                      -- Status Recovery
-SKILL_VISUAL_EFFECTS[52] = heal_effect("SLOW POISON")                    -- Slow Poison
-SKILL_VISUAL_EFFECTS[60] = heal_effect("RECOVERY")                       -- Recovery
-
--- ── Resurrection ─────────────────────────────────────────
-SKILL_VISUAL_EFFECTS[40] = {
-    [1] = {
-        { type = "floating_text", text = "RESURRECTION", color = "#FFD700FF", duration = 2.0, font_size = 24.0 },
-    },
-    [2] = {
-        { type = "floating_text", text = "RESURRECTION", color = "#FFD700FF", duration = 2.0, font_size = 24.0 },
-        { type = "color_flash", color = "#FFD70060", duration = 1.0 },
-    },
-    [3] = {
-        { type = "floating_text", text = "RESURRECTION", color = "#FFD700FF", duration = 2.0, font_size = 24.0 },
-        { type = "color_flash", color = "#FFD70060", duration = 1.5 },
-        { type = "screen_wiggle", amplitude = 0.5, frequency = 8.0, duration = 0.5 },
-    },
-}
-
--- ── Holy Light (offensive spell) ─────────────────────────
-SKILL_VISUAL_EFFECTS[38] = {
+-- AL_HOLYLIGHT (156)
+SKILL_VISUAL_EFFECTS[156] = {
     [1] = {
         { type = "floating_text", text = "HOLY LIGHT", color = "#FFFFFFCC", duration = 1.0, font_size = 22.0 },
     },
@@ -195,8 +168,24 @@ SKILL_VISUAL_EFFECTS[38] = {
     },
 }
 
--- ── Turn Undead ──────────────────────────────────────────
-SKILL_VISUAL_EFFECTS[39] = {
+-- ═══════════════════════════════════════════════════════════
+-- Priest Skills (PR_) - IDs from rathena db/re/skill_db.yml
+-- ═══════════════════════════════════════════════════════════
+
+SKILL_VISUAL_EFFECTS[66] = buff_effect("IMPOSITIO", "#FFCC66FF")         -- PR_IMPOSITIO (66)
+SKILL_VISUAL_EFFECTS[67] = buff_effect("SUFFRAGIUM", "#CCDDFFFF")        -- PR_SUFFRAGIUM (67)
+SKILL_VISUAL_EFFECTS[68] = buff_effect("ASPERSIO", "#EEEEFFFF")          -- PR_ASPERSIO (68)
+SKILL_VISUAL_EFFECTS[69] = buff_effect("BENEDICTIO", "#FFFFFFDD")        -- PR_BENEDICTIO (69)
+SKILL_VISUAL_EFFECTS[71] = buff_effect("SLOW POISON", "#44FF66FF")       -- PR_SLOWPOISON (71)
+SKILL_VISUAL_EFFECTS[72] = buff_effect("RECOVERED", "#44FF66FF")         -- PR_STRECOVERY (72)
+SKILL_VISUAL_EFFECTS[73] = buff_effect("KYRIE", "#FFFFFFEE")             -- PR_KYRIE (73)
+SKILL_VISUAL_EFFECTS[74] = buff_effect("MAGNIFICAT", "#DDBBFFFF")        -- PR_MAGNIFICAT (74)
+SKILL_VISUAL_EFFECTS[75] = buff_effect("GLORIA", "#FFD700FF")            -- PR_GLORIA (75)
+SKILL_VISUAL_EFFECTS[76] = debuff_effect("SILENCED", "#CC88FFFF")        -- PR_LEXDIVINA (76)
+SKILL_VISUAL_EFFECTS[78] = debuff_effect("LEX AETERNA", "#FF44CCFF")     -- PR_LEXAETERNA (78)
+
+-- PR_TURNUNDEAD (77)
+SKILL_VISUAL_EFFECTS[77] = {
     [1] = {
         { type = "floating_text", text = "TURN UNDEAD", color = "#FFD700FF", duration = 1.0, font_size = 22.0 },
     },
@@ -209,5 +198,18 @@ SKILL_VISUAL_EFFECTS[39] = {
     },
 }
 
--- ── Ruwach (reveal hidden enemies) ───────────────────────
-SKILL_VISUAL_EFFECTS[32] = buff_effect("RUWACH", "#EEDDFFFF")
+-- PR_REDEMPTIO (1014)
+SKILL_VISUAL_EFFECTS[1014] = {
+    [1] = {
+        { type = "floating_text", text = "REDEMPTIO", color = "#FFD700FF", duration = 2.0, font_size = 24.0 },
+    },
+    [2] = {
+        { type = "floating_text", text = "REDEMPTIO", color = "#FFD700FF", duration = 2.0, font_size = 24.0 },
+        { type = "color_flash", color = "#FFD70060", duration = 1.0 },
+    },
+    [3] = {
+        { type = "floating_text", text = "REDEMPTIO", color = "#FFD700FF", duration = 2.0, font_size = 24.0 },
+        { type = "color_flash", color = "#FFD70060", duration = 1.5 },
+        { type = "screen_wiggle", amplitude = 0.5, frequency = 8.0, duration = 0.5 },
+    },
+}

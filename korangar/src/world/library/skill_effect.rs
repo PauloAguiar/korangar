@@ -243,6 +243,8 @@ impl Table for SkillEffectDef {
 pub enum SkillVisualLayerDef {
     /// Floating text that scrolls up and fades out.
     FloatingText { text: String, color: Color, duration: f32, font_size: f32 },
+    /// Floating value from the packet (heal amount, etc.) that scrolls up and fades out.
+    FloatingValue { color: Color, duration: f32, font_size: f32 },
     /// Brief color tint flash on the entity sprite.
     ColorFlash { color: Color, duration: f32 },
     /// Horizontal zig-zag shake on the entity sprite.
@@ -267,6 +269,13 @@ fn parse_visual_layer(table: &mlua::Table) -> mlua::Result<Option<SkillVisualLay
             let duration: f32 = table.get("duration").unwrap_or(1.5);
             let font_size: f32 = table.get("font_size").unwrap_or(20.0);
             Ok(Some(SkillVisualLayerDef::FloatingText { text, color, duration, font_size }))
+        }
+        "floating_value" => {
+            let color_value: mlua::Value = table.get("color")?;
+            let color = parse_color(&color_value)?;
+            let duration: f32 = table.get("duration").unwrap_or(1.2);
+            let font_size: f32 = table.get("font_size").unwrap_or(20.0);
+            Ok(Some(SkillVisualLayerDef::FloatingValue { color, duration, font_size }))
         }
         "color_flash" => {
             let color_value: mlua::Value = table.get("color")?;

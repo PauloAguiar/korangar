@@ -286,7 +286,7 @@ impl Client {
                     }
                 }
             }
-            SimEvent::SkillVisualEffect { skill_id, entity_id } => {
+            SimEvent::SkillVisualEffect { skill_id, entity_id, value } => {
                 let effect_def = self.library.get::<SkillVisualEffectDef>(skill_id.0 as u32);
                 let quality_index = self
                     .client_state
@@ -310,6 +310,14 @@ impl Client {
                                 let offset_position = position + cgmath::Vector3::new(0.0, 10.0, 0.0);
                                 self.particle_holder.spawn_particle(Box::new(
                                     BuffText::new(offset_position, text.clone(), *color, *duration, *font_size),
+                                ));
+                            }
+                        }
+                        SkillVisualLayerDef::FloatingValue { color, duration, font_size } => {
+                            if let Some(position) = entity_position {
+                                let offset_position = position + cgmath::Vector3::new(0.0, 10.0, 0.0);
+                                self.particle_holder.spawn_particle(Box::new(
+                                    BuffText::new(offset_position, value.to_string(), *color, *duration, *font_size),
                                 ));
                             }
                         }
