@@ -141,6 +141,7 @@ impl Client {
 
         // Tessellate and submit the game UI draw data produced during the
         // logic phase. Only the GPU work happens here.
+        profile_block!("game ui draw");
         let game_ui_command_buffer: Option<wgpu::CommandBuffer> = if let Some(game_ui) = self.game_ui.as_mut() {
             let window_size = self.graphics_engine.get_window_size();
             let frame_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());

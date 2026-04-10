@@ -382,6 +382,7 @@ impl Client {
         // We can only apply the graphic changes and reconfigure the surface once the
         // previous image was presented. Moving this function to the end of the
         // function results in surface configuration errors under DX12.
+        profile_block!("update settings");
         self.update_settings();
 
         // TODO: Shouldn't this happen later? After the scaling has been potentially
@@ -397,7 +398,11 @@ impl Client {
         #[cfg(feature = "debug")]
         scaling_measurement.stop();
 
+        #[cfg(feature = "debug")]
+        let wait_frame_measurement = Profiler::start_measurement("wait for next frame");
         let frame = self.graphics_engine.wait_for_next_frame();
+        #[cfg(feature = "debug")]
+        wait_frame_measurement.stop();
 
         #[cfg(feature = "debug")]
         let timer_measurement = Profiler::start_measurement("update timers");
@@ -587,6 +592,8 @@ impl Client {
         // Run the game UI logic (egui layout + input) and process the
         // resulting actions. Only the GPU draw step is deferred to
         // render_world.
+        #[cfg(feature = "debug")]
+        let game_ui_measurement = Profiler::start_measurement("game ui update");
         if currently_playing
             && let Some(game_ui) = self.game_ui.as_mut()
             && let Some(window) = self.window.as_ref()
@@ -740,6 +747,8 @@ impl Client {
                 }
             }
         }
+        #[cfg(feature = "debug")]
+        game_ui_measurement.stop();
 
         // Update entities (before borrowing map for rendering).
         if self.map.is_some() {
