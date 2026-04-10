@@ -594,36 +594,13 @@ impl Client {
             let client = self.client_state.follow(client_state());
             let hotbar_key_labels = build_hotbar_key_labels(&self.keybinding_settings);
 
-            // Build the skill tree snapshot for the egui skills window.
+            // Build a zero-copy skill tree snapshot for the egui skills window.
             let skill_tree_layout = self.client_state.follow(client_state().skill_tree().layout());
-            let learned_skills = client.skill_tree.skills();
             let available_skill_points = self.client_state.try_follow(this_player().skill_points()).copied().unwrap_or(0);
             let skill_tree_snapshot = crate::game_ui::SkillTreeSnapshot {
+                layout: skill_tree_layout,
+                learned_skills: client.skill_tree.skills(),
                 available_skill_points,
-                tabs: skill_tree_layout.tabs.iter().map(|tab| {
-                    crate::game_ui::SkillTabSnapshot {
-                        name: tab.name.clone(),
-                        skills: tab.skills.iter().map(|(&grid_pos, learnable)| {
-                            let learned = learned_skills.iter()
-                                .find(|ls| ls.skill_id == learnable.skill_id);
-                            crate::game_ui::SkillNodeSnapshot {
-                                skill_id: learnable.skill_id.0 as u32,
-                                skill_name: learnable.skill_name.clone(),
-                                grid_position: grid_pos,
-                                learned_level: learned.map(|l| l.skill_level.0).unwrap_or(0),
-                                max_level: learnable.maximum_level.0,
-                                spell_point_cost: learned.map(|l| l.spell_point_cost).unwrap_or(0),
-                                upgradable: learned.map(|l| l.upgradable).unwrap_or(false),
-                                can_select_level: learnable.can_select_level,
-                                required_skills: learnable.required_skills.iter()
-                                    .map(|(id, lvl)| (id.0 as u32, lvl.0))
-                                    .collect(),
-                                sprite_texture: learnable.sprite.as_ref()
-                                    .and_then(|s| s.textures.first().cloned()),
-                            }
-                        }).collect(),
-                    }
-                }).collect(),
             };
 
             let ui_actions = game_ui.update(

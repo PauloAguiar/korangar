@@ -626,32 +626,13 @@ impl Default for GameUiState {
 }
 
 /// Full skill tree snapshot organized by class tabs for the egui skills window.
-pub(crate) struct SkillTreeSnapshot {
-    pub tabs: Vec<SkillTabSnapshot>,
+///
+/// Built in main.rs each frame. Fields are kept cheap to construct by using
+/// `Arc`-shared data from the game state where possible.
+pub(crate) struct SkillTreeSnapshot<'a> {
+    pub layout: &'a crate::state::skills::SkillTreeLayout,
+    pub learned_skills: &'a [crate::state::skills::LearnedSkill],
     pub available_skill_points: u32,
-}
-
-pub(crate) struct SkillTabSnapshot {
-    pub name: String,
-    pub skills: Vec<SkillNodeSnapshot>,
-}
-
-pub(crate) struct SkillNodeSnapshot {
-    pub skill_id: u32,
-    pub skill_name: String,
-    /// Position in the 7-column grid (row * 7 + col).
-    pub grid_position: usize,
-    /// Current learned level (0 = not learned).
-    pub learned_level: u16,
-    pub max_level: u16,
-    pub spell_point_cost: u16,
-    pub upgradable: bool,
-    /// Whether the skill supports level selection when used.
-    pub can_select_level: bool,
-    /// (required_skill_id, required_level) pairs.
-    pub required_skills: Vec<(u32, u16)>,
-    /// The first sprite texture for the icon (if loaded).
-    pub sprite_texture: Option<std::sync::Arc<crate::graphics::Texture>>,
 }
 
 /// Where a drag originated from.
@@ -793,7 +774,7 @@ impl GameUi {
         extended_tab1: &[Option<HotbarSlotContent>],
         library: &Library,
         hotbar_key_labels: &[String],
-        skill_tree: &SkillTreeSnapshot,
+        skill_tree: &SkillTreeSnapshot<'_>,
         device: &wgpu::Device,
     ) -> Vec<GameUiAction> {
         let raw_input = self.egui_winit_state.take_egui_input(window);
@@ -902,17 +883,20 @@ impl GameUi {
                 }
             }
 
-            // Register any new skill sprite textures with egui.
-            for tab in &skill_tree.tabs {
-                for skill in &tab.skills {
-                    if let Some(ref texture) = skill.sprite_texture {
-                        if !self.skill_texture_cache.contains_key(&skill.skill_id) {
-                            let egui_tex = self.egui_renderer.register_native_texture(
-                                device,
-                                texture.get_texture_view(),
-                                wgpu::FilterMode::Linear,
-                            );
-                            self.skill_texture_cache.insert(skill.skill_id, egui_tex);
+            // Register any new skill sprite textures with egui (only check unregistered ones).
+            for tab in &skill_tree.layout.tabs {
+                for learnable in tab.skills.values() {
+                    let sid = learnable.skill_id.0 as u32;
+                    if !self.skill_texture_cache.contains_key(&sid) {
+                        if let Some(ref sprite) = learnable.sprite {
+                            if let Some(texture) = sprite.textures.first() {
+                                let egui_tex = self.egui_renderer.register_native_texture(
+                                    device,
+                                    texture.get_texture_view(),
+                                    wgpu::FilterMode::Linear,
+                                );
+                                self.skill_texture_cache.insert(sid, egui_tex);
+                            }
                         }
                     }
                 }
@@ -1498,7 +1482,7 @@ impl GameUi {
     fn collect_points_for_skill(
         skill_id: u32,
         target_level: u16,
-        all_skills: &hashbrown::HashMap<u32, &SkillNodeSnapshot>,
+        all_skills: &hashbrown::HashMap<u32, &crate::state::skills::LearnableSkill>,
         effective_levels: &hashbrown::HashMap<u32, u16>,
         out: &mut Vec<u32>,
         mut remaining: u32,
@@ -1510,8 +1494,8 @@ impl GameUi {
         }
         // First, satisfy requirements.
         if let Some(skill) = all_skills.get(&skill_id) {
-            for &(req_id, req_lvl) in &skill.required_skills {
-                remaining = Self::collect_points_for_skill(req_id, req_lvl, all_skills, effective_levels, out, remaining);
+            for (req_id, req_lvl) in &skill.required_skills {
+                remaining = Self::collect_points_for_skill(req_id.0 as u32, req_lvl.0, all_skills, effective_levels, out, remaining);
                 if remaining == 0 {
                     return 0;
                 }
@@ -1529,17 +1513,18 @@ impl GameUi {
     /// Recursively collect ALL ancestor skill IDs (full dependency tree).
     fn collect_all_requirements(
         skill_id: u32,
-        all_skills: &hashbrown::HashMap<u32, &SkillNodeSnapshot>,
+        all_skills: &hashbrown::HashMap<u32, &crate::state::skills::LearnableSkill>,
         out: &mut hashbrown::HashMap<u32, u16>, // skill_id → required_level
     ) {
         if let Some(skill) = all_skills.get(&skill_id) {
-            for &(req_id, req_lvl) in &skill.required_skills {
-                // Only insert the highest required level.
-                let entry = out.entry(req_id).or_insert(0);
-                if req_lvl > *entry {
-                    *entry = req_lvl;
+            for (req_id, req_lvl) in &skill.required_skills {
+                let rid = req_id.0 as u32;
+                let rlvl = req_lvl.0;
+                let entry = out.entry(rid).or_insert(0);
+                if rlvl > *entry {
+                    *entry = rlvl;
                 }
-                Self::collect_all_requirements(req_id, all_skills, out);
+                Self::collect_all_requirements(rid, all_skills, out);
             }
         }
     }
@@ -1572,18 +1557,21 @@ impl GameUi {
             return;
         }
 
-        // Build global lookups.
-        let all_skills: hashbrown::HashMap<u32, &SkillNodeSnapshot> = skill_tree.tabs.iter()
-            .flat_map(|tab| tab.skills.iter())
-            .map(|s| (s.skill_id, s))
+        // Build global lookups — zero-copy, just references.
+        let all_skills: hashbrown::HashMap<u32, &crate::state::skills::LearnableSkill> = skill_tree.layout.tabs.iter()
+            .flat_map(|tab| tab.skills.values())
+            .map(|s| (s.skill_id.0 as u32, s))
+            .collect();
+
+        // Build learned level lookup from server-side data.
+        let learned_lookup: hashbrown::HashMap<u32, &crate::state::skills::LearnedSkill> = skill_tree.learned_skills.iter()
+            .map(|ls| (ls.skill_id.0 as u32, ls))
             .collect();
 
         // Compute effective levels (learned + pending).
         let mut effective_levels: hashbrown::HashMap<u32, u16> = hashbrown::HashMap::new();
-        for tab in &skill_tree.tabs {
-            for skill in &tab.skills {
-                effective_levels.insert(skill.skill_id, skill.learned_level);
-            }
+        for (&sid, learned) in &learned_lookup {
+            effective_levels.insert(sid, learned.skill_level.0);
         }
         for &sid in pending_points.iter() {
             *effective_levels.entry(sid).or_insert(0) += 1;
@@ -1614,9 +1602,9 @@ impl GameUi {
             // Only show the requirement tree (ancestors), not forward dependents.
         }
 
-        let highlighted_tab_indices: hashbrown::HashSet<usize> = skill_tree.tabs.iter()
+        let highlighted_tab_indices: hashbrown::HashSet<usize> = skill_tree.layout.tabs.iter()
             .enumerate()
-            .filter(|(_, tab)| tab.skills.iter().any(|s| highlighted.contains_key(&s.skill_id)))
+            .filter(|(_, tab)| tab.skills.values().any(|s| highlighted.contains_key(&(s.skill_id.0 as u32))))
             .map(|(i, _)| i)
             .collect();
 
@@ -1637,7 +1625,7 @@ impl GameUi {
                     .stroke(egui::Stroke::new(1.0, theme.border32())),
             )
             .show(ctx, |ui| {
-                if skill_tree.tabs.is_empty() {
+                if skill_tree.layout.tabs.is_empty() {
                     ui.label(egui::RichText::new("No skill data available.").color(theme.text_muted32()).size(12.0).italics());
                     return;
                 }
@@ -1666,12 +1654,12 @@ impl GameUi {
                 let _ = egui::ScrollArea::vertical().show(ui, |ui| {
                     let mut hovered_skill_id: Option<u32> = None;
 
-                    for (tab_idx, tab) in skill_tree.tabs.iter().enumerate() {
+                    for (tab_idx, tab) in skill_tree.layout.tabs.iter().enumerate() {
                         let tab_has_active_highlight = highlighted_tab_indices.contains(&tab_idx) && prev_hovered.is_some();
                         let header_color = if tab_has_active_highlight { theme.accent_color32() } else { theme.text32() };
 
                         let header_text = if tab_has_active_highlight {
-                            let count = tab.skills.iter().filter(|s| highlighted.contains_key(&s.skill_id)).count();
+                            let count = tab.skills.values().filter(|s| highlighted.contains_key(&(s.skill_id.0 as u32))).count();
                             if count > 0 { format!("{} ({})", tab.name, count) } else { tab.name.clone() }
                         } else {
                             tab.name.clone()
@@ -1687,7 +1675,7 @@ impl GameUi {
                                 ui, ctx, tab, theme, dragging_from,
                                 texture_cache, &mut hovered_skill_id,
                                 &highlighted, &effective_levels, &all_skills,
-                                pending_points, points_available,
+                                &learned_lookup, pending_points, points_available,
                             );
                         });
                     }
@@ -1700,14 +1688,15 @@ impl GameUi {
     fn render_skill_tab(
         ui: &mut egui::Ui,
         ctx: &egui::Context,
-        tab: &SkillTabSnapshot,
+        tab: &crate::state::skills::SkillTabLayout,
         theme: &GameUiTheme,
         dragging_from: &mut Option<DragSource>,
         texture_cache: &hashbrown::HashMap<u32, egui::TextureId>,
         hovered_skill_id: &mut Option<u32>,
         highlighted: &hashbrown::HashMap<u32, Option<u16>>,
         effective_levels: &hashbrown::HashMap<u32, u16>,
-        all_skills: &hashbrown::HashMap<u32, &SkillNodeSnapshot>,
+        all_skills: &hashbrown::HashMap<u32, &crate::state::skills::LearnableSkill>,
+        learned_lookup: &hashbrown::HashMap<u32, &crate::state::skills::LearnedSkill>,
         pending_points: &mut Vec<u32>,
         points_available: u32,
     ) {
@@ -1715,6 +1704,32 @@ impl GameUi {
             ui.label(egui::RichText::new("No skills in this tree.").color(theme.text_muted32()).size(11.0).italics());
             return;
         }
+
+        // Build a flat view of skills with derived data for rendering.
+        struct SkillView<'a> {
+            skill_id: u32,
+            skill_name: &'a str,
+            grid_position: usize,
+            max_level: u16,
+            can_select_level: bool,
+            required_skills: &'a hashbrown::HashMap<korangar_simulation::SkillId, korangar_simulation::SkillLevel>,
+            spell_point_cost: u16,
+            upgradable: bool,
+        }
+        let skill_views: Vec<SkillView<'_>> = tab.skills.iter().map(|(&grid_pos, learnable)| {
+            let sid = learnable.skill_id.0 as u32;
+            let learned = learned_lookup.get(&sid);
+            SkillView {
+                skill_id: sid,
+                skill_name: &learnable.skill_name,
+                grid_position: grid_pos,
+                max_level: learnable.maximum_level.0,
+                can_select_level: learnable.can_select_level,
+                required_skills: &learnable.required_skills,
+                spell_point_cost: learned.map(|l| l.spell_point_cost).unwrap_or(0),
+                upgradable: learned.map(|l| l.upgradable).unwrap_or(false),
+            }
+        }).collect();
 
         let cell_size = 44.0;
         let label_height = 14.0;
@@ -1724,7 +1739,7 @@ impl GameUi {
         let cell_step_y = cell_size + cell_spacing_y;
         let cols = Self::SKILL_TREE_COLUMNS;
 
-        let max_pos = tab.skills.iter().map(|s| s.grid_position).max().unwrap_or(0);
+        let max_pos = skill_views.iter().map(|s| s.grid_position).max().unwrap_or(0);
         let row_count = max_pos / cols + 1;
 
         let grid_width = cols as f32 * cell_step_x - cell_spacing_x;
@@ -1735,7 +1750,7 @@ impl GameUi {
         let accent = theme.accent_color32();
         let has_highlight = !highlighted.is_empty();
 
-        for skill in &tab.skills {
+        for skill in &skill_views {
             let col = skill.grid_position % cols;
             let row = skill.grid_position / cols;
             let cell_min = egui::pos2(
@@ -1757,7 +1772,7 @@ impl GameUi {
                 *dragging_from = Some(DragSource::SkillWindow {
                     skill_id: skill.skill_id,
                     skill_level: eff_level,
-                    skill_name: skill.skill_name.clone(),
+                    skill_name: skill.skill_name.to_string(),
                 });
             }
 
@@ -1894,7 +1909,7 @@ impl GameUi {
             // Tooltip.
             response.on_hover_ui(|ui| {
                 ui.set_max_width(220.0);
-                ui.label(egui::RichText::new(&skill.skill_name).size(14.0));
+                ui.label(egui::RichText::new(skill.skill_name).size(14.0));
                 ui.label(format!("Level: {} / {}", eff_level, skill.max_level));
                 if is_learned {
                     ui.label(format!("SP Cost: {}", skill.spell_point_cost));
@@ -1914,11 +1929,13 @@ impl GameUi {
                     if !skill.required_skills.is_empty() {
                         ui.add_space(2.0);
                         ui.label("Requires:");
-                        for &(req_id, req_lvl) in &skill.required_skills {
-                            let req_name = all_skills.get(&req_id).map(|s| s.skill_name.as_str()).unwrap_or("???");
-                            let req_eff = effective_levels.get(&req_id).copied().unwrap_or(0);
-                            let met = req_eff >= req_lvl;
-                            let text = format!("  {} Lv{}/{}", req_name, req_eff, req_lvl);
+                        for (req_id, req_lvl) in skill.required_skills {
+                            let rid = req_id.0 as u32;
+                            let rlvl = req_lvl.0;
+                            let req_name = all_skills.get(&rid).map(|s| s.skill_name.as_str()).unwrap_or("???");
+                            let req_eff = effective_levels.get(&rid).copied().unwrap_or(0);
+                            let met = req_eff >= rlvl;
+                            let text = format!("  {} Lv{}/{}", req_name, req_eff, rlvl);
                             if met {
                                 ui.label(text);
                             } else {
