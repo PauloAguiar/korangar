@@ -192,8 +192,6 @@ impl GameUiTheme {
     }
 
     fn bar_bg(&self) -> egui::Color32 { Self::rgba(self.bar_background) }
-    fn slot_bg(&self) -> egui::Color32 { Self::rgba(self.slot_background) }
-    fn slot_border32(&self) -> egui::Color32 { Self::rgba(self.slot_border) }
     fn panel_bg(&self) -> egui::Color32 { Self::rgba(self.panel_background) }
     fn text32(&self) -> egui::Color32 { Self::rgb(self.text_color) }
     fn text_muted32(&self) -> egui::Color32 { Self::rgb(self.text_muted) }
@@ -666,6 +664,7 @@ enum DragSource {
 }
 
 /// Actions produced by the game UI that the main loop should handle.
+#[allow(dead_code)]
 pub(crate) enum GameUiAction {
     /// Activate a hotbar slot (tab, slot).
     ActivateHotbarSlot { tab: u16, slot: u16 },
@@ -806,13 +805,13 @@ impl GameUi {
         let mut capturing_key_for_slot = self.capturing_key_for_slot;
         let mut dragging_from = self.dragging_from.clone();
 
-        let mut full_output = self.egui_ctx.run(raw_input, |ctx| {
-            ctx.style_mut(|style| style.interaction.tooltip_delay = 0.05);
+        let mut full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
+            ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.05);
             ctx.set_visuals(saved_state.theme.to_egui_visuals());
 
             // Dimmed background overlay in edit mode.
             if edit_mode {
-                let screen = ctx.screen_rect();
+                let screen = ctx.content_rect();
                 let painter = ctx.layer_painter(egui::LayerId::new(
                     egui::Order::Background,
                     egui::Id::new("edit_dim"),
@@ -976,7 +975,7 @@ impl GameUi {
         }
 
         self.saved_state = saved_state;
-        self.wants_pointer = self.egui_ctx.is_using_pointer() || self.egui_ctx.wants_pointer_input();
+        self.wants_pointer = self.egui_ctx.egui_is_using_pointer() || self.egui_ctx.egui_wants_pointer_input();
 
         let platform_output = std::mem::take(&mut full_output.platform_output);
         self.egui_winit_state
@@ -1077,8 +1076,8 @@ impl GameUi {
                 .title_bar(false)
                 .resizable(false)
                 .default_pos(egui::pos2(
-                    ctx.screen_rect().center().x - 120.0,
-                    ctx.screen_rect().center().y - 100.0,
+                    ctx.content_rect().center().x - 120.0,
+                    ctx.content_rect().center().y - 100.0,
                 ))
                 .movable(true)
                 .order(egui::Order::Foreground)
@@ -1090,7 +1089,7 @@ impl GameUi {
                         .stroke(egui::Stroke::new(1.0, border)),
                 )
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().max_height(ctx.screen_rect().height() - 60.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - 60.0).show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.label(
                             egui::RichText::new("Edit UI Layout")
@@ -1624,7 +1623,7 @@ impl GameUi {
         // Fixed width to fit the 7-column grid; vertically resizable.
         let grid_width = Self::SKILL_TREE_COLUMNS as f32 * (44.0 + 10.0) - 10.0;
         let window_width = grid_width + 40.0; // inner margin + scrollbar + padding
-        let screen_height = ctx.screen_rect().height();
+        let screen_height = ctx.content_rect().height();
         let default_height = (screen_height - 40.0).max(200.0); // fill screen minus a small margin
         egui::Window::new("Skills")
             .resizable([false, true])
@@ -1935,7 +1934,7 @@ impl GameUi {
     // ── Grid and guide lines ──────────────────────────────────
 
     fn draw_grid(ctx: &egui::Context, grid_size: f32) {
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Background,
             egui::Id::new("snap_grid"),
@@ -1956,7 +1955,7 @@ impl GameUi {
     }
 
     fn draw_guide_lines_for_dragged(ctx: &egui::Context, panels: &[egui::Rect]) {
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::new("guide_lines"),
@@ -2127,7 +2126,7 @@ impl GameUi {
             .inner_margin(egui::Margin::same(4));
 
         let saved_pos = state.status_effects_pos.map(|p| egui::pos2(p[0], p[1]));
-        let fallback_pos = egui::pos2(ctx.screen_rect().right() - 200.0, 10.0);
+        let fallback_pos = egui::pos2(ctx.content_rect().right() - 200.0, 10.0);
 
         let mut win = egui::Window::new("status_effects")
             .title_bar(false)
@@ -2348,7 +2347,7 @@ impl GameUi {
             .inner_margin(egui::Margin::same(4));
 
         let total_width = SLOTS_PER_ROW as f32 * slot_size + (SLOTS_PER_ROW - 1) as f32 * 4.0 + 8.0;
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
 
         let saved_pos = bar_state.pos.map(|p| egui::pos2(p[0], p[1]));
         let fallback_pos = egui::pos2(
@@ -2561,7 +2560,7 @@ impl GameUi {
             .corner_radius(theme.bar_corner_radius)
             .inner_margin(egui::Margin::same(4));
 
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let saved_pos = state.floating_slots[floating_index].pos.map(|p| egui::pos2(p[0], p[1]));
         let fallback_pos = egui::pos2(
             10.0 + floating_index as f32 * (slot_size + 16.0),
@@ -2775,12 +2774,12 @@ impl GameUi {
         if has_key {
             if ui.button("Change Hotkey...").clicked() {
                 *capturing_key_for_slot = Some((tab, slot_index));
-                ui.close_menu();
+                ui.close();
             }
         } else {
             if ui.button("Set Hotkey...").clicked() {
                 *capturing_key_for_slot = Some((tab, slot_index));
-                ui.close_menu();
+                ui.close();
             }
         }
 
@@ -2788,7 +2787,7 @@ impl GameUi {
         if slot.is_some() {
             if ui.button("Clear").clicked() {
                 actions.push(GameUiAction::ClearHotbarSlot { tab, slot: slot_index });
-                ui.close_menu();
+                ui.close();
             }
         } else {
             ui.label(
@@ -2839,7 +2838,7 @@ impl GameUi {
             None => {}
         }
 
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("key_capture_overlay")));
         painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(160));
 
