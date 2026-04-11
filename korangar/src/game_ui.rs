@@ -1712,6 +1712,7 @@ impl GameUi {
             grid_position: usize,
             max_level: u16,
             can_select_level: bool,
+            is_passive: bool,
             required_skills: &'a hashbrown::HashMap<korangar_simulation::SkillId, korangar_simulation::SkillLevel>,
             spell_point_cost: u16,
             upgradable: bool,
@@ -1725,6 +1726,7 @@ impl GameUi {
                 grid_position: grid_pos,
                 max_level: learnable.maximum_level.0,
                 can_select_level: learnable.can_select_level,
+                is_passive: learned.map(|l| l.skill_type == korangar_simulation::SkillType::Passive).unwrap_or(false),
                 required_skills: &learnable.required_skills,
                 spell_point_cost: learned.map(|l| l.spell_point_cost).unwrap_or(0),
                 upgradable: learned.map(|l| l.upgradable).unwrap_or(false),
@@ -1767,8 +1769,8 @@ impl GameUi {
             // All skills are interactive (click to spend, or drag if learned).
             let response = ui.interact(rect, egui::Id::new("skill_cell").with(skill.skill_id), egui::Sense::click_and_drag());
 
-            // Drag (only for learned skills).
-            if is_learned && response.drag_started() {
+            // Drag (only for learned, non-passive skills).
+            if is_learned && !skill.is_passive && response.drag_started() {
                 *dragging_from = Some(DragSource::SkillWindow {
                     skill_id: skill.skill_id,
                     skill_level: eff_level,
@@ -1912,15 +1914,21 @@ impl GameUi {
                 ui.label(egui::RichText::new(skill.skill_name).size(14.0));
                 ui.label(format!("Level: {} / {}", eff_level, skill.max_level));
                 if is_learned {
-                    ui.label(format!("SP Cost: {}", skill.spell_point_cost));
+                    if skill.is_passive {
+                        ui.label(egui::RichText::new("Passive").italics());
+                    } else {
+                        ui.label(format!("SP Cost: {}", skill.spell_point_cost));
+                    }
                     if skill.can_select_level {
                         ui.label(egui::RichText::new("Supports level selection").italics());
                     }
                     if skill.upgradable && eff_level < skill.max_level {
                         ui.label(egui::RichText::new("Click to level up").italics());
                     }
-                    ui.add_space(2.0);
-                    ui.label(egui::RichText::new("Drag to hotbar to assign").italics());
+                    if !skill.is_passive {
+                        ui.add_space(2.0);
+                        ui.label(egui::RichText::new("Drag to hotbar to assign").italics());
+                    }
                 } else {
                     ui.label(egui::RichText::new("Not yet learned").italics());
                     if can_level_up {
