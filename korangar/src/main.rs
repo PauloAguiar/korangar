@@ -382,8 +382,11 @@ impl Client {
         // We can only apply the graphic changes and reconfigure the surface once the
         // previous image was presented. Moving this function to the end of the
         // function results in surface configuration errors under DX12.
-        profile_block!("update settings");
+        #[cfg(feature = "debug")]
+        let settings_measurement = Profiler::start_measurement("update settings");
         self.update_settings();
+        #[cfg(feature = "debug")]
+        settings_measurement.stop();
 
         // TODO: Shouldn't this happen later? After the scaling has been potentially
         // changed by the UI.

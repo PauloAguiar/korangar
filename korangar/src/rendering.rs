@@ -141,7 +141,8 @@ impl Client {
 
         // Tessellate and submit the game UI draw data produced during the
         // logic phase. Only the GPU work happens here.
-        profile_block!("game ui draw");
+        #[cfg(feature = "debug")]
+        let game_ui_draw_measurement = Profiler::start_measurement("game ui draw");
         let game_ui_command_buffer: Option<wgpu::CommandBuffer> = if let Some(game_ui) = self.game_ui.as_mut() {
             let window_size = self.graphics_engine.get_window_size();
             let frame_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -155,6 +156,8 @@ impl Client {
         } else {
             None
         };
+        #[cfg(feature = "debug")]
+        game_ui_draw_measurement.stop();
 
         // Main map update and render loop
         if let Some(map) = self.map.as_ref() {
