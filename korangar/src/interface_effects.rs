@@ -84,12 +84,8 @@ impl Client {
                     self.interface.open_window(EquipmentWindow::new(client_state().inventory().items()));
                 }
                 InterfaceEffect::OpenSkillTreeWindow => {
-                    self.interface.open_window(SkillTreeWindow::new(
-                        client_state().skill_tree_window(),
-                        client_state().skill_tree().layout(),
-                        client_state().skill_tree().skills(),
-                        this_player().manually_asserted().skill_points(),
-                    ));
+                    // Legacy skill tree window replaced by egui skills window.
+                    // Toggled via game_ui.toggle_skills_window() in ui_action.rs.
                 }
                 InterfaceEffect::OpenStatsWindow => {
                     self.interface.open_window(StatsWindow::new(this_player().manually_asserted()));

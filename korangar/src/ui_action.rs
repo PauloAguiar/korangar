@@ -24,7 +24,9 @@ impl Client {
                 self.toggle_gameplay_window(WindowClass::Equipment, InterfaceEffect::OpenEquipmentWindow);
             }
             UiEvent::ToggleSkillTreeWindow => {
-                self.toggle_gameplay_window(WindowClass::SkillTree, InterfaceEffect::OpenSkillTreeWindow);
+                if let Some(game_ui) = self.game_ui.as_mut() {
+                    game_ui.toggle_skills_window();
+                }
             }
             UiEvent::ToggleStatsWindow => {
                 self.toggle_gameplay_window(WindowClass::Stats, InterfaceEffect::OpenStatsWindow);

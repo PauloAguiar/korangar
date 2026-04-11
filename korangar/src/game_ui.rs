@@ -743,6 +743,10 @@ impl GameUi {
         }
     }
 
+    pub fn toggle_skills_window(&mut self) {
+        self.saved_state.show_skills_window = !self.saved_state.show_skills_window;
+    }
+
     pub fn save_state(&self) {
         if let Some(parent) = PathBuf::from(GAME_UI_STATE_FILE).parent() {
             let _ = std::fs::create_dir_all(parent);

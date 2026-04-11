@@ -9,6 +9,7 @@ use crate::loaders::Sprite;
 use crate::state::ClientState;
 use crate::world::{Actions, Library, SkillListKey, SkillListRequirements, SpriteAnimationState};
 
+#[allow(dead_code)]
 pub struct LearnedSkillPath<A, B> {
     learnable_skill_path: A,
     skills_path: B,
