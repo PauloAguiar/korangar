@@ -858,28 +858,50 @@ impl GameUi {
                         egui::Order::Tooltip,
                         egui::Id::new("drag_ghost"),
                     ));
-                    let ghost_size = 28.0;
+                    let ghost_size = 36.0;
                     let ghost_rect = egui::Rect::from_center_size(pos, egui::vec2(ghost_size, ghost_size));
                     painter.rect_filled(ghost_rect, 4.0, egui::Color32::from_black_alpha(180));
                     painter.rect_stroke(ghost_rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
-                    let (label, color) = match source {
+
+                    // Try to render sprite icon, fall back to letter.
+                    let tex_id = match source {
                         DragSource::HotbarSlot { tab, slot } => {
                             let slot_content = Self::get_slot_content(*tab, *slot, hotbar, extended_tab0, extended_tab1);
                             match slot_content {
                                 Some(HotbarSlotContent::Skill { skill, .. }) => {
-                                    (skill.skill_name.chars().next().unwrap_or('?').to_string(), saved_state.theme.skill_color32())
+                                    self.skill_texture_cache.get(&(skill.skill_id.0 as u32)).copied()
                                 }
-                                Some(HotbarSlotContent::Item { name, .. }) => {
-                                    (name.chars().next().unwrap_or('?').to_string(), saved_state.theme.item_color32())
-                                }
-                                None => ("?".to_string(), egui::Color32::GRAY),
+                                _ => None,
                             }
                         }
-                        DragSource::SkillWindow { skill_name, .. } => {
-                            (skill_name.chars().next().unwrap_or('?').to_string(), saved_state.theme.skill_color32())
+                        DragSource::SkillWindow { skill_id, .. } => {
+                            self.skill_texture_cache.get(skill_id).copied()
                         }
                     };
-                    painter.text(ghost_rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(ghost_size * 0.5), color);
+                    let icon_rect = ghost_rect.shrink(3.0);
+                    if let Some(tex_id) = tex_id {
+                        painter.image(tex_id, icon_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    } else {
+                        // Fallback to letter.
+                        let (label, color) = match source {
+                            DragSource::HotbarSlot { tab, slot } => {
+                                let slot_content = Self::get_slot_content(*tab, *slot, hotbar, extended_tab0, extended_tab1);
+                                match slot_content {
+                                    Some(HotbarSlotContent::Skill { skill, .. }) => {
+                                        (skill.skill_name.chars().next().unwrap_or('?').to_string(), saved_state.theme.skill_color32())
+                                    }
+                                    Some(HotbarSlotContent::Item { name, .. }) => {
+                                        (name.chars().next().unwrap_or('?').to_string(), saved_state.theme.item_color32())
+                                    }
+                                    None => ("?".to_string(), egui::Color32::GRAY),
+                                }
+                            }
+                            DragSource::SkillWindow { skill_name, .. } => {
+                                (skill_name.chars().next().unwrap_or('?').to_string(), saved_state.theme.skill_color32())
+                            }
+                        };
+                        painter.text(ghost_rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(ghost_size * 0.5), color);
+                    }
                 }
             }
 
