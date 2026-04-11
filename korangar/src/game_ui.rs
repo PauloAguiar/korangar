@@ -840,12 +840,23 @@ impl GameUi {
                 }
             }
 
-            // If a drag ended this frame without landing on a slot, handle cleanup.
+            // If a drag ended this frame without landing on a different slot, handle cleanup.
+            // The drop handlers set dragging_from = None when a slot accepts the drop.
+            // If we get here with dragging_from still set, no slot accepted it.
             if let Some(ref source) = dragging_from {
                 if ctx.input(|i| i.pointer.any_released()) {
-                    // Only clear the hotbar slot when dragging away from a hotbar slot.
-                    if let DragSource::HotbarSlot { tab, slot } = source {
-                        actions.push(GameUiAction::ClearHotbarSlot { tab: *tab, slot: *slot });
+                    // Check if the pointer is over any hotbar panel — if so, the user
+                    // released on the same cell, so keep the skill. If released outside
+                    // all panels, clear the source slot (drag-away-to-remove).
+                    let released_on_panel = ctx.input(|i| {
+                        i.pointer.hover_pos().is_some_and(|pos| {
+                            panel_rects.iter().any(|r| r.contains(pos))
+                        })
+                    });
+                    if !released_on_panel {
+                        if let DragSource::HotbarSlot { tab, slot } = source {
+                            actions.push(GameUiAction::ClearHotbarSlot { tab: *tab, slot: *slot });
+                        }
                     }
                     dragging_from = None;
                 }
