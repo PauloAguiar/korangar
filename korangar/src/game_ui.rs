@@ -816,7 +816,7 @@ impl GameUi {
                     ctx, bar_index, hotbar, extended_tab0, extended_tab1,
                     &mut actions, &mut saved_state, edit_mode,
                     hotbar_key_labels, &mut capturing_key_for_slot,
-                    &mut dragging_from,
+                    &mut dragging_from, &self.skill_texture_cache,
                 ) {
                     panel_rects.push(rect);
                 }
@@ -834,7 +834,7 @@ impl GameUi {
                     ctx, fi, hotbar, extended_tab0, extended_tab1,
                     &mut actions, &mut saved_state, edit_mode,
                     hotbar_key_labels, &mut capturing_key_for_slot,
-                    &mut dragging_from,
+                    &mut dragging_from, &self.skill_texture_cache,
                 ) {
                     panel_rects.push(rect);
                 }
@@ -2351,6 +2351,7 @@ impl GameUi {
         hotbar_key_labels: &[String],
         capturing_key_for_slot: &mut Option<(u16, u16)>,
         dragging_from: &mut Option<DragSource>,
+        texture_cache: &hashbrown::HashMap<u32, egui::TextureId>,
     ) -> Option<egui::Rect> {
         let bar_state = &state.bars[bar_index];
         let slot_size = bar_state.size;
@@ -2478,10 +2479,17 @@ impl GameUi {
                         let text_scale = theme.slot_text_scale;
                         match slot {
                             Some(HotbarSlotContent::Skill { skill, selected_level }) => {
-                                let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
-                                let sc = theme.skill_color;
-                                let color = egui::Color32::from_rgba_premultiplied(sc[0], sc[1], sc[2], content_alpha);
-                                ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44 * text_scale), color);
+                                let icon_rect = draw_rect.shrink(3.0);
+                                let sid = skill.skill_id.0 as u32;
+                                if let Some(&tex_id) = texture_cache.get(&sid) {
+                                    let tint = egui::Color32::from_white_alpha(content_alpha);
+                                    ui.painter().image(tex_id, icon_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+                                } else {
+                                    let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
+                                    let sc = theme.skill_color;
+                                    let color = egui::Color32::from_rgba_premultiplied(sc[0], sc[1], sc[2], content_alpha);
+                                    ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44 * text_scale), color);
+                                }
                                 ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", selected_level.0), egui::FontId::proportional(slot_size * 0.28 * text_scale), {
                                     let [r, g, b] = theme.text_color;
                                     egui::Color32::from_rgba_unmultiplied(r, g, b, (180.0 * alpha_mul) as u8)
@@ -2567,6 +2575,7 @@ impl GameUi {
         hotbar_key_labels: &[String],
         capturing_key_for_slot: &mut Option<(u16, u16)>,
         dragging_from: &mut Option<DragSource>,
+        texture_cache: &hashbrown::HashMap<u32, egui::TextureId>,
     ) -> Option<egui::Rect> {
         let (tab, absolute_slot) = floating_slot_mapping(floating_index);
         let slot_size = state.floating_slots[floating_index].size;
@@ -2684,10 +2693,17 @@ impl GameUi {
                 let text_scale = theme.slot_text_scale;
                 match slot {
                     Some(HotbarSlotContent::Skill { skill, selected_level }) => {
-                        let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
-                        let sc = theme.skill_color;
-                        let color = egui::Color32::from_rgba_premultiplied(sc[0], sc[1], sc[2], content_alpha);
-                        ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44 * text_scale), color);
+                        let icon_rect = draw_rect.shrink(3.0);
+                        let sid = skill.skill_id.0 as u32;
+                        if let Some(&tex_id) = texture_cache.get(&sid) {
+                            let tint = egui::Color32::from_white_alpha(content_alpha);
+                            ui.painter().image(tex_id, icon_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+                        } else {
+                            let initial = skill.skill_name.chars().next().unwrap_or('?').to_string();
+                            let sc = theme.skill_color;
+                            let color = egui::Color32::from_rgba_premultiplied(sc[0], sc[1], sc[2], content_alpha);
+                            ui.painter().text(draw_rect.center(), egui::Align2::CENTER_CENTER, &initial, egui::FontId::proportional(slot_size * 0.44 * text_scale), color);
+                        }
                         ui.painter().text(egui::pos2(draw_rect.max.x - 2.0, draw_rect.max.y - 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}", selected_level.0), egui::FontId::proportional(slot_size * 0.28 * text_scale), {
                                     let [r, g, b] = theme.text_color;
                                     egui::Color32::from_rgba_unmultiplied(r, g, b, (180.0 * alpha_mul) as u8)
