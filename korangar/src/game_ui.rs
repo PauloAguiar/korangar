@@ -625,6 +625,12 @@ impl Default for GameUiState {
     }
 }
 
+/// Cursor sprite info for rendering the game cursor in egui.
+pub(crate) struct CursorInfo {
+    /// (texture, offset_x, offset_y, width, height) for each sprite clip.
+    pub sprites: Vec<(std::sync::Arc<crate::graphics::Texture>, f32, f32, f32, f32)>,
+}
+
 /// Full skill tree snapshot organized by class tabs for the egui skills window.
 ///
 /// Built in main.rs each frame. Fields are kept cheap to construct by using
@@ -696,6 +702,8 @@ pub(crate) struct GameUi {
     skill_texture_cache: hashbrown::HashMap<u32, egui::TextureId>,
     /// Pending skill point allocations (skill IDs, may repeat). Cleared on confirm/reset.
     pending_skill_points: Vec<u32>,
+    /// Maps cursor texture pointer → egui TextureId.
+    cursor_texture_cache: hashbrown::HashMap<usize, egui::TextureId>,
     /// Draw data produced by [`Self::update`], consumed by [`Self::draw`].
     pending_output: Option<egui::FullOutput>,
 }
@@ -739,8 +747,13 @@ impl GameUi {
             dragging_from: None,
             skill_texture_cache: hashbrown::HashMap::new(),
             pending_skill_points: Vec::new(),
+            cursor_texture_cache: hashbrown::HashMap::new(),
             pending_output: None,
         }
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragging_from.is_some()
     }
 
     pub fn toggle_skills_window(&mut self) {
@@ -780,6 +793,7 @@ impl GameUi {
         hotbar_key_labels: &[String],
         skill_tree: &SkillTreeSnapshot<'_>,
         device: &wgpu::Device,
+        cursor_info: Option<&CursorInfo>,
     ) -> Vec<GameUiAction> {
         let raw_input = self.egui_winit_state.take_egui_input(window);
 
@@ -982,6 +996,37 @@ impl GameUi {
                 }
 
                 Self::draw_guide_lines_for_dragged(ctx, &panel_rects);
+            }
+
+            // Always paint the game cursor via egui so it renders on top of everything.
+            if let Some(cursor) = cursor_info {
+                if let Some(mouse_pos) = ctx.input(|i| i.pointer.latest_pos()) {
+                    let painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::new("game_cursor_layer"),
+                    ));
+                    for (texture, offset_x, offset_y, width, height) in &cursor.sprites {
+                        let tex_id_key = std::sync::Arc::as_ptr(texture) as usize;
+                        let egui_tex = *self.cursor_texture_cache.entry(tex_id_key).or_insert_with(|| {
+                            self.egui_renderer.register_native_texture(
+                                device,
+                                texture.get_texture_view(),
+                                wgpu::FilterMode::Nearest,
+                            )
+                        });
+                        let pos = egui::pos2(
+                            mouse_pos.x + offset_x - width * 0.5,
+                            mouse_pos.y + offset_y - height * 0.5,
+                        );
+                        let rect = egui::Rect::from_min_size(pos, egui::vec2(*width, *height));
+                        painter.image(
+                            egui_tex,
+                            rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                }
             }
         });
 

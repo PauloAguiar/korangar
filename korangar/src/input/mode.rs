@@ -32,11 +32,13 @@ impl From<MouseInputMode> for MouseMode<ClientState> {
     }
 }
 
+#[allow(dead_code)]
 pub enum Grabbed {
     Texture(Arc<Texture>),
     Action(Arc<Sprite>, Arc<Actions>, SpriteAnimationState),
 }
 
+#[allow(dead_code)]
 pub trait MouseModeExt {
     fn is_rotating_camera(&self) -> bool;
 

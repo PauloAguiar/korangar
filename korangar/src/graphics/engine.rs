@@ -985,6 +985,7 @@ impl GraphicsEngine {
         #[cfg_attr(not(feature = "debug"), allow(unused_mut))]
         let mut buffers = vec![
             prepare_command_buffer,
+            interface_command_buffer,
             picker_command_buffer,
             directional_shadow_command_buffer,
             point_shadow_command_buffer,
@@ -994,13 +995,10 @@ impl GraphicsEngine {
             post_processing_command_buffer,
         ];
 
-        // Game UI (egui) renders after post-processing but before the
-        // korangar-interface layer so the cursor stays on top.
+        // Game UI (egui) renders last so it's on top of everything.
         if let Some(game_ui) = game_ui_command_buffer {
             buffers.push(game_ui);
         }
-
-        buffers.push(interface_command_buffer);
 
         #[cfg(feature = "debug")]
         if let Some(overlay) = overlay_command_buffer {

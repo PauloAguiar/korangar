@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use std::ops::Mul;
+
+use cgmath::Array;
 use korangar_interface::application::Clip;
 use korangar_simulation::ClientTick;
 
@@ -108,6 +111,66 @@ impl MouseCursor {
         }
     }
 
+    /// Returns the textures, positions, and sizes for the current cursor frame
+    /// so they can be painted in egui. Each entry is (texture, offset_x, offset_y, width, height).
+    pub fn get_cursor_sprites(&self, scaling: f32, state_override: Option<MouseCursorState>) -> Vec<(Arc<crate::graphics::Texture>, f32, f32, f32, f32)> {
+        if !self.shown {
+            return Vec::new();
+        }
+
+        let cursor_state = state_override.unwrap_or(self.cursor_state);
+
+        let direction = match cursor_state {
+            MouseCursorState::Default | MouseCursorState::Click | MouseCursorState::RotateCamera => 0,
+            _ => 7,
+        };
+
+        const HOVER_ITEM_FRAME: usize = 0;
+        const PICKUP_FRAME: usize = 2;
+
+        let frame_index = match cursor_state {
+            MouseCursorState::HoverItem => Some(HOVER_ITEM_FRAME),
+            MouseCursorState::PickUpItem => Some(PICKUP_FRAME),
+            MouseCursorState::GrabResource => Some(PICKUP_FRAME),
+            _ => None,
+        };
+
+        let action_index = self.animation_state.get_action_index(direction);
+        let (action_index, frame_index) = if let Some(fi) = frame_index {
+            (action_index, fi)
+        } else {
+            let delay = self.actions.delays[action_index % self.actions.delays.len()];
+            let factor = delay * 50.0;
+            let frame = (f64::from(self.animation_state.time) / f64::from(factor)) as usize;
+            (action_index, frame)
+        };
+
+        let action = &self.actions.actions[action_index % self.actions.actions.len()];
+        let motion = &action.motions[frame_index % action.motions.len()];
+
+        let mut result = Vec::new();
+        for sprite_clip in &motion.sprite_clips {
+            let Some(texture) = self.sprite.textures.get(sprite_clip.sprite_number as usize) else {
+                continue;
+            };
+            let offset = sprite_clip.position.map(|c| c as f32);
+            let dimensions = sprite_clip
+                .size
+                .unwrap_or_else(|| {
+                    let image_size = texture.get_size();
+                    cgmath::Vector2::new(image_size.width, image_size.height)
+                })
+                .map(|c| c as f32);
+            let zoom = sprite_clip.zoom.unwrap_or(1.0) * scaling;
+            let zoom2 = sprite_clip.zoom2.unwrap_or_else(|| cgmath::Vector2::from_value(1.0));
+            let final_size = dimensions.zip(zoom2, f32::mul) * zoom;
+
+            result.push((texture.clone(), offset.x, offset.y, final_size.x, final_size.y));
+        }
+        result
+    }
+
+    #[allow(dead_code)]
     #[cfg_attr(feature = "debug", korangar_debug::profile("render mouse cursor"))]
     pub fn render(
         &self,

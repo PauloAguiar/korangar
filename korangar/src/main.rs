@@ -613,6 +613,18 @@ impl Client {
                 available_skill_points,
             };
 
+            // Build cursor info for egui cursor rendering.
+            // Use the grab cursor when dragging a skill from the skill window.
+            let cursor_override = if game_ui.is_dragging() {
+                Some(crate::interface::cursor::MouseCursorState::Grab)
+            } else {
+                None
+            };
+            let scaling = *self.client_state.follow(client_state().interface_settings().scaling());
+            let cursor_info = crate::game_ui::CursorInfo {
+                sprites: self.mouse_cursor.get_cursor_sprites(scaling.get_factor(), cursor_override),
+            };
+
             let ui_actions = game_ui.update(
                 window,
                 &shared_status_effects,
@@ -623,6 +635,7 @@ impl Client {
                 &hotbar_key_labels,
                 &skill_tree_snapshot,
                 self.graphics_engine.device(),
+                Some(&cursor_info),
             );
 
             for action in ui_actions {

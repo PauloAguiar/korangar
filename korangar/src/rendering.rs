@@ -873,7 +873,12 @@ impl Client {
                     );
                 }
 
-                if self.show_interface {
+                // When playing, the cursor is rendered via the egui layer in
+                // game_ui.rs so it stays on top of all UI windows. In the
+                // lobby (not playing), use the old renderer path.
+                let game_ui_renders_cursor = currently_playing
+                    && self.game_ui.is_some();
+                if self.show_interface && !game_ui_renders_cursor {
                     self.mouse_cursor.render(
                         &self.top_interface_renderer,
                         input_report.mouse_position,
