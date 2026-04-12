@@ -804,6 +804,7 @@ impl GameUi {
         let mut capturing_key_for_slot = self.capturing_key_for_slot;
         let mut dragging_from = self.dragging_from.clone();
 
+        let mut wants_pointer = false;
         let mut full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
             ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.05);
             ctx.set_visuals(saved_state.theme.to_egui_visuals());
@@ -998,6 +999,17 @@ impl GameUi {
                 Self::draw_guide_lines_for_dragged(ctx, &panel_rects);
             }
 
+            // Determine if the pointer is over any of our interactive panels.
+            let pointer_over_panel = ctx.input(|i| {
+                i.pointer.hover_pos().is_some_and(|pos| {
+                    panel_rects.iter().any(|r| r.contains(pos))
+                })
+            });
+            wants_pointer = ctx.egui_is_using_pointer()
+                || pointer_over_panel
+                || (saved_state.show_skills_window && ctx.is_pointer_over_egui())
+                || edit_mode;
+
             // Always paint the game cursor via egui so it renders on top of everything.
             if let Some(cursor) = cursor_info {
                 if let Some(mouse_pos) = ctx.input(|i| i.pointer.latest_pos()) {
@@ -1041,10 +1053,7 @@ impl GameUi {
         }
 
         self.saved_state = saved_state;
-        // Claim pointer when egui is actively using it (dragging a slider, clicking a
-        // button) or when the pointer is hovering a window (not just any painted layer).
-        self.wants_pointer = self.egui_ctx.egui_is_using_pointer()
-            || self.egui_ctx.is_pointer_over_egui();
+        self.wants_pointer = wants_pointer;
 
         let platform_output = std::mem::take(&mut full_output.platform_output);
         self.egui_winit_state
