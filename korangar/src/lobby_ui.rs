@@ -47,6 +47,8 @@ pub(crate) enum LobbyUiAction {
         service_index: usize,
         username: String,
         password: String,
+        remember_username: bool,
+        remember_password: bool,
     },
     SelectServer {
         index: usize,
@@ -334,7 +336,7 @@ impl LobbyUi {
                             ui.add_space(12.0);
 
                             // Service selector.
-                            if services.len() > 1 {
+                            if !services.is_empty() {
                                 ui.label("Service");
                                 let current_name = services.get(*selected_service)
                                     .map(|(n, _)| n.as_str())
@@ -394,6 +396,8 @@ impl LobbyUi {
                                     service_index: *selected_service,
                                     username: username.clone(),
                                     password: password.clone(),
+                                    remember_username: *remember_username,
+                                    remember_password: *remember_password,
                                 });
                             }
                         });
@@ -444,21 +448,25 @@ impl LobbyUi {
         switch_origin: &mut Option<usize>,
         actions: &mut Vec<LobbyUiAction>,
     ) {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
+        let card_width = 170.0;
+        let card_height = 140.0;
+        let spacing = 8.0;
+        let cols = 5.min(slots.len().max(1));
+        let grid_width = cols as f32 * card_width + (cols.saturating_sub(1)) as f32 * spacing;
+
+        egui::Window::new("Select Character")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .fixed_size(egui::vec2(grid_width + 40.0, 0.0)) // auto-height
+            .frame(
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_black_alpha(200))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::same(20)),
+            )
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
-
-                    ui.label(egui::RichText::new("Select Character").size(20.0).color(egui::Color32::WHITE));
-                    ui.add_space(16.0);
-
-                    // Character grid — 5 columns.
-                    let card_width = 170.0;
-                    let card_height = 140.0;
-                    let spacing = 8.0;
-                    let cols = 5.min(slots.len());
-
                     egui::Grid::new("char_grid")
                         .spacing(egui::vec2(spacing, spacing))
                         .show(ui, |ui| {
@@ -487,19 +495,17 @@ impl LobbyUi {
 
                                 if let Some(character) = slot {
                                     // Character info.
-                                    let name_pos = egui::pos2(rect.center().x, rect.min.y + 12.0);
-                                    ui.painter().text(name_pos, egui::Align2::CENTER_TOP, &character.name,
+                                    ui.painter().text(egui::pos2(rect.center().x, rect.min.y + 15.0), egui::Align2::CENTER_TOP, &character.name,
                                         egui::FontId::proportional(15.0), egui::Color32::from_rgb(255, 200, 100));
 
                                     let info = format!("Base Lv {} / Job Lv {}", character.base_level, character.job_level);
-                                    ui.painter().text(egui::pos2(rect.center().x, rect.min.y + 32.0), egui::Align2::CENTER_TOP,
-                                        &info, egui::FontId::proportional(11.0), egui::Color32::from_white_alpha(200));
+                                    ui.painter().text(egui::pos2(rect.center().x, rect.min.y + 38.0), egui::Align2::CENTER_TOP,
+                                        &info, egui::FontId::proportional(12.0), egui::Color32::from_white_alpha(200));
 
                                     let map_display = character.map_name.strip_suffix(".gat").unwrap_or(&character.map_name);
-                                    ui.painter().text(egui::pos2(rect.center().x, rect.min.y + 48.0), egui::Align2::CENTER_TOP,
-                                        map_display, egui::FontId::proportional(10.0), egui::Color32::from_white_alpha(140));
+                                    ui.painter().text(egui::pos2(rect.center().x, rect.min.y + 58.0), egui::Align2::CENTER_TOP,
+                                        map_display, egui::FontId::proportional(11.0), egui::Color32::from_white_alpha(140));
 
-                                    // Handle click.
                                     if response.clicked() {
                                         if let Some(origin) = *switch_origin {
                                             if origin != i {
@@ -511,7 +517,6 @@ impl LobbyUi {
                                         }
                                     }
 
-                                    // Right-click context menu.
                                     response.context_menu(|ui| {
                                         if ui.button("Delete").clicked() {
                                             actions.push(LobbyUiAction::DeleteCharacter { character_id: character.character_id });
@@ -523,7 +528,6 @@ impl LobbyUi {
                                         }
                                     });
                                 } else {
-                                    // Empty slot.
                                     if is_switch_origin {
                                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Cancel Switch",
                                             egui::FontId::proportional(12.0), egui::Color32::from_white_alpha(180));
@@ -549,9 +553,8 @@ impl LobbyUi {
                             }
                         });
 
-                    ui.add_space(16.0);
+                    ui.add_space(12.0);
 
-                    // Log out button.
                     if ui.add(egui::Button::new("Log Out").min_size(egui::vec2(120.0, 28.0))).clicked() {
                         actions.push(LobbyUiAction::LogOut);
                     }

@@ -38,6 +38,25 @@ impl Client {
         match lobby_state {
             korangar_simulation::LobbyState::Disconnected => {
                 if let Some(lobby_ui) = self.lobby_ui.as_mut() {
+                    // Load saved login form state.
+                    let login_settings = self.client_state.follow(client_state().login_settings());
+                    let service_index = login_settings.recent_service_id
+                        .and_then(|id| {
+                            let services = self.client_state.follow(client_state().client_info().services());
+                            services.iter().position(|s| s.service_id() == id)
+                        })
+                        .unwrap_or(0);
+                    let login_settings = self.client_state.follow(client_state().login_settings());
+                    let services = self.client_state.follow(client_state().client_info().services());
+                    let service_id = services.get(service_index).map(|s| s.service_id());
+                    let (username, password, remember_username, remember_password) = if let Some(sid) = service_id {
+                        login_settings.service_settings.get(&sid).map(|ss| {
+                            (ss.username.clone(), ss.password.clone(), ss.remember_username, ss.remember_password)
+                        }).unwrap_or_default()
+                    } else {
+                        Default::default()
+                    };
+                    lobby_ui.set_login_form(username, password, remember_username, remember_password, service_index);
                     lobby_ui.set_screen(crate::lobby_ui::LobbyScreen::Login);
                 }
             }

@@ -791,11 +791,14 @@ impl Client {
             }).collect();
 
             // Build character slot list.
-            let slot_count = client.character_slots.get_slot_count();
-            let char_slots: Vec<Option<crate::lobby_ui::CharacterSlotEntry>> = (0..slot_count).map(|i| {
-                // Access character data through the slots directly.
-                // CharacterSlots doesn't expose slots directly, use the path system.
-                None // TODO: fill from character_slots data
+            let char_slots: Vec<Option<crate::lobby_ui::CharacterSlotEntry>> = client.character_slots.slots().iter().map(|slot| {
+                slot.as_ref().map(|c| crate::lobby_ui::CharacterSlotEntry {
+                    character_id: c.character_id.0,
+                    name: c.name.clone(),
+                    base_level: c.base_level,
+                    job_level: c.job_level,
+                    map_name: c.map_name.clone(),
+                })
             }).collect();
 
             let scaling = *self.client_state.follow(client_state().interface_settings().scaling());
@@ -815,17 +818,34 @@ impl Client {
 
             for action in lobby_actions {
                 match action {
-                    crate::lobby_ui::LobbyUiAction::LogIn { service_index, username, password } => {
-                        let services = self.client_state.follow(client_state().client_info().services());
-                        if let Some(service) = services.get(service_index) {
-                            use crate::loaders::PacketVersion;
-                            let packet_version = service.packet_version.as_ref().map(|pv| match pv {
-                                PacketVersion::_20220406 => 20220406u64,
-                                PacketVersion::Unsupported(v) => *v,
-                            });
+                    crate::lobby_ui::LobbyUiAction::LogIn { service_index, username, password, remember_username, remember_password } => {
+                        use crate::loaders::PacketVersion;
+
+                        // Read service data (immutable borrow ends with this block).
+                        let service_data = {
+                            let services = self.client_state.follow(client_state().client_info().services());
+                            services.get(service_index).map(|s| {
+                                let pv = s.packet_version.as_ref().map(|pv| match pv {
+                                    PacketVersion::_20220406 => 20220406u64,
+                                    PacketVersion::Unsupported(v) => *v,
+                                });
+                                (s.service_id(), s.address.clone(), s.port, pv)
+                            })
+                        };
+
+                        if let Some((sid, address, port, packet_version)) = service_data {
+                            // Save login settings.
+                            let login_settings = self.client_state.follow_mut(client_state().login_settings());
+                            login_settings.recent_service_id = Some(sid);
+                            let entry = login_settings.service_settings.entry(sid).or_default();
+                            entry.username = username.clone();
+                            entry.password = password.clone();
+                            entry.remember_username = remember_username;
+                            entry.remember_password = remember_password;
+
                             self.sim_thread.send_lobby(korangar_simulation::LobbyCommand::Login {
-                                address: service.address.clone(),
-                                port: service.port,
+                                address,
+                                port,
                                 username,
                                 password,
                                 packet_version,

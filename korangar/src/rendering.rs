@@ -159,8 +159,9 @@ impl Client {
         #[cfg(feature = "debug")]
         game_ui_draw_measurement.stop();
 
-        // Lobby UI draw (when not playing).
-        let lobby_ui_command_buffer: Option<wgpu::CommandBuffer> = if let Some(lobby_ui) = self.lobby_ui.as_mut() {
+        // Lobby UI draw (only when not playing).
+        let currently_playing = self.client_state.try_follow(this_player()).is_some();
+        let lobby_ui_command_buffer: Option<wgpu::CommandBuffer> = if !currently_playing && let Some(lobby_ui) = self.lobby_ui.as_mut() {
             let window_size = self.graphics_engine.get_window_size();
             let frame_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
             lobby_ui.draw(

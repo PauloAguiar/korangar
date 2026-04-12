@@ -3,8 +3,10 @@ mod buy;
 mod buy_cart;
 mod buy_or_sell;
 mod cache;
+#[allow(dead_code)]
 mod character_creation;
 mod character_overview;
+#[allow(dead_code)]
 mod character_selection;
 mod chat;
 #[cfg(feature = "debug")]
@@ -21,6 +23,7 @@ mod graphics_settings;
 mod hotbar;
 mod interface_settings;
 mod inventory;
+#[allow(dead_code)]
 mod login;
 #[cfg(feature = "debug")]
 mod maps;
@@ -34,6 +37,7 @@ mod render_options;
 mod respawn;
 mod sell;
 mod sell_cart;
+#[allow(dead_code)]
 mod server_selection;
 #[allow(dead_code)]
 mod skill_tree;
@@ -48,9 +52,7 @@ pub use self::buy::BuyWindow;
 pub use self::buy_cart::BuyCartWindow;
 pub use self::buy_or_sell::BuyOrSellWindow;
 pub use self::cache::WindowCache;
-pub use self::character_creation::CharacterCreationWindow;
 pub use self::character_overview::CharacterOverviewWindow;
-pub use self::character_selection::CharacterSelectionWindow;
 pub use self::chat::{ChatTextBox, ChatWindow, ChatWindowState};
 #[cfg(feature = "debug")]
 pub use self::commands::CommandsWindow;
@@ -66,7 +68,7 @@ pub use self::graphics_settings::GraphicsSettingsWindow;
 pub use self::hotbar::HotbarWindow;
 pub use self::interface_settings::InterfaceSettingsWindow;
 pub use self::inventory::InventoryWindow;
-pub use self::login::{LoginWindow, LoginWindowState, LoginWindowStatePathExt};
+pub use self::login::{LoginWindowState, LoginWindowStatePathExt};
 #[cfg(feature = "debug")]
 pub use self::maps::MapsWindow;
 pub use self::menu::MenuWindow;
@@ -79,7 +81,7 @@ pub use self::render_options::RenderOptionsWindow;
 pub use self::respawn::RespawnWindow;
 pub use self::sell::SellWindow;
 pub use self::sell_cart::SellCartWindow;
-pub use self::server_selection::ServerSelectionWindow;
+// ServerSelectionWindow retired — handled by egui lobby_ui.
 pub use self::skill_tree::{SkillTreeWindowState, SkillTreeWindowStatePathExt};
 pub use self::stats::StatsWindow;
 #[cfg(feature = "debug")]

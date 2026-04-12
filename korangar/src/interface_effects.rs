@@ -26,21 +26,13 @@ impl Client {
                     self.audio_engine.play_sound_effect(key);
                 }
                 InterfaceEffect::OpenServerSelectionWindow => {
-                    self.interface
-                        .open_window(ServerSelectionWindow::new(client_state().character_servers()));
+                    // Handled by egui lobby_ui.
                 }
                 InterfaceEffect::OpenLoginWindow => {
-                    self.interface.open_window(LoginWindow::new(
-                        client_state().login_window(),
-                        client_state().login_settings(),
-                        client_state().client_info(),
-                    ));
+                    // Handled by egui lobby_ui.
                 }
                 InterfaceEffect::OpenCharacterSelectionWindow => {
-                    self.interface.open_window(CharacterSelectionWindow::new(
-                        client_state().character_slots(),
-                        client_state().switch_request(),
-                    ));
+                    // Handled by egui lobby_ui.
                 }
                 InterfaceEffect::OpenCharacterOverviewWindow => {
                     self.interface.open_window(CharacterOverviewWindow::new(
@@ -127,9 +119,8 @@ impl Client {
                     self.interface
                         .open_window(SellWindow::new(client_state().sell_items(), client_state().sell_cart()));
                 }
-                InterfaceEffect::OpenCharacterCreationWindow(slot) => {
-                    self.interface
-                        .open_window(CharacterCreationWindow::new(client_state().create_character_name(), slot));
+                InterfaceEffect::OpenCharacterCreationWindow(_slot) => {
+                    // Handled by egui lobby_ui.
                 }
                 #[cfg(feature = "debug")]
                 InterfaceEffect::OpenMapsWindow => {

@@ -18,6 +18,10 @@ impl CharacterSlots {
         self.slots.len()
     }
 
+    pub fn slots(&self) -> &[Option<CharacterInformation>] {
+        &self.slots
+    }
+
     pub fn add_character(&mut self, character_information: CharacterInformation) {
         let Some(slot) = self.slots.get_mut(character_information.character_number as usize) else {
             panic!("attempted to add character to a slot that doesn't exist");

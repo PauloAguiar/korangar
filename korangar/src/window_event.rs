@@ -103,7 +103,10 @@ impl ApplicationHandler for Client {
         } else {
             false
         };
-        let lobby_ui_wants_pointer = if let Some(lobby_ui) = self.lobby_ui.as_mut()
+        // Only forward events to lobby UI when not playing (to avoid consuming game input).
+        let currently_playing = self.client_state.try_follow(this_player()).is_some();
+        let lobby_ui_wants_pointer = if !currently_playing
+            && let Some(lobby_ui) = self.lobby_ui.as_mut()
             && let Some(window) = self.window.as_ref()
         {
             let _ = lobby_ui.handle_event(window, &event);

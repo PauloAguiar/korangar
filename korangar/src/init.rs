@@ -335,11 +335,7 @@ impl Client {
         let keybinding_settings = crate::settings::PersistentKeybindingSettings::new();
         let keybinding_lookup = keybinding_settings.build_lookup();
 
-        interface.open_window(LoginWindow::new(
-            crate::client_state().login_window(),
-            crate::client_state().login_settings(),
-            crate::client_state().client_info(),
-        ));
+        // Login window is now rendered by egui lobby_ui.
 
         Some(Self {
             game_file_loader,
