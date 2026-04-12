@@ -1,8 +1,6 @@
 use std::string::String;
 use std::sync::Arc;
 
-#[cfg(feature = "debug")]
-use cgmath::Vector2;
 use cgmath::{EuclideanSpace, Point3};
 use korangar_audio::{AudioEngine, SoundEffectKey};
 #[cfg(feature = "debug")]
@@ -14,19 +12,11 @@ use korangar_simulation::{
     WorldPosition,
 };
 use rust_state::{Path, RustState, VecItem};
-#[cfg(feature = "debug")]
-use smallvec::smallvec_inline;
-#[cfg(feature = "debug")]
-use wgpu::{BufferUsages, Device, Queue};
 
 #[cfg(feature = "debug")]
-use crate::graphics::reduce_vertices;
-#[cfg(feature = "debug")]
-use crate::graphics::{BindlessSupport, DebugRectangleInstruction};
+use crate::graphics::DebugRectangleInstruction;
 use crate::graphics::{EntityInstruction, ScreenPosition, ScreenSize};
 use crate::loaders::GameFileLoader;
-#[cfg(feature = "debug")]
-use crate::loaders::{GAT_TILE_SIZE, split_mesh_by_texture};
 use crate::renderer::GameInterfaceRenderer;
 #[cfg(feature = "debug")]
 use crate::renderer::MarkerRenderer;
@@ -34,9 +24,9 @@ use crate::state::ClientState;
 use crate::state::theme::{InterfaceThemeType, WorldTheme};
 use crate::world::{ActionEvent, AnimationData, AnimationState, Camera, FadeDirection, FadeState, IsBabyJob, JobIdentity, Library, Map};
 #[cfg(feature = "debug")]
-use crate::world::{MarkerIdentifier, SubMesh};
+use crate::world::MarkerIdentifier;
 #[cfg(feature = "debug")]
-use crate::{Buffer, Color, ModelVertex};
+use crate::Color;
 
 const MALE_HAIR_LOOKUP: &[usize] = &[2, 2, 1, 7, 5, 4, 3, 6, 8, 9, 10, 12, 11];
 const FEMALE_HAIR_LOOKUP: &[usize] = &[2, 2, 4, 7, 1, 5, 3, 6, 12, 10, 9, 11, 8];

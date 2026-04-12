@@ -499,6 +499,7 @@ impl GraphicsEngine {
     }
 
     #[cfg(feature = "debug")]
+    #[allow(dead_code)]
     pub fn bindless_support(&self) -> BindlessSupport {
         self.capabilities.bindless_support()
     }

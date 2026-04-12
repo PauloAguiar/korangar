@@ -174,7 +174,7 @@ impl LobbyUi {
     ) -> Vec<LobbyUiAction> {
         let raw_input = self.egui_winit_state.take_egui_input(window);
         let mut actions = Vec::new();
-        let mut screen = self.screen.clone();
+        let screen = self.screen.clone();
         let mut username = std::mem::take(&mut self.username);
         let mut password = std::mem::take(&mut self.password);
         let mut remember_username = self.remember_username;

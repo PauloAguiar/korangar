@@ -233,7 +233,7 @@ impl Client {
         });
 
         time_phase!("initialize interface", {
-            let mut interface = Interface::new(font_loader.clone(), INITIAL_SCREEN_SIZE);
+            let interface = Interface::new(font_loader.clone(), INITIAL_SCREEN_SIZE);
             let mouse_cursor = MouseCursor::new(&sprite_loader, &action_loader);
             let show_interface = true;
         });

@@ -304,6 +304,7 @@ struct Client {
     pub(crate) bounding_box_object_set_buffer: ResourceSetBuffer<ObjectKey>,
 
     #[cfg(feature = "debug")]
+    #[allow(dead_code)]
     pub(crate) pathing_texture_set: Arc<TextureSet>,
     #[cfg(feature = "debug")]
     pub(crate) tile_texture_set: Arc<TextureSet>,

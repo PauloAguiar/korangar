@@ -12,6 +12,7 @@ pub(crate) struct FrameContext {
     pub(crate) delta_time: f64,
     pub(crate) animation_timer_ms: f32,
     pub(crate) input_report: InputReport,
+    #[allow(dead_code)]
     pub(crate) currently_playing: bool,
     pub(crate) sim_buffered_target: Option<korangar_simulation::EntityId>,
     #[cfg(feature = "debug")]
@@ -35,7 +36,7 @@ impl Client {
             delta_time,
             animation_timer_ms,
             input_report,
-            currently_playing,
+            currently_playing: _,
             sim_buffered_target,
             #[cfg(feature = "debug")]
             sim_entity_states,

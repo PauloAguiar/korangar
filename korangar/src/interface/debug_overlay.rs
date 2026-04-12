@@ -15,6 +15,7 @@ pub struct PlayerActionInfo {
     pub animation_looping: bool,
 
     // Sim thread state
+    #[allow(dead_code)]
     pub sim_idle: bool,
     pub sim_moving: bool,
     pub sim_tile: (u16, u16),
@@ -27,6 +28,7 @@ pub struct PlayerActionInfo {
     pub buffered_target: Option<EntityId>,
 
     // Main thread entity state
+    #[allow(dead_code)]
     pub entity_direction: String,
     pub health: (usize, usize),
 }
@@ -1198,6 +1200,7 @@ pub fn render_player_actions_panel(ui: &mut egui::Ui, info: &PlayerActionInfo, h
 }
 
 /// Tracks cumulative counters and computes per-second rates over a 1s window.
+#[allow(dead_code)]
 pub struct PerformanceRateTracker {
     last_sample_time: std::time::Instant,
     // Previous cumulative values (sampled every ~1 second).
@@ -1212,6 +1215,7 @@ pub struct PerformanceRateTracker {
     pub bytes_received_per_sec: f32,
 }
 
+#[allow(dead_code)]
 impl PerformanceRateTracker {
     pub fn new() -> Self {
         Self {
@@ -1248,6 +1252,7 @@ impl PerformanceRateTracker {
     }
 }
 
+#[allow(dead_code)]
 fn format_bytes_rate(bytes_per_sec: f32) -> String {
     if bytes_per_sec >= 1_048_576.0 {
         format!("{:.1} MB/s", bytes_per_sec / 1_048_576.0)
@@ -1258,6 +1263,7 @@ fn format_bytes_rate(bytes_per_sec: f32) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub fn render_performance_panel(
     ui: &mut egui::Ui,
     fps: usize,

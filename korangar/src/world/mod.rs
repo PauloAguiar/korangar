@@ -30,7 +30,6 @@ pub use self::map::*;
 pub use self::model::*;
 pub use self::object::*;
 pub use self::particles::*;
-pub use self::pathing::*;
 pub use self::sound::*;
 pub use self::video::*;
 use crate::graphics::Texture;
