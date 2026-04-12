@@ -27,6 +27,33 @@ pub struct MapTransitionData {
     pub login_server_login_data: korangar_networking::LoginServerLoginData,
 }
 
+// ── Connection info (debug) ──────────────────────────────────
+
+/// State of a network connection.
+#[derive(Debug, Clone, Default)]
+pub enum ConnectionState {
+    #[default]
+    Disconnected,
+    Connected,
+}
+
+/// Details about a single server connection.
+#[derive(Debug, Clone, Default)]
+pub struct ServerConnectionInfo {
+    pub remote_address: String,
+    pub local_port: Option<u16>,
+    pub state: ConnectionState,
+    pub packet_version: Option<u64>,
+}
+
+/// All active connection details, exposed to the main thread for debug UI.
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionInfo {
+    pub login_server: Option<ServerConnectionInfo>,
+    pub character_server: Option<ServerConnectionInfo>,
+    pub map_server: Option<ServerConnectionInfo>,
+}
+
 // ── Lobby shared state ─────────────────────────────────────
 
 /// Shared lobby state. Written by the sim thread in Lobby mode,
@@ -39,6 +66,8 @@ pub struct SharedLobbyState {
     /// Set when CharacterSelected transitions to map mode. The main thread
     /// takes this to create the player entity and open game UI.
     pub map_transition: Option<MapTransitionData>,
+    /// Network connection details for the debug overlay.
+    pub connection_info: ConnectionInfo,
 }
 
 impl Default for SharedLobbyState {
@@ -47,6 +76,7 @@ impl Default for SharedLobbyState {
             lobby: Generational::new(LobbyState::Disconnected),
             errors: Vec::new(),
             map_transition: None,
+            connection_info: ConnectionInfo::default(),
         }
     }
 }

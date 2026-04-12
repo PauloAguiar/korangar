@@ -862,6 +862,14 @@ pub struct DebugOverlay {
     library_summary: LibrarySummary,
     /// Library viewer: commands generated during the last frame.
     pub library_commands: Vec<LibraryCommand>,
+    /// Lobby state inspector.
+    lobby_window_open: bool,
+    /// Lobby state snapshot (updated from main thread each frame).
+    pub lobby_state_text: String,
+    /// Network connection inspector.
+    network_window_open: bool,
+    /// Network connection snapshot (updated from main thread each frame).
+    pub connection_info_text: String,
     /// Whether a sim history dump was requested this frame.
     pub dump_sim_history_requested: bool,
     /// Library viewer: text filter for table entries.
@@ -1042,6 +1050,10 @@ impl DebugOverlay {
             library_window_open: false,
             library_summary: LibrarySummary::default(),
             library_commands: Vec::new(),
+            lobby_window_open: false,
+            lobby_state_text: String::new(),
+            network_window_open: false,
+            connection_info_text: String::new(),
             dump_sim_history_requested: false,
             library_filter: String::new(),
             library_selected_table: 0,
@@ -1452,6 +1464,12 @@ impl DebugOverlay {
                         if ui.selectable_label(*library_window_open, "Library").clicked() {
                             *library_window_open = !*library_window_open;
                         }
+                        if ui.selectable_label(self.lobby_window_open, "Lobby").clicked() {
+                            self.lobby_window_open = !self.lobby_window_open;
+                        }
+                        if ui.selectable_label(self.network_window_open, "Network").clicked() {
+                            self.network_window_open = !self.network_window_open;
+                        }
                         ui.separator();
                         if ui.small_button("Dump State").clicked() {
                             Self::dump_state(
@@ -1681,6 +1699,34 @@ impl DebugOverlay {
                     .vscroll(true)
                     .show(ctx, |ui| {
                         Self::render_library_window(ui, library_summary, library_commands, library_filter, library_selected_table, library_language_sources, library_add_path, library_add_label, library_page);
+                    });
+            }
+
+            // Lobby state inspector
+            if self.lobby_window_open {
+                egui::Window::new("Lobby State")
+                    .open(&mut self.lobby_window_open)
+                    .default_width(400.0)
+                    .resizable(true)
+                    .constrain(false)
+                    .vscroll(true)
+                    .show(ctx, |ui| {
+                        ui.style_mut().override_text_style = Some(egui::TextStyle::Monospace);
+                        ui.label(&self.lobby_state_text);
+                    });
+            }
+
+            // Network connection inspector
+            if self.network_window_open {
+                egui::Window::new("Network Connections")
+                    .open(&mut self.network_window_open)
+                    .default_width(400.0)
+                    .resizable(true)
+                    .constrain(false)
+                    .vscroll(true)
+                    .show(ctx, |ui| {
+                        ui.style_mut().override_text_style = Some(egui::TextStyle::Monospace);
+                        ui.label(&self.connection_info_text);
                     });
             }
 

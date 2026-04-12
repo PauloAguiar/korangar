@@ -74,6 +74,12 @@ impl LobbySystem {
                         }
                     };
                     self.login_packet_version = version;
+                    lobby_shared.connection_info.login_server = Some(crate::shared_state::ServerConnectionInfo {
+                        remote_address: format!("{}:{}", address, port),
+                        local_port: None,
+                        state: crate::shared_state::ConnectionState::Connected,
+                        packet_version: packet_version,
+                    });
                     login.connect(version, address, port, username, password);
                 }
                 LobbyCommand::SelectServer { server } => {
@@ -83,6 +89,12 @@ impl LobbySystem {
                             packet_version: self.login_packet_version,
                             login_data: *login_data,
                             character_server: server.clone(),
+                        });
+                        lobby_shared.connection_info.character_server = Some(crate::shared_state::ServerConnectionInfo {
+                            remote_address: format!("{:?}:{}", server.server_ip, server.server_port),
+                            local_port: None,
+                            state: crate::shared_state::ConnectionState::Connected,
+                            packet_version: None,
                         });
                         character.connect(self.login_packet_version, *login_data, server);
                     }
