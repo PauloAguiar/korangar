@@ -38,11 +38,11 @@ pub(crate) fn process_lobby_events(
             NetworkEvent::LoginServerConnectionFailed { message, .. } => {
                 *lobby_state = LobbyState::Disconnected;
                 lobby_shared.errors.push(message.to_owned());
-                // Disconnect so the networking module cleans up the old
-                // connection and will accept a new connect_to_login_server.
+                lobby_shared.connection_info.login_server = None;
                 login.disconnect();
             }
             NetworkEvent::LoginServerDisconnected { reason } => {
+                lobby_shared.connection_info.login_server = None;
                 if reason != korangar_networking::DisconnectReason::ClosedByClient {
                     *lobby_state = LobbyState::Disconnected;
                     lobby_shared.lobby.replace(lobby_state.clone());
@@ -75,11 +75,12 @@ pub(crate) fn process_lobby_events(
             NetworkEvent::CharacterServerConnectionFailed { message, .. } => {
                 *lobby_state = LobbyState::Disconnected;
                 lobby_shared.errors.push(message.to_owned());
+                lobby_shared.connection_info.character_server = None;
             }
             NetworkEvent::CharacterServerDisconnected { reason } => {
                 *lobby_state = LobbyState::Disconnected;
+                lobby_shared.connection_info.character_server = None;
                 if reason == korangar_networking::DisconnectReason::ClosedByClient {
-                    // Intentional disconnect (user clicked Back on char screen).
                     login.disconnect();
                 }
                 lobby_shared.lobby.replace(lobby_state.clone());
@@ -130,6 +131,13 @@ pub(crate) fn process_lobby_events(
                 {
                     let login_server_data = *login_server_data;
                     character.disconnect();
+                    lobby_shared.connection_info.character_server = None;
+                    lobby_shared.connection_info.map_server = Some(crate::shared_state::ServerConnectionInfo {
+                        remote_address: format!("{}:{}", char_login_data.server_ip, char_login_data.server_port),
+                        local_port: None,
+                        state: crate::shared_state::ConnectionState::Connected,
+                        packet_version: None,
+                    });
                     map.connect(
                         korangar_networking::SupportedPacketVersion::_20220406,
                         login_server_data,

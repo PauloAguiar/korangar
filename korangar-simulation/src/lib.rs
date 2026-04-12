@@ -37,9 +37,9 @@ pub use ragnarok_packets::{
     TilePosition, UnitId, WorldPosition,
 };
 pub use shared_state::{
-    MapTransitionData, PendingMapChange, SharedDialogState, SharedGameStateHandle, SharedGroundItem, SharedLobbyStateHandle,
-    SharedShopState, SimFrameOutput, SimFrameOutputHandle, SimPerformanceMetrics, SkillTargetingRequest, StatCosts,
-    new_shared_game_state, new_shared_lobby_state, new_sim_frame_output,
+    ConnectionInfo, ConnectionState, MapTransitionData, PendingMapChange, ServerConnectionInfo, SharedDialogState,
+    SharedGameStateHandle, SharedGroundItem, SharedLobbyStateHandle, SharedShopState, SimFrameOutput, SimFrameOutputHandle,
+    SimPerformanceMetrics, SkillTargetingRequest, StatCosts, new_shared_game_state, new_shared_lobby_state, new_sim_frame_output,
 };
 pub use sim_event::SimEvent;
 pub use sim_thread::{BufferedAction, GameCommand, LobbyCommand, SimThreadHandle};

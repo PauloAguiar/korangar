@@ -307,6 +307,72 @@ impl DebugOverlayBridge {
             bytes_received: ctx.sim_performance.bytes_received,
         });
 
+        // 5b. Feed lobby state and connection info to the overlay.
+        {
+            let lobby = ctx.sim_thread.lock_lobby_state();
+            let lobby_state = lobby.lobby.read();
+
+            // Lobby state text.
+            let mut text = String::new();
+            text.push_str(&format!("Generation: {}\n", lobby.lobby.generation()));
+            text.push_str(&format!("Errors: {}\n\n", lobby.errors.len()));
+            match &*lobby_state {
+                korangar_simulation::LobbyState::Disconnected => {
+                    text.push_str("State: Disconnected\n");
+                }
+                korangar_simulation::LobbyState::LoginServer { login_data, character_servers } => {
+                    text.push_str("State: LoginServer\n\n");
+                    text.push_str(&format!("Account ID: {}\n", login_data.account_id.0));
+                    text.push_str(&format!("Login ID1:  {}\n", login_data.login_id1));
+                    text.push_str(&format!("Login ID2:  {}\n", login_data.login_id2));
+                    text.push_str(&format!("Sex:        {:?}\n\n", login_data.sex));
+                    text.push_str(&format!("Character Servers: {}\n", character_servers.len()));
+                    for (i, server) in character_servers.iter().enumerate() {
+                        text.push_str(&format!("  [{}] {} ({:?}:{}) - {} users\n",
+                            i, server.server_name, server.server_ip, server.server_port, server.user_count));
+                    }
+                }
+                korangar_simulation::LobbyState::CharacterServer { login_data, characters, normal_slot_count } => {
+                    text.push_str("State: CharacterServer\n\n");
+                    text.push_str(&format!("Account ID: {}\n", login_data.account_id.0));
+                    text.push_str(&format!("Slots:      {}\n", normal_slot_count));
+                    text.push_str(&format!("Characters: {}\n", characters.len()));
+                    for (i, c) in characters.iter().enumerate() {
+                        text.push_str(&format!("  [{}] {} (Base {} / Job {}) - {}\n",
+                            i, c.name, c.base_level, c.job_level, c.map_name));
+                    }
+                }
+            }
+            overlay.lobby_state_text = text;
+
+            // Connection info text.
+            let conn = &lobby.connection_info;
+            let mut ctext = String::new();
+            let fmt_conn = |info: &Option<korangar_simulation::ServerConnectionInfo>, name: &str| -> String {
+                match info {
+                    Some(info) => format!(
+                        "{name}:\n  Remote: {}\n  Local:  {}\n  State:  {:?}\n  Pkt Version: {}\n",
+                        info.remote_address,
+                        info.local_port.map(|p| p.to_string()).unwrap_or_else(|| "N/A".to_string()),
+                        info.state,
+                        info.packet_version.map(|v| v.to_string()).unwrap_or_else(|| "N/A".to_string()),
+                    ),
+                    None => format!("{name}: Not connected\n"),
+                }
+            };
+            ctext.push_str(&fmt_conn(&conn.login_server, "Login Server"));
+            ctext.push_str("\n");
+            ctext.push_str(&fmt_conn(&conn.character_server, "Character Server"));
+            ctext.push_str("\n");
+            ctext.push_str(&fmt_conn(&conn.map_server, "Map Server"));
+            ctext.push_str("\n");
+            ctext.push_str(&format!("Packets Sent:     {}\n", ctx.sim_performance.packets_sent));
+            ctext.push_str(&format!("Packets Received: {}\n", ctx.sim_performance.packets_received));
+            ctext.push_str(&format!("Bytes Sent:       {}\n", ctx.sim_performance.bytes_sent));
+            ctext.push_str(&format!("Bytes Received:   {}\n", ctx.sim_performance.bytes_received));
+            overlay.connection_info_text = ctext;
+        }
+
         // 6. Update hotbar debug data from raw hotkey state (all tabs).
         {
             let mut tab_ids: Vec<u16> = ctx.raw_hotkeys.iter().map(|(_, t, _)| *t).collect();
