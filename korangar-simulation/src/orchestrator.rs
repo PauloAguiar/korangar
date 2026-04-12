@@ -33,6 +33,7 @@ pub enum SimMode {
 
 impl SimMode {
     /// Get the lobby state for assertions. Returns None in Map mode.
+    #[allow(dead_code)]
     pub(crate) fn lobby_state(&self) -> Option<&LobbyState> {
         match self {
             SimMode::Lobby(ls) => Some(&ls.lobby_state),
