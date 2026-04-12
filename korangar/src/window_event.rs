@@ -80,11 +80,24 @@ impl ApplicationHandler for Client {
                 ));
             }
             if self.lobby_ui.is_none() {
-                self.lobby_ui = Some(crate::lobby_ui::LobbyUi::new(
+                let mut lobby_ui = crate::lobby_ui::LobbyUi::new(
                     self.graphics_engine.device(),
                     surface_format,
                     window,
-                ));
+                );
+                // Load saved login form state on first creation.
+                let login_settings = self.client_state.follow(client_state().login_settings());
+                let services = self.client_state.follow(client_state().client_info().services());
+                let service_index = login_settings.recent_service_id
+                    .and_then(|id| services.iter().position(|s| s.service_id() == id))
+                    .unwrap_or(0);
+                let (username, password, remember_username, remember_password) = services
+                    .get(service_index)
+                    .and_then(|s| login_settings.service_settings.get(&s.service_id()))
+                    .map(|ss| (ss.username.clone(), ss.password.clone(), ss.remember_username, ss.remember_password))
+                    .unwrap_or_default();
+                lobby_ui.set_login_form(username, password, remember_username, remember_password, service_index);
+                self.lobby_ui = Some(lobby_ui);
             }
         }
 
