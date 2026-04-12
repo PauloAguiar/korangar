@@ -457,6 +457,18 @@ impl SimulationState {
                 sim_events.push(SimEvent::HealEffect { entity_id, heal_amount });
                 return;
             }
+            NetworkEvent::SkillEffectNoDamage {
+                skill_id,
+                entity_id,
+                heal_amount,
+            } => {
+                sim_events.push(SimEvent::SkillVisualEffect {
+                    skill_id,
+                    entity_id,
+                    value: heal_amount,
+                });
+                return;
+            }
             NetworkEvent::VisualEffect { effect_path, entity_id } => {
                 sim_events.push(SimEvent::VisualEffect { effect_path, entity_id });
                 return;

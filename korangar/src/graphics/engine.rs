@@ -100,6 +100,7 @@ struct EngineContext {
     point_shadow_indicator_drawer: PointShadowIndicatorDrawer,
     light_culling_dispatcher: LightCullingDispatcher,
     forward_entity_drawer: ForwardEntityDrawer,
+    forward_billboard_drawer: ForwardBillboardDrawer,
     forward_ground_effect_drawer: ForwardGroundEffectDrawer,
     forward_indicator_drawer: ForwardIndicatorDrawer,
     forward_model_drawer: ForwardModelDrawer,
@@ -328,6 +329,7 @@ impl GraphicsEngine {
                             &light_culling_pass_context,
                         );
                         let ForwardResources {
+                            forward_billboard_drawer,
                             forward_entity_drawer,
                             forward_ground_effect_drawer,
                             forward_indicator_drawer,
@@ -458,6 +460,7 @@ impl GraphicsEngine {
                         point_shadow_indicator_drawer,
                         point_shadow_entity_drawer,
                         light_culling_dispatcher,
+                        forward_billboard_drawer,
                         forward_entity_drawer,
                         forward_ground_effect_drawer,
                         forward_indicator_drawer,
@@ -600,6 +603,7 @@ impl GraphicsEngine {
             engine_context.global_context.update_msaa(&self.device, msaa);
 
             let ForwardResources {
+                forward_billboard_drawer,
                 forward_entity_drawer,
                 forward_ground_effect_drawer,
                 forward_indicator_drawer,
@@ -636,6 +640,7 @@ impl GraphicsEngine {
                 &engine_context.post_processing_pass_context,
             );
 
+            engine_context.forward_billboard_drawer = forward_billboard_drawer;
             engine_context.forward_entity_drawer = forward_entity_drawer;
             engine_context.forward_ground_effect_drawer = forward_ground_effect_drawer;
             engine_context.forward_indicator_drawer = forward_indicator_drawer;
@@ -1040,6 +1045,7 @@ impl GraphicsEngine {
                 context.directional_shadow_model_drawer.prepare(&self.device, instruction);
             });
             scope.spawn(|_| {
+                context.forward_billboard_drawer.prepare(&self.device, instruction);
                 context.forward_entity_drawer.prepare(&self.device, instruction);
                 context.forward_ground_effect_drawer.prepare(&self.device, instruction);
                 context.forward_model_drawer.prepare(&self.device, instruction);
@@ -1093,6 +1099,7 @@ impl GraphicsEngine {
         visitor.upload(&mut context.point_shadow_model_drawer);
         visitor.upload(&mut context.point_shadow_pass_context);
         visitor.upload(&mut context.post_processing_effect_drawer);
+        visitor.upload(&mut context.forward_billboard_drawer);
         visitor.upload(&mut context.forward_entity_drawer);
         visitor.upload(&mut context.forward_ground_effect_drawer);
         visitor.upload(&mut context.forward_model_drawer);
@@ -1343,6 +1350,10 @@ impl GraphicsEngine {
                     .forward_ground_effect_drawer
                     .draw(&mut render_pass, instruction.ground_effects);
 
+                engine_context
+                    .forward_billboard_drawer
+                    .draw(&mut render_pass, instruction.ground_effects);
+
                 engine_context.forward_model_drawer.draw(&mut render_pass, ForwardModelDrawData {
                     batch_data,
                     pass_mode: ModelPassMode::Transparent,
@@ -1569,6 +1580,7 @@ impl UploadVisitor<'_> {
 
 struct ForwardResources {
     forward_entity_drawer: ForwardEntityDrawer,
+    forward_billboard_drawer: ForwardBillboardDrawer,
     forward_ground_effect_drawer: ForwardGroundEffectDrawer,
     forward_indicator_drawer: ForwardIndicatorDrawer,
     forward_model_drawer: ForwardModelDrawer,
@@ -1584,6 +1596,14 @@ impl ForwardResources {
         forward_pass_context: &ForwardRenderPassContext,
     ) -> Self {
         let forward_entity_drawer = ForwardEntityDrawer::new(
+            capabilities,
+            device,
+            queue,
+            shader_compiler,
+            global_context,
+            forward_pass_context,
+        );
+        let forward_billboard_drawer = ForwardBillboardDrawer::new(
             capabilities,
             device,
             queue,
@@ -1617,6 +1637,7 @@ impl ForwardResources {
         );
 
         Self {
+            forward_billboard_drawer,
             forward_entity_drawer,
             forward_ground_effect_drawer,
             forward_indicator_drawer,

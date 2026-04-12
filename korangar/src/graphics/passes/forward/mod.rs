@@ -1,9 +1,11 @@
+mod billboard;
 mod entity;
 mod ground_effect;
 mod indicator;
 mod model;
 mod wave;
 
+pub(crate) use billboard::ForwardBillboardDrawer;
 pub(crate) use entity::{EntityPassMode, ForwardEntityDrawData, ForwardEntityDrawer};
 pub(crate) use ground_effect::ForwardGroundEffectDrawer;
 pub(crate) use indicator::ForwardIndicatorDrawer;

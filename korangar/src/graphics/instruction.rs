@@ -334,6 +334,27 @@ pub enum GroundEffectInstruction {
         animation_timer: f32,
         opacity: f32,
     },
+    /// Flat ring around an entity.
+    Ring {
+        position: Point3<f32>,
+        color: Color,
+        inner_radius: f32,
+        outer_radius: f32,
+        rotation_speed: f32,
+        ring_opacity: f32,
+        animation_timer: f32,
+        opacity: f32,
+    },
+    /// Camera-facing textured quad.
+    Billboard {
+        position: Point3<f32>,
+        color: Color,
+        texture: Arc<Texture>,
+        width: f32,
+        height: f32,
+        rotation: f32,
+        opacity: f32,
+    },
 }
 
 #[derive(Clone, Debug)]

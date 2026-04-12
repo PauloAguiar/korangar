@@ -497,7 +497,8 @@ where
     packet_handler.register_noop::<DisplaySpecialEffectPacket>()?;
     packet_handler.register_noop::<DisplaySkillCooldownPacket>()?;
     packet_handler.register_noop::<DisplaySkillEffectAndDamagePacket>()?;
-    packet_handler.register(|packet: DisplaySkillEffectNoDamagePacket| NetworkEvent::HealEffect {
+    packet_handler.register(|packet: DisplaySkillEffectNoDamagePacket| NetworkEvent::SkillEffectNoDamage {
+        skill_id: packet.skill_id,
         entity_id: packet.destination_entity_id,
         heal_amount: packet.heal_amount as usize,
     })?;
