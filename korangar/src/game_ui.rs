@@ -1041,7 +1041,10 @@ impl GameUi {
         }
 
         self.saved_state = saved_state;
-        self.wants_pointer = self.egui_ctx.egui_is_using_pointer() || self.egui_ctx.egui_wants_pointer_input();
+        // Claim pointer when egui is actively using it (dragging a slider, clicking a
+        // button) or when the pointer is hovering a window (not just any painted layer).
+        self.wants_pointer = self.egui_ctx.egui_is_using_pointer()
+            || self.egui_ctx.is_pointer_over_egui();
 
         let platform_output = std::mem::take(&mut full_output.platform_output);
         self.egui_winit_state
