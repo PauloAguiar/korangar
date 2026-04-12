@@ -14,9 +14,7 @@ use korangar_simulation::{
 use rust_state::{Path, RustState, VecItem};
 
 #[cfg(feature = "debug")]
-use crate::graphics::reduce_vertices;
-#[cfg(feature = "debug")]
-use crate::graphics::{BindlessSupport, DebugRectangleInstruction};
+use crate::graphics::DebugRectangleInstruction;
 use crate::graphics::{Color, EntityInstruction, ScreenPosition, ScreenSize};
 use crate::loaders::GameFileLoader;
 use crate::renderer::GameInterfaceRenderer;
@@ -27,8 +25,6 @@ use crate::state::theme::{InterfaceThemeType, WorldTheme};
 use crate::world::{ActionEvent, AnimationData, AnimationState, Camera, FadeDirection, FadeState, IsBabyJob, JobIdentity, Library, Map};
 #[cfg(feature = "debug")]
 use crate::world::MarkerIdentifier;
-#[cfg(feature = "debug")]
-use crate::{Buffer, Color, ModelVertex};
 
 const MALE_HAIR_LOOKUP: &[usize] = &[2, 2, 1, 7, 5, 4, 3, 6, 8, 9, 10, 12, 11];
 const FEMALE_HAIR_LOOKUP: &[usize] = &[2, 2, 4, 7, 1, 5, 3, 6, 12, 10, 9, 11, 8];
