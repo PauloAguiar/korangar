@@ -838,6 +838,7 @@ impl GraphicsEngine {
         frame: SurfaceTexture,
         mut instruction: RenderInstruction,
         game_ui_command_buffer: Option<CommandBuffer>,
+        lobby_ui_command_buffer: Option<CommandBuffer>,
         #[cfg(feature = "debug")] overlay_command_buffer: Option<CommandBuffer>,
     ) {
         assert!(instruction.point_light_with_shadows.len() <= NUMBER_OF_POINT_LIGHTS_WITH_SHADOWS);
@@ -877,6 +878,7 @@ impl GraphicsEngine {
             sdsm_command_buffer,
             post_processing_command_buffer,
             game_ui_command_buffer,
+            lobby_ui_command_buffer,
             #[cfg(feature = "debug")]
             overlay_command_buffer,
         );
@@ -948,6 +950,7 @@ impl GraphicsEngine {
         sdsm_command_buffer: CommandBuffer,
         post_processing_command_buffer: CommandBuffer,
         game_ui_command_buffer: Option<CommandBuffer>,
+        lobby_ui_command_buffer: Option<CommandBuffer>,
         #[cfg(feature = "debug")] overlay_command_buffer: Option<CommandBuffer>,
     ) {
         // We have gathered all data for the next frame and can now wait until the GPU
@@ -995,9 +998,12 @@ impl GraphicsEngine {
             post_processing_command_buffer,
         ];
 
-        // Game UI (egui) renders last so it's on top of everything.
+        // Game UI and lobby UI (egui) render last so they're on top of everything.
         if let Some(game_ui) = game_ui_command_buffer {
             buffers.push(game_ui);
+        }
+        if let Some(lobby_ui) = lobby_ui_command_buffer {
+            buffers.push(lobby_ui);
         }
 
         #[cfg(feature = "debug")]

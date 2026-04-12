@@ -67,13 +67,20 @@ impl ApplicationHandler for Client {
 
             window.set_visible(true);
 
-            // Lazily construct the game UI on first resume.
+            // Lazily construct the game UI and lobby UI on first resume.
+            let surface_format = self
+                .graphics_engine
+                .get_surface_format()
+                .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
             if self.game_ui.is_none() {
-                let surface_format = self
-                    .graphics_engine
-                    .get_surface_format()
-                    .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
                 self.game_ui = Some(crate::game_ui::GameUi::new(
+                    self.graphics_engine.device(),
+                    surface_format,
+                    window,
+                ));
+            }
+            if self.lobby_ui.is_none() {
+                self.lobby_ui = Some(crate::lobby_ui::LobbyUi::new(
                     self.graphics_engine.device(),
                     surface_format,
                     window,
@@ -87,7 +94,7 @@ impl ApplicationHandler for Client {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
-        // Forward events to the game UI.
+        // Forward events to the game UI and lobby UI.
         let game_ui_wants_pointer = if let Some(game_ui) = self.game_ui.as_mut()
             && let Some(window) = self.window.as_ref()
         {
@@ -96,6 +103,15 @@ impl ApplicationHandler for Client {
         } else {
             false
         };
+        let lobby_ui_wants_pointer = if let Some(lobby_ui) = self.lobby_ui.as_mut()
+            && let Some(window) = self.window.as_ref()
+        {
+            let _ = lobby_ui.handle_event(window, &event);
+            lobby_ui.wants_pointer_input()
+        } else {
+            false
+        };
+        let game_ui_wants_pointer = game_ui_wants_pointer || lobby_ui_wants_pointer;
 
         // Forward events to the debug overlay and check if egui wants input.
         #[cfg(feature = "debug")]

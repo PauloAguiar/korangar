@@ -446,6 +446,7 @@ impl Client {
             extended_hotbar_tab0: vec![None; 28], // tab 0, slots 10..37
             extended_hotbar_tab1: vec![None; 38], // tab 1, all 38 slots
             game_ui: None,
+            lobby_ui: None,
             #[cfg(feature = "debug")]
             debug_overlay_bridge: None,
             #[cfg(feature = "debug")]

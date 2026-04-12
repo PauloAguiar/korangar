@@ -159,6 +159,20 @@ impl Client {
         #[cfg(feature = "debug")]
         game_ui_draw_measurement.stop();
 
+        // Lobby UI draw (when not playing).
+        let lobby_ui_command_buffer: Option<wgpu::CommandBuffer> = if let Some(lobby_ui) = self.lobby_ui.as_mut() {
+            let window_size = self.graphics_engine.get_window_size();
+            let frame_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+            lobby_ui.draw(
+                self.graphics_engine.device(),
+                &self.queue,
+                &frame_view,
+                [window_size.x as u32, window_size.y as u32],
+            )
+        } else {
+            None
+        };
+
         // Main map update and render loop
         if let Some(map) = self.map.as_ref() {
             #[cfg(feature = "debug")]
@@ -958,6 +972,7 @@ impl Client {
                 frame,
                 render_instruction,
                 game_ui_command_buffer,
+                lobby_ui_command_buffer,
                 #[cfg(feature = "debug")]
                 overlay_command_buffer,
             );
@@ -972,6 +987,7 @@ impl Client {
                 frame,
                 RenderInstruction::default(),
                 game_ui_command_buffer,
+                lobby_ui_command_buffer,
                 #[cfg(feature = "debug")]
                 overlay_command_buffer,
             );

@@ -48,6 +48,7 @@ mod async_loads;
 mod debug_overlay_bridge;
 mod game_action;
 mod game_ui;
+mod lobby_ui;
 mod game_settings;
 mod init;
 mod interface_effects;
@@ -349,6 +350,7 @@ struct Client {
 
     // ── Game UI (egui, always active) ──────────────────────
     pub(crate) game_ui: Option<crate::game_ui::GameUi>,
+    pub(crate) lobby_ui: Option<crate::lobby_ui::LobbyUi>,
 
     // ── Debug overlay (egui) ──────────────────────────────
     #[cfg(feature = "debug")]
@@ -765,6 +767,107 @@ impl Client {
         }
         #[cfg(feature = "debug")]
         game_ui_measurement.stop();
+
+        // Run the lobby UI when not playing.
+        if !currently_playing
+            && let Some(lobby_ui) = self.lobby_ui.as_mut()
+            && let Some(window) = self.window.as_ref()
+        {
+            let client = self.client_state.follow(client_state());
+
+            // Build service list from client_info.
+            let client_info = self.client_state.follow(client_state().client_info());
+            let services: Vec<(String, u32)> = client_info.services.iter().enumerate().map(|(i, s)| {
+                let name = s.display_name.clone().unwrap_or_else(|| format!("Server {}", i + 1));
+                (name, i as u32)
+            }).collect();
+
+            // Build server list.
+            let servers: Vec<crate::lobby_ui::ServerListEntry> = client.character_servers.iter().map(|s| {
+                crate::lobby_ui::ServerListEntry {
+                    name: s.server_name.clone(),
+                    user_count: s.user_count,
+                }
+            }).collect();
+
+            // Build character slot list.
+            let slot_count = client.character_slots.get_slot_count();
+            let char_slots: Vec<Option<crate::lobby_ui::CharacterSlotEntry>> = (0..slot_count).map(|i| {
+                // Access character data through the slots directly.
+                // CharacterSlots doesn't expose slots directly, use the path system.
+                None // TODO: fill from character_slots data
+            }).collect();
+
+            let scaling = *self.client_state.follow(client_state().interface_settings().scaling());
+            let lobby_data = crate::lobby_ui::LobbyData {
+                services: &services,
+                servers: &servers,
+                character_slots: &char_slots,
+            };
+
+            let lobby_actions = lobby_ui.update(
+                window,
+                &lobby_data,
+                &self.mouse_cursor,
+                scaling.get_factor(),
+                self.graphics_engine.device(),
+            );
+
+            for action in lobby_actions {
+                match action {
+                    crate::lobby_ui::LobbyUiAction::LogIn { service_index, username, password } => {
+                        let services = self.client_state.follow(client_state().client_info().services());
+                        if let Some(service) = services.get(service_index) {
+                            use crate::loaders::PacketVersion;
+                            let packet_version = service.packet_version.as_ref().map(|pv| match pv {
+                                PacketVersion::_20220406 => 20220406u64,
+                                PacketVersion::Unsupported(v) => *v,
+                            });
+                            self.sim_thread.send_lobby(korangar_simulation::LobbyCommand::Login {
+                                address: service.address.clone(),
+                                port: service.port,
+                                username,
+                                password,
+                                packet_version,
+                            });
+                        }
+                    }
+                    crate::lobby_ui::LobbyUiAction::SelectServer { index } => {
+                        let client = self.client_state.follow(client_state());
+                        if let Some(server) = client.character_servers.get(index) {
+                            let server = server.clone();
+                            self.sim_thread.send_lobby(korangar_simulation::LobbyCommand::DisconnectFromLogin);
+                            self.sim_thread.send_lobby(korangar_simulation::LobbyCommand::SelectServer { server });
+                        }
+                    }
+                    crate::lobby_ui::LobbyUiAction::SelectCharacter { slot } => {
+                        self.sim_thread.send_lobby(korangar_simulation::LobbyCommand::SelectCharacter(slot));
+                    }
+                    crate::lobby_ui::LobbyUiAction::CreateCharacter { slot, name } => {
+                        self.sim_thread.send_lobby(korangar_simulation::LobbyCommand::CreateCharacter { slot, name });
+                    }
+                    crate::lobby_ui::LobbyUiAction::DeleteCharacter { character_id } => {
+                        self.client_state.follow_mut(client_state()).currently_deleting = Some(korangar_simulation::CharacterId(character_id));
+                        self.sim_thread.send_lobby(korangar_simulation::LobbyCommand::DeleteCharacter(korangar_simulation::CharacterId(character_id)));
+                    }
+                    crate::lobby_ui::LobbyUiAction::SwitchCharacterSlot { origin, destination } => {
+                        self.sim_thread.send_lobby(korangar_simulation::LobbyCommand::SwitchCharacterSlot {
+                            origin_slot: origin,
+                            destination_slot: destination,
+                        });
+                    }
+                    crate::lobby_ui::LobbyUiAction::OpenCharacterCreation { slot } => {
+                        lobby_ui.set_screen(crate::lobby_ui::LobbyScreen::CharacterCreation { slot });
+                    }
+                    crate::lobby_ui::LobbyUiAction::CancelCharacterCreation => {
+                        lobby_ui.set_screen(crate::lobby_ui::LobbyScreen::CharacterSelection);
+                    }
+                    crate::lobby_ui::LobbyUiAction::LogOut => {
+                        self.sim_thread.send_lobby(korangar_simulation::LobbyCommand::DisconnectFromCharacter);
+                    }
+                }
+            }
+        }
 
         // Update entities (before borrowing map for rendering).
         if self.map.is_some() {

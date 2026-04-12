@@ -37,7 +37,9 @@ impl Client {
 
         match lobby_state {
             korangar_simulation::LobbyState::Disconnected => {
-                self.interface_effects.push(InterfaceEffect::OpenLoginWindow);
+                if let Some(lobby_ui) = self.lobby_ui.as_mut() {
+                    lobby_ui.set_screen(crate::lobby_ui::LobbyScreen::Login);
+                }
             }
             korangar_simulation::LobbyState::LoginServer {
                 login_data: _,
@@ -59,7 +61,9 @@ impl Client {
                     .follow_mut(client_state())
                     .set_character_servers(character_servers);
 
-                self.interface_effects.push(InterfaceEffect::OpenServerSelectionWindow);
+                if let Some(lobby_ui) = self.lobby_ui.as_mut() {
+                    lobby_ui.set_screen(crate::lobby_ui::LobbyScreen::ServerSelection);
+                }
             }
             korangar_simulation::LobbyState::CharacterServer {
                 characters,
@@ -72,7 +76,9 @@ impl Client {
                     .set_slot_count(normal_slot_count);
                 self.client_state.follow_mut(client_state()).set_characters(characters);
 
-                self.interface_effects.push(InterfaceEffect::OpenCharacterSelectionWindow);
+                if let Some(lobby_ui) = self.lobby_ui.as_mut() {
+                    lobby_ui.set_screen(crate::lobby_ui::LobbyScreen::CharacterSelection);
+                }
             }
         }
     }
