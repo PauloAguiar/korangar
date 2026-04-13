@@ -1053,6 +1053,8 @@ impl GameUi {
         let platform_output = std::mem::take(&mut full_output.platform_output);
         self.egui_winit_state
             .handle_platform_output(window, platform_output);
+        // Always hide the system cursor — we render our own game cursor via egui.
+        window.set_cursor_visible(false);
 
         self.pending_output = Some(full_output);
 
