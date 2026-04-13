@@ -888,12 +888,8 @@ impl GameUi {
                         egui::Order::Tooltip,
                         egui::Id::new("drag_ghost"),
                     ));
-                    let ghost_size = 36.0;
-                    let ghost_rect = egui::Rect::from_center_size(pos, egui::vec2(ghost_size, ghost_size));
-                    painter.rect_filled(ghost_rect, 4.0, egui::Color32::from_black_alpha(180));
-                    painter.rect_stroke(ghost_rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
-
-                    // Try to render sprite icon, fall back to letter.
+                    // Show only the skill/item icon at the cursor, no background box.
+                    let icon_size = 36.0;
                     let tex_id = match source {
                         DragSource::HotbarSlot { tab, slot } => {
                             let slot_content = Self::get_slot_content(*tab, *slot, hotbar, extended_tab0, extended_tab1);
@@ -908,11 +904,10 @@ impl GameUi {
                             self.skill_texture_cache.get(skill_id).copied()
                         }
                     };
-                    let icon_rect = ghost_rect.shrink(3.0);
+                    let icon_rect = egui::Rect::from_center_size(pos, egui::vec2(icon_size, icon_size));
                     if let Some(tex_id) = tex_id {
                         painter.image(tex_id, icon_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                     } else {
-                        // Fallback to letter.
                         let (label, color) = match source {
                             DragSource::HotbarSlot { tab, slot } => {
                                 let slot_content = Self::get_slot_content(*tab, *slot, hotbar, extended_tab0, extended_tab1);
@@ -930,7 +925,7 @@ impl GameUi {
                                 (skill_name.chars().next().unwrap_or('?').to_string(), saved_state.theme.skill_color32())
                             }
                         };
-                        painter.text(ghost_rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(ghost_size * 0.5), color);
+                        painter.text(icon_rect.center(), egui::Align2::CENTER_CENTER, &label, egui::FontId::proportional(icon_size * 0.5), color);
                     }
                 }
             }
@@ -1010,8 +1005,8 @@ impl GameUi {
                 || (saved_state.show_skills_window && ctx.is_pointer_over_egui())
                 || edit_mode;
 
-            // Always paint the game cursor via egui so it renders on top of everything.
-            if let Some(cursor) = cursor_info {
+            // Paint the game cursor via egui — but hide it when dragging (the drag icon replaces it).
+            if dragging_from.is_none() && let Some(cursor) = cursor_info {
                 if let Some(mouse_pos) = ctx.input(|i| i.pointer.latest_pos()) {
                     let painter = ctx.layer_painter(egui::LayerId::new(
                         egui::Order::Tooltip,
